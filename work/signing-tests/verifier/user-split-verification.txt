@@ -1,0 +1,5 @@
+apk=<USER_HOME>\Downloads\DiPlay-0.2.22-split.apk
+minCheckedPlatformVersion=24
+verified=true v1=false v2=true v3=true
+certificateSubject=C=US, O=Android, CN=Android Debug
+certificateSha256=CD57FA25CBE6055BE70F35234556FD1630AFEFC42E5CDFEBDCFC6E57F944130B

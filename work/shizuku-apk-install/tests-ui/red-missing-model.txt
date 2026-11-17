@@ -1,0 +1,21 @@
+FAIL unknown availability keeps the initial ADB destination: production model is missing: ApkInstallChoice
+FAIL the first ready refresh selects local only while the user has not selected: production model is missing: ApkInstallChoice
+FAIL explicit ADB before authorization survives the first ready refresh: production model is missing: ApkInstallChoice
+FAIL explicit ADB after automatic local selection survives revoke and grant: production model is missing: ApkInstallChoice
+FAIL revoked permission disables automatic local without switching to an ADB device: production model is missing: ApkInstallChoice
+FAIL stopped Shizuku retains local and reauthorization restores its availability: production model is missing: ApkInstallChoice
+FAIL the user may select local before permission so the UI can offer authorization: production model is missing: ApkInstallChoice
+FAIL every refresh exposes the latest state while keeping the selected device: production model is missing: ApkInstallChoice
+FAIL readiness requires supported running and granted independently: production model is missing: ShizukuInstallState
+FAIL state JSON reads explicit booleans and the bridge error: production model is missing: ShizukuInstallJson
+FAIL absent JSON capabilities are unavailable with idle operation defaults: production model is missing: ShizukuInstallJson
+FAIL busy operation JSON preserves the operation identity and progress: production model is missing: ShizukuInstallJson
+FAIL different operation identities remain distinguishable across refreshes: production model is missing: ShizukuInstallJson
+FAIL only nonbusy succeeded phase zero exit and completed cleanup report success: production model is missing: ShizukuInstallJson
+FAIL nullable optional text and exitCode do not throw or invent a result: production model is missing: ShizukuInstallJson
+FAIL non-object JSON and malformed JSON fail closed without type exceptions: production model is missing: ShizukuInstallJson
+FAIL wrong boolean field types reject the entire snapshot: production model is missing: ShizukuInstallJson
+FAIL wrong text field types reject a snapshot even when it claims success: production model is missing: ShizukuInstallJson
+FAIL exitCode must be an integer and cannot coerce a successful result: production model is missing: ShizukuInstallJson
+FAIL invalid snapshots disable a retained local destination without fallback: production model is missing: ApkInstallChoice
+ApkInstallStateTests: 0 passed, 20 failed

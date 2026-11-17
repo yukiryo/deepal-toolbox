@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="FakeAdbd.cs" />
+    <Compile Include="HostKeyTests.cs" Condition="Exists('HostKeyTests.cs')" />
+    <Compile Include="../src/Deepal.Toolbox.Core/Adb/AdbModels.cs" Link="AdbModels.cs" />
+    <Compile Include="../src/Deepal.Toolbox.Core/Adb/AdbIpAddress.cs" Link="AdbIpAddress.cs" />
+    <Compile Include="../src/Deepal.Toolbox.Core/Adb/L06*.cs" Link="%(Filename)%(Extension)" />
+    <Compile Include="../src/Deepal.Toolbox.Core/Adb/AdbHostKey.cs" Condition="Exists('../src/Deepal.Toolbox.Core/Adb/AdbHostKey.cs')" Link="AdbHostKey.cs" />
+  </ItemGroup>
+</Project>

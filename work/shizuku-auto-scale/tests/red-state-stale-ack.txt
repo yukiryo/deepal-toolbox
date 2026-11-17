@@ -1,0 +1,4 @@
+Exception in thread "main" java.lang.AssertionError: Unexpected feedback: ��ֹͣ��� / �ѷ�������������Ȩ��δ����������Դ���ã�����������
+	at dev.deepal.toolbox.autoscale.ReviewTests.feedbackCase(ReviewTests.java:22)
+	at dev.deepal.toolbox.autoscale.ReviewTests.feedback(ReviewTests.java:11)
+	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:53)

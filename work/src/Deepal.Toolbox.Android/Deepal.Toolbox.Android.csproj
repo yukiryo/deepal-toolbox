@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Deepal.Toolbox.Android</RootNamespace>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <ApplicationId>dev.deepal.toolbox</ApplicationId>
+    <ApplicationTitle>深蓝工具箱</ApplicationTitle>
+    <ApplicationVersion>30</ApplicationVersion>
+    <ApplicationDisplayVersion>0.4.20</ApplicationDisplayVersion>
+    <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+    <UseDefaultPublishRuntimeIdentifier>false</UseDefaultPublishRuntimeIdentifier>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <NoWarn>$(NoWarn);CS0618</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Xamarin.Google.Android.Material" Version="1.14.0.6" />
+    <ProjectReference Include="..\Deepal.Toolbox.Core\Deepal.Toolbox.Core.csproj" />
+    <AndroidNativeLibrary Include="..\..\adb-tools\android\arm64-v8a\libadb.so" Abi="arm64-v8a" />
+    <AndroidNativeLibrary Include="..\..\adb-tools\android\x86_64\libadb.so" Abi="x86_64" />
+    <AndroidAsset Include="..\..\adb-tools\licenses\Google-platform-tools-34.0.0-NOTICE.txt" Link="licenses\adb-NOTICE.txt" />
+    <AndroidAsset Include="..\..\adb-tools\licenses\LADB-native-Apache-2.0.txt" Link="licenses\adb-Apache-2.0.txt" />
+    <AndroidLibrary Include="..\..\shizuku-auto-scale\autoscale-bridge.jar" Bind="false" />
+    <AndroidLibrary Include="..\..\shizuku-apk-install\apk-install-bridge.jar" Bind="false" />
+    <AndroidLibrary Include="..\..\shizuku-apk-install\deps\hiddenapibypass-6.1.aar" Bind="false" />
+    <AndroidAsset Include="..\..\shizuku-apk-install\licenses\*.txt" Link="licenses\installer\%(Filename)%(Extension)" />
+    <AndroidLibrary Include="..\..\shizuku-diagnostics\toolbox-diagnostics.jar" Bind="false" />
+    <AndroidLibrary Include="..\..\shizuku-auto-scale\deps\api-13.1.5.aar" Bind="false" />
+    <AndroidLibrary Include="..\..\shizuku-auto-scale\deps\provider-13.1.5.aar" Bind="false" />
+    <AndroidLibrary Include="..\..\shizuku-auto-scale\deps\aidl-13.1.5.aar" Bind="false" />
+    <AndroidLibrary Include="..\..\shizuku-auto-scale\deps\shared-13.1.5.aar" Bind="false" />
+    <AndroidAsset Include="..\..\shizuku-auto-scale\licenses\*.txt" Link="licenses\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="ValidateAutoScaleRuntime" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\..\shizuku-diagnostics\toolbox-diagnostics.jar')"
+           Text="Build the common diagnostic logger first, or use the project root Android build script." />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\..\shizuku-auto-scale\autoscale-bridge.jar')"
+           Text="Build the Shizuku auto-scale Java bridge first using shizuku-auto-scale/build.ps1, or use the project root Android build script." />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\..\shizuku-apk-install\apk-install-bridge.jar')"
+           Text="Build the Shizuku APK installation bridge first, or use the project root Android build script." />
+  </Target>
+</Project>

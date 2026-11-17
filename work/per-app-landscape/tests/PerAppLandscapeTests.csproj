@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestorePackagesPath>..\..\nuget-packages</RestorePackagesPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\Deepal.Toolbox.Android\Modules\ForceLandscapeState.cs" Link="ForceLandscapeState.cs" />
+    <Compile Include="..\..\src\Deepal.Toolbox.Android\Modules\LandscapeLockController.cs" Link="LandscapeLockController.cs" />
+    <Compile Include="..\..\src\Deepal.Toolbox.Android\Modules\LandscapeForegroundTracker.cs" Link="LandscapeForegroundTracker.cs" />
+    <Compile Include="..\..\src\Deepal.Toolbox.Android\Modules\LandscapeMonitor.cs" Link="LandscapeMonitor.cs" />
+  </ItemGroup>
+</Project>

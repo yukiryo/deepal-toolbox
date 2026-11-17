@@ -1,0 +1,38 @@
+[
+  {
+    "Name": "official",
+    "File": "work\\apk-analysis\\DiPlay-0.2.22-official.apk",
+    "Sha256": "7D04DB263834F22010A86847766928113D3503A273E4D2D3440D21552E173139",
+    "ExitCode": 0,
+    "Result": "verified=true v1=false v2=true v3=false",
+    "CertificateSha256": [
+      "certificateSha256=87B38B12788DCB202A961215F2572E30EC2DC9D8EF4BC070D05F77E49291A363"
+    ],
+    "ErrorCount": 0,
+    "WarningCount": 0
+  },
+  {
+    "Name": "user-split",
+    "File": "<USER_HOME>\\Downloads\\DiPlay-0.2.22-split.apk",
+    "Sha256": "461FC26E0459D9F98A5CB8650E3D97CF0EFD66AFACC53A6378CD9DFD015C3629",
+    "ExitCode": 0,
+    "Result": "verified=true v1=false v2=true v3=true",
+    "CertificateSha256": [
+      "certificateSha256=CD57FA25CBE6055BE70F35234556FD1630AFEFC42E5CDFEBDCFC6E57F944130B"
+    ],
+    "ErrorCount": 0,
+    "WarningCount": 0
+  },
+  {
+    "Name": "dotnet-resigned",
+    "File": "work\\signing-tests\\DiPlay-official-resigned.apk",
+    "Sha256": "62CBFB1A5F221F5E5357FE41D8D739D25DDE3DDC38BBAE708B055238D7E0FB48",
+    "ExitCode": 0,
+    "Result": "verified=true v1=false v2=true v3=false",
+    "CertificateSha256": [
+      "certificateSha256=A3D8DD73BD56B3E725DF1CE27576F9B55494934C7AD8FA8A76C63E2358B1666E"
+    ],
+    "ErrorCount": 0,
+    "WarningCount": 0
+  }
+]

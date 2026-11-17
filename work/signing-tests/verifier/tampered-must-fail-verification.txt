@@ -1,0 +1,4 @@
+apk=<USER_HOME>\Documents\Codex\2026-11-12\l06-diplay-exe-apk\work\signing-tests\tampered.apk
+minCheckedPlatformVersion=24
+verified=false v1=false v2=false v3=false
+V2 ERROR: APK integrity check failed. CHUNKED_SHA256 digest mismatch. Expected: <040555a7a32e9e69d1a8db62e0fa20e9b70349a84a97eed3c7d8fc268df3dfa3>, actual: <507d04706ff2e2a46ec699b17453763d7a9988a55fdaf6fc4553b8512662d586>

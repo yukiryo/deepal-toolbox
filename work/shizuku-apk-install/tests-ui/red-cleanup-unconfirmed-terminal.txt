@@ -1,0 +1,40 @@
+PASS unknown availability keeps the initial ADB destination
+PASS the first ready refresh selects local only while the user has not selected
+PASS explicit ADB before authorization survives the first ready refresh
+PASS explicit ADB after automatic local selection survives revoke and grant
+PASS revoked permission disables automatic local without switching to an ADB device
+PASS stopped Shizuku retains local and reauthorization restores its availability
+PASS the user may select local before permission so the UI can offer authorization
+PASS every refresh exposes the latest state while keeping the selected device
+PASS readiness requires supported running and granted independently
+PASS state JSON reads explicit booleans and the bridge error
+PASS absent JSON capabilities are unavailable with idle operation defaults
+PASS busy operation JSON preserves the operation identity and progress
+PASS different operation identities remain distinguishable across refreshes
+PASS only nonbusy succeeded phase zero exit and completed cleanup report success
+PASS nullable optional text and exitCode do not throw or invent a result
+PASS non-object JSON and malformed JSON fail closed without type exceptions
+PASS wrong boolean field types reject the entire snapshot
+PASS wrong text field types reject a snapshot even when it claims success
+PASS exitCode must be an integer and cannot coerce a successful result
+PASS invalid snapshots disable a retained local destination without fallback
+PASS matching completed success returns the real state without cancelling
+PASS matching cleaned failure returns for the page to display without recancelling
+PASS stale successful snapshots cancel only the original operation and never report that success
+PASS an initial operation mismatch is rejected before report and still cancels the owned ID
+PASS malformed state after acceptance cancels and waits for the matching cleanup
+PASS a transport exception cancels and cannot be upgraded to success by cleanup
+PASS a progress callback exception cancels and cleanup does not call the broken reporter
+PASS a terminal progress callback exception cannot return successful completion
+PASS caller cancellation bounds an in-flight read and waits for cleanup
+PASS pre-cancelled callers still cancel the accepted operation and never report success
+PASS a hung state read hits the total deadline then cancels before returning timeout
+PASS a hung cancellation request cannot hold the cancelled page indefinitely
+PASS a hung cleanup read cannot hold the cancelled page indefinitely
+PASS cleanup ignores foreign success and waits until its own cleanup is complete
+PASS a failed cancel request still attempts bounded state cleanup and preserves the original failure
+FAIL a nonbusy cleanup-unconfirmed terminal returns immediately without claiming success: cleanup-unconfirmed terminal was replaced or turned into success
+PASS cancellation cleanup stays bounded when snapshots never confirm resource cleanup
+PASS a read cancelled without the caller token is a transport failure requiring cleanup
+LocalInstallOperationTests: 17 passed, 1 failed
+ApkInstallStateTests: 37 passed, 1 failed
