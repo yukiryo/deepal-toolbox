@@ -48,6 +48,7 @@ work/fluent-preview/generated/
 work/fluent-preview/output/
 work/fluent-preview/latest-run.json
 work/fluent-preview/latest-attempt.json
+work/*-review.md
 *.log
 TestResults/
 *.trx
