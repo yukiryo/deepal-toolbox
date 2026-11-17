@@ -1,0 +1,130 @@
+<Page
+    x:Class="Deepal.Toolbox.App.Modules.SplitApk.SplitApkPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid>
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <VisualState>
+                    <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0" /></VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="PageLayout.Padding" Value="12,24,12,24" />
+                        <Setter Target="ChooseButton.(Grid.Row)" Value="1" />
+                        <Setter Target="ChooseButton.(Grid.Column)" Value="1" />
+                        <Setter Target="ChooseButton.(Grid.ColumnSpan)" Value="2" />
+                        <Setter Target="ChooseButton.HorizontalAlignment" Value="Left" />
+                        <Setter Target="ChooseButton.Margin" Value="0,12,0,0" />
+                        <Setter Target="OutputFolderButton.(Grid.Row)" Value="1" />
+                        <Setter Target="OutputFolderButton.(Grid.Column)" Value="0" />
+                        <Setter Target="OutputFolderButton.HorizontalAlignment" Value="Left" />
+                        <Setter Target="OutputFolderButton.Margin" Value="0,12,0,0" />
+                        <Setter Target="VersionPanel.(Grid.Row)" Value="1" />
+                        <Setter Target="VersionPanel.(Grid.Column)" Value="0" />
+                        <Setter Target="VersionPanel.Margin" Value="0,12,0,0" />
+                        <Setter Target="BuildActions.Orientation" Value="Vertical" />
+                        <Setter Target="ResultActions.Orientation" Value="Vertical" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState>
+                    <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="640" /></VisualState.StateTriggers>
+                    <VisualState.Setters><Setter Target="PageLayout.Padding" Value="24,24,24,32" /></VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="PageLayout" Padding="24,24,24,32" Spacing="24" MaxWidth="1040" HorizontalAlignment="Stretch">
+            <StackPanel Spacing="8">
+                <TextBlock Text="修改 APK" Style="{StaticResource PageTitle}" />
+                <TextBlock Text="选择本次需要的修改，保存新安装包或直接安装。原 APK 会保留。" Style="{StaticResource QuietLabel}" />
+            </StackPanel>
+            <Border x:Name="DropZone" Style="{StaticResource SurfaceCard}" AllowDrop="True" DragOver="DropZone_DragOver" Drop="DropZone_Drop">
+                <StackPanel Spacing="16">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <FontIcon Width="32" Height="48" Glyph="&#xE8A5;" FontSize="24" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top" />
+                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                            <TextBlock x:Name="FileNameLabel" Text="选择一个 APK" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="InputHintLabel" Text="也可以将文件拖到这里" Style="{StaticResource QuietLabel}" TextTrimming="CharacterEllipsis" MaxLines="2" />
+                        </StackPanel>
+                        <Button x:Name="ChooseButton" Grid.Column="2" Content="选择 APK" Click="ChooseButton_Click" VerticalAlignment="Center" AutomationProperties.Name="选择 APK" />
+                    </Grid>
+                    <Grid x:Name="FileDetails" Visibility="Collapsed" ColumnSpacing="24">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="应用包名" Style="{StaticResource QuietLabel}" />
+                            <TextBlock x:Name="PackageLabel" Style="{StaticResource BodyTextBlockStyle}" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel x:Name="VersionPanel" Grid.Column="1" Spacing="4">
+                            <TextBlock Text="版本 / 大小" Style="{StaticResource QuietLabel}" />
+                            <TextBlock x:Name="VersionLabel" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                    <InfoBar x:Name="AlreadyConfiguredBar" IsOpen="False" IsClosable="False" Severity="Informational"
+                             Title="这个 APK 已有分屏配置" Message="仍可重新制作，结果将使用工具箱的本机身份签名。" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource SurfaceCard}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="修改项目" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <CheckBox x:Name="EnableSplitCheckBox" Content="分屏兼容" IsChecked="True"
+                              Checked="ModificationOptions_Changed" Unchecked="ModificationOptions_Changed" />
+                    <TextBlock Text="允许调整页面大小，并加入深蓝 L06 分屏兼容配置。" Style="{StaticResource QuietLabel}" />
+                    <CheckBox x:Name="EnableDpiCheckBox" Content="加入应用内 DPI 调节工具"
+                              Checked="ModificationOptions_Changed" Unchecked="ModificationOptions_Changed" />
+                    <StackPanel x:Name="DpiSettingsPanel" Spacing="8" Visibility="Collapsed">
+                        <NumberBox x:Name="DpiNumberBox" Header="初始 DPI" Minimum="0" Maximum="1280" Value="0"
+                                   Width="220" HorizontalAlignment="Left" SpinButtonPlacementMode="Compact" ValueChanged="DpiNumberBox_ValueChanged" />
+                        <TextBlock Text="0 表示跟随系统，或输入 80–1280。安装后可在目标应用的 DPI 入口随时调整，不改变系统 DPI。" Style="{StaticResource QuietLabel}" />
+                        <TextBlock Text="组件支持 Android 5.0+；加固、定制上下文或自绘界面可能不兼容。" Style="{StaticResource QuietLabel}" />
+                    </StackPanel>
+                    <TextBlock Text="至少选择一项。未勾选的项目不会移除原包已有配置。" Style="{StaticResource QuietLabel}" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource SurfaceCard}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="保存位置" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <TextBox x:Name="OutputPathBox" PlaceholderText="选择 APK 后，默认保存到同一文件夹" IsEnabled="False" AutomationProperties.Name="输出 APK 路径" />
+                        <Button x:Name="OutputFolderButton" Grid.Column="1" Content="更改位置" Click="OutputFolderButton_Click" IsEnabled="False" />
+                    </Grid>
+                    <TextBlock Text="修改后会重新签名。若车机已装不同签名的版本，可能需要先备份数据、卸载旧版。" Style="{StaticResource QuietLabel}" />
+                </StackPanel>
+            </Border>
+            <StackPanel Spacing="16">
+                <StackPanel x:Name="BuildActions" Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="BuildAndInstallButton" Content="修改并安装" Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="BuildAndInstallButton_Click" />
+                    <Button x:Name="BuildButton" Content="修改并保存" IsEnabled="False" Click="BuildButton_Click" />
+                    <Button x:Name="CancelButton" Content="取消" Visibility="Collapsed" Click="CancelButton_Click" />
+                </StackPanel>
+                <StackPanel x:Name="ProgressPanel" Spacing="8" Visibility="Collapsed">
+                    <ProgressBar x:Name="BuildProgressBar" Minimum="0" Maximum="100" Value="0" />
+                    <TextBlock x:Name="ProgressLabel" Style="{StaticResource QuietLabel}" FontSize="12" />
+                </StackPanel>
+                <InfoBar x:Name="StatusBar" IsOpen="False" IsClosable="True" />
+            </StackPanel>
+            <Border x:Name="ResultCard" Style="{StaticResource SurfaceCard}" Visibility="Collapsed">
+                <StackPanel Spacing="16">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE930;" Foreground="{ThemeResource SystemFillColorSuccessBrush}" FontSize="20" />
+                        <TextBlock Grid.Column="1" Text="APK 修改完成" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                    </Grid>
+                    <TextBlock x:Name="ResultPathLabel" Style="{StaticResource QuietLabel}" IsTextSelectionEnabled="True" />
+                    <StackPanel x:Name="ResultActions" Orientation="Horizontal" Spacing="12">
+                        <Button x:Name="InstallResultButton" Content="安装此APK" IsEnabled="False" Click="InstallResultButton_Click" />
+                        <Button x:Name="OpenFolderButton" Content="打开所在文件夹" Click="OpenFolderButton_Click" />
+                    </StackPanel>
+                    <Expander Header="修改详情" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <TextBlock x:Name="ResultDetailsLabel" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </Expander>
+                </StackPanel>
+            </Border>
+            <TextBlock Text="适用于完整独立 APK，修改后重新签名。实际表现取决于原应用和车机系统。" Style="{StaticResource QuietLabel}" FontSize="12" />
+        </StackPanel>
+    </ScrollViewer>
+    </Grid>
+</Page>

@@ -1,0 +1,1213 @@
+{
+  "schemaVersion": 1,
+  "androidVersion": "0.4.19",
+  "androidVersionCode": 29,
+  "deviceRuntimeTestedThisRun": false,
+  "files": [
+    {
+      "archivePath": "AGENTS.md",
+      "bytes": 6411,
+      "sha256": "fb2a994c79e987ec59055c45bb5641fccbf4fa23290cfc2f83a2c133efbf49f3"
+    },
+    {
+      "archivePath": "README.md",
+      "bytes": 938,
+      "sha256": "7787df3d970ad0f13cf70c93c1f94ba5b073e7a8d132e3cc15a9d476152adceb"
+    },
+    {
+      "archivePath": "docs/使用说明.md",
+      "bytes": 18928,
+      "sha256": "81e1bf57575532175af18ec3200f227e8123588ad7c08d9e548527acc7cd4959"
+    },
+    {
+      "archivePath": "docs/发布记录.md",
+      "bytes": 7343,
+      "sha256": "ca0d4e086eead20e07cc498550968f3a34506e952a59c8db99ddbdfade770ad6"
+    },
+    {
+      "archivePath": "docs/维护说明.md",
+      "bytes": 4946,
+      "sha256": "405ab23b1b1e2f5e26a100cc5d1967fa1eb632e550c242cc1c26de31539e0c34"
+    },
+    {
+      "archivePath": "verification/0.4.19-summary.json",
+      "bytes": 1114,
+      "sha256": "c82d349b69a68824be92ee7c8778dd5a75859087deaa64d47c18e99e6f7686ce"
+    },
+    {
+      "archivePath": "work/adb-tools/README.md",
+      "bytes": 2061,
+      "sha256": "a0890fd7010cb91df3f4f3e84263ad07ee80c0c399551afe818732449c1aff32"
+    },
+    {
+      "archivePath": "work/adb-tools/android/arm64-v8a/libadb.so",
+      "bytes": 5142600,
+      "sha256": "47ea035fa5ed57f6149a2b025bbbd4b21584c355c05d0400416804715e4c12de"
+    },
+    {
+      "archivePath": "work/adb-tools/android/x86_64/libadb.so",
+      "bytes": 5417704,
+      "sha256": "62cc0f7707c83c98aa4de699492c61091eda9d68b3db9ea2a185b179da505bfa"
+    },
+    {
+      "archivePath": "work/adb-tools/deps.json",
+      "bytes": 28934,
+      "sha256": "fe252b87f85e949e8871978eb6ace3267629abf6dc53bc42c645919ac6255c9e"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/Google-platform-tools-34.0.0-NOTICE.txt",
+      "bytes": 1073883,
+      "sha256": "2b196f20ead5fb3ac4efe2dbc7611b3378394c4477e74b9d593dcc69c3c426dc"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/Google-platform-tools-36.0.0-NOTICE.txt",
+      "bytes": 1089730,
+      "sha256": "b319ee2dc88f5d38b0921b0349bf6f7a1f7b30453ecef2180a74989503d7f704"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/LADB-34.0.0-native-evidence.md",
+      "bytes": 1391,
+      "sha256": "8a1f3139c03c020430d2e12f3a22eedb13c658e5a044b5596ea1511622dee935"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/LADB-native-Apache-2.0.txt",
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/README.md",
+      "bytes": 2568,
+      "sha256": "57856f45875212f2a5708ea8afae60428dd971d898eb4416c2d374c28ed59436"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/SOURCE-GAPS.md",
+      "bytes": 675,
+      "sha256": "0836ddad28777c4e0f143ffd73e9c2fda040a942a5571c4349ccd541d74e82cd"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/Abseil-LICENSE.txt",
+      "bytes": 11361,
+      "sha256": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/BoringSSL-LICENSE.txt",
+      "bytes": 12517,
+      "sha256": "60bd7c54856bf9387221bde5ab55d516d7cea15870d0fed69406bcd1c8ec7c9d"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/Brotli-LICENSE.txt",
+      "bytes": 1084,
+      "sha256": "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/LZ4-LICENSE.txt",
+      "bytes": 1311,
+      "sha256": "8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/Openscreen-LICENSE.txt",
+      "bytes": 1559,
+      "sha256": "34a5c58db7cc4d3265d14a9aa26e38067fe114311d8bec31f909d1c240e626c4"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/PCRE2-LICENSE.txt",
+      "bytes": 3477,
+      "sha256": "87d884eceb7fc54611470ce9f74280d28612b0c877adfc767e9676892a638987"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/Protobuf-LICENSE.txt",
+      "bytes": 1732,
+      "sha256": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/Zstd-LICENSE.txt",
+      "bytes": 1530,
+      "sha256": "2c1a7fa704df8f3a606f6fc010b8b5aaebf403f3aeec339a12048f1ba7331a0b"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/libcxx-LICENSE.txt",
+      "bytes": 3493,
+      "sha256": "c1938c0e9e90639d1e8f5a7f6bebaab83a3642e0ee44295a4c69934686d0bda8"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/libselinux-LICENSE.txt",
+      "bytes": 1034,
+      "sha256": "86657b4c0fe868d7cbd977cb04c63b6c667e08fa51595a7bc846ad4bed8fc364"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/libsepol-LICENSE.txt",
+      "bytes": 26432,
+      "sha256": "6095e9ffa777dd22839f7801aa845b31c9ed07f3d6bf8a26dc5d2dec8ccc0ef3"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/libusb-LICENSE.txt",
+      "bytes": 26436,
+      "sha256": "5df07007198989c622f5d41de8d703e7bef3d0e79d62e24332ee739a452af62a"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/mDNSResponder-LICENSE.txt",
+      "bytes": 730,
+      "sha256": "b46276a73da6301d2dd25a45b04f1b73ccb893a8e420070f49c7afc7f3b097d5"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/aosp-34/zlib-LICENSE.txt",
+      "bytes": 910,
+      "sha256": "e1cfcc55c325b3f78cf55df9664abaa066e2271dffe8213347d9fccdfbac8f2c"
+    },
+    {
+      "archivePath": "work/adb-tools/licenses/sources/rendiix-termux-adb-fastboot-README.md",
+      "bytes": 1954,
+      "sha256": "0af22c58ab42e3b0b9da395830cddc83b39214eb4cec515ebb1e3bc5a92fcf19"
+    },
+    {
+      "archivePath": "work/multi-app-auto-scale-tests/MultiAppAutoScaleTests.csproj",
+      "bytes": 492,
+      "sha256": "d8397eb6c87f4b4832dcf9ecf8bbcd62f967db2bbf62ea98fa3e3e22cf43e629"
+    },
+    {
+      "archivePath": "work/multi-app-auto-scale-tests/Program.cs",
+      "bytes": 16302,
+      "sha256": "c3c5e6b626f529da8555fbd01dfc963733ca09f26891e83247a3964ceb798674"
+    },
+    {
+      "archivePath": "work/multi-app-auto-scale-tests/README.md",
+      "bytes": 1047,
+      "sha256": "1d9107d5922cdb3d982680946dfa713e791c29cc355942f77f7224ed85868584"
+    },
+    {
+      "archivePath": "work/multi-app-auto-scale-tests/run.ps1",
+      "bytes": 1011,
+      "sha256": "6e98a91076ba04bc536b05a19c613323ac1d3415404ce96070d580e691c81e97"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/README.md",
+      "bytes": 6626,
+      "sha256": "a3886287362b9e7b746acc13b638ffaf74e3e61f6058ee12b7a53b91ce7a864c"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/apk-install-bridge.jar",
+      "bytes": 65132,
+      "sha256": "fe0ebf0da46ceae14439e41cdd29f6181ff1fb54e25263ca93c7bbcd91c66b4d"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/build.ps1",
+      "bytes": 6204,
+      "sha256": "1b05da7fcd9c6a5abe7ed6e8c82dfd853bbd6a2718612103b91b626b92445a9a"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/dependencies-direct.json",
+      "bytes": 23231,
+      "sha256": "ba7b16cca94533aaddbfcffcf0e73eb401f5d17b52855d4b22ecae62497d4431"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/deps/hiddenapibypass-6.1.aar",
+      "bytes": 15041,
+      "sha256": "e3161dd21c97a4540b1698a33f7062aeaa1450008e1e2176070e5380f7a6324c"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/deps/hiddenapibypass-6.1.aar.sha256",
+      "bytes": 64,
+      "sha256": "ea4a821672d2a0a1771a2e37cb912d2500fb347ea2351415b405a8cbeb33d244"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/deps/hiddenapibypass-6.1.pom",
+      "bytes": 1456,
+      "sha256": "55109914ea9c6ef31c903198e9af0b671be208412a1539bfab025ff47d9f9597"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/deps/hiddenapibypass-6.1.pom.sha256",
+      "bytes": 64,
+      "sha256": "7af7c24555a8eea0791d69cf5ce89dae8e75210fbe21a3658d1ca6b749b396e4"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/android/content/IIntentReceiver.java",
+      "bytes": 397,
+      "sha256": "9639e4d768a32ebd23a778edf349c8478207d99f0af46430f05f8522eda1b600"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/android/content/IIntentSender.java",
+      "bytes": 1006,
+      "sha256": "6694241be4dacdd63d6f579cce7f4f489f6c0e35ba1420136b0945d40f451bf9"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/android/content/pm/BaseParceledListSlice.java",
+      "bytes": 179,
+      "sha256": "93683030a7ae38e602e6d4ef075112b59aa358c149ba54fb56394c1b3286df50"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/android/content/pm/IPackageInstaller.java",
+      "bytes": 732,
+      "sha256": "3087132570991bdf2c98dc17046eae5993beeb0d2810a2da2125c486f26b3321"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/android/content/pm/IPackageInstallerSession.java",
+      "bytes": 405,
+      "sha256": "cf5cc56bce1f297ea6e961cd2fb8504375b7e0346d9cf33f29ae6d5625b6c8df"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/android/content/pm/IPackageManager.java",
+      "bytes": 532,
+      "sha256": "6c3c0a7352971aa45a15ecbfc13d609bf31ac5225eba1b8925b3dbef5a4e3df6"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/android/content/pm/ParceledListSlice.java",
+      "bytes": 100,
+      "sha256": "357e6b69e12e5cc2abb06004d3923babfd6ededd8098860fe0b7dd3e183f0214"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/androidx/annotation/IntRange.java",
+      "bytes": 1592,
+      "sha256": "ed2830eeaeb12eb32022bb3ffd0e4a6dd4c43eae731b25c563b4f6c97f74cf9a"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/hidden-api-stub/androidx/annotation/RequiresApi.java",
+      "bytes": 1750,
+      "sha256": "6023d3544bac4abfffd9eff41ddb14c70085563fdea16eacc1e3e32e51f97055"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/licenses/AndroidHiddenApiBypass-6.1-Apache-2.0-LICENSE.txt",
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/licenses/Shizuku-API-MIT-LICENSE.txt",
+      "bytes": 1062,
+      "sha256": "64870037f294b6f2b75c8ebe77cc0702acb3b64f86b4b0e58bf8558525303686"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/src/dev/deepal/toolbox/installer/AndroidDirectInstallPort.java",
+      "bytes": 9986,
+      "sha256": "ef6f7cd607341f807c4ccd97580d9290c62fe0357921428f9253c1941ce2dbe5"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/src/dev/deepal/toolbox/installer/ApkInstallBridge.java",
+      "bytes": 20650,
+      "sha256": "89e42ae6e4261929ff83ac90b4b657dc36190d6857c6f0e79a537a0db81000f4"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/src/dev/deepal/toolbox/installer/DirectApkInstallBridge.java",
+      "bytes": 7461,
+      "sha256": "841f5d837d8b556a6cb61c5226266fde8f16d8d1a5ddf1566074d943726238b5"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/src/dev/deepal/toolbox/installer/DirectInstallEngine.java",
+      "bytes": 17550,
+      "sha256": "c75c0a1ba62d6e55ffef717bfa5c8e79632f5bfa25df254b1d28b99684c863f2"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/src/dev/deepal/toolbox/installer/InstallJob.java",
+      "bytes": 1845,
+      "sha256": "e5d7d773a6af016c8f3ee93d57a24bc91c77ba6c49a09b7f80cc71182d4d2b03"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/src/dev/deepal/toolbox/installer/InstallSession.java",
+      "bytes": 8140,
+      "sha256": "a262f206d0ae3716240470ffa0970b462a11bd86d271d735dc395d6b9a4ce2fe"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/src/dev/deepal/toolbox/installer/InstallerUserService.java",
+      "bytes": 7149,
+      "sha256": "8a1d53bb80b05a8cb2741bbdc700f69f55f5852a568acbd7b52da0da44d14359"
+    },
+    {
+      "archivePath": "work/shizuku-apk-install/src/dev/deepal/toolbox/installer/PmProcessRunner.java",
+      "bytes": 5792,
+      "sha256": "cbb1638ee7c50ea170a454119bcaab033a6bd5cfd6bcde1524bc67134b610332"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/README.md",
+      "bytes": 13405,
+      "sha256": "621f3e59aee0aa8fd2cd1e5ce0dd0a0dbe76526e2e02784da48a87545130cdb8"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/autoscale-bridge.jar",
+      "bytes": 48778,
+      "sha256": "8f6a2bb6c0e98aa1cf1d0a587047a414c50f519ef2705ae5ccd7e8cbfa3a7290"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/build.ps1",
+      "bytes": 2734,
+      "sha256": "23a1cbca8a345a725aa9de54a78353e66e9db7660d8b73053f1ed8587e29acde"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/dependencies.json",
+      "bytes": 4084,
+      "sha256": "f880fde40a6f0fb1a4ed90dc30434eb95c59c2bc65d6e418f58dd1e006bacf3b"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/aidl-13.1.5.aar",
+      "bytes": 23673,
+      "sha256": "33fe7191cdd69fcb66d649264f3b0c47acb2f3d6343afc05b98dbbff6f221963"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/aidl-13.1.5.pom",
+      "bytes": 1411,
+      "sha256": "068afe284102d3629562e6807423f6d1c8a4eb3dfa62fe241c7163633daaef3a"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/annotation-1.3.0.jar",
+      "bytes": 31705,
+      "sha256": "97dc45afefe3a1e421da42b8b6e9f90491477c45fc6178203e3a5e8a05ee8553"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/annotation-1.3.0.pom",
+      "bytes": 1707,
+      "sha256": "049517c5256a4bbc8529fcdc90c4eaaf358180ac205c91660767df26465efbb0"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/api-13.1.5.aar",
+      "bytes": 24652,
+      "sha256": "4def9bde498ef8626614c2fc5db9af4749c86f16f6c33e3f5658d35e70bab59b"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/api-13.1.5.pom",
+      "bytes": 1987,
+      "sha256": "1e9d3b6f3a9b95580433f0486f3debb84c42f250e1fdc43a9fdcf121e14bd751"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/provider-13.1.5.aar",
+      "bytes": 7056,
+      "sha256": "b0f18cd9812464ec171c53cac93a819fe411718a3965c311f01eb4de265381b3"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/provider-13.1.5.pom",
+      "bytes": 1819,
+      "sha256": "3413e9812ea3c3842212aa6eb04b8a785dfc25a2e114a972a0cead1ca003cd46"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/shared-13.1.5.aar",
+      "bytes": 2614,
+      "sha256": "4659642c9339be0a26e9c65bb8648f7ad6d8f4a465f557993ccbc78802381635"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/deps/shared-13.1.5.pom",
+      "bytes": 1831,
+      "sha256": "90a416caf523964cec3e533c0f2e9a96ecd5edc0f66888758fd80c285a2f1f7e"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/licenses/Apache-2.0.txt",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/licenses/Shizuku-API-LICENSE.txt",
+      "bytes": 1062,
+      "sha256": "64870037f294b6f2b75c8ebe77cc0702acb3b64f86b4b0e58bf8558525303686"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/AndroidTaskPort.java",
+      "bytes": 10801,
+      "sha256": "bee0d8c88ebdd910b724f5fb74b153190ff5dab5ee8eb1e2ddf0ecdfe6d33a6a"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/AutoScaleBridge.java",
+      "bytes": 20939,
+      "sha256": "6371d7df2b37d450c17b912bb2bceffd60deb76131be63e49a209c4e76d396f0"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/AutoScaleRules.java",
+      "bytes": 3427,
+      "sha256": "38eb2ea7cb6694f0266a57b31ed3613d3dbd367fcfbfa2e16f05b6ddfe160d5a"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/AutoScaleUserService.java",
+      "bytes": 12206,
+      "sha256": "2e11d6ba3705a1fd9227fd419bf6c9508faceb38e5077a44c26ecef108b1e2ce"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/ConnectionState.java",
+      "bytes": 2293,
+      "sha256": "dea4c7517c81944bfa65cf4d71b74ccd68d3c36e2cc179dc1425cac22179be7a"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/DurableFile.java",
+      "bytes": 817,
+      "sha256": "3ed4bf75935f0f69e6f83c1cb7e73bdc8948df154cefb3925fa72a44dbe7c799"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/RetryableTaskException.java",
+      "bytes": 281,
+      "sha256": "57d34435cd688ac78455da3753e4ec66cde97e234cffec13ed7bf89aa4ec9bd5"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/ScalePolicy.java",
+      "bytes": 1410,
+      "sha256": "a4d64f75b2251a7a7d58d394ba4548df2e1745c5b14969549302d3ebe66cb756"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/SettingsSnapshot.java",
+      "bytes": 903,
+      "sha256": "3872fc9d01fb588b29817daceee22f27668750e7fd46a9073897d85378369564"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/StateFeedback.java",
+      "bytes": 968,
+      "sha256": "56528ca5749c57c290c474a18f139e32ffb5e619d61b018cda008de139465b9d"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/TransactionEngine.java",
+      "bytes": 4977,
+      "sha256": "e6c547b24847d0a24afa9a0d066fb2ced6d67fdff1b128ca2965cea8eca70c7a"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/src/dev/deepal/toolbox/autoscale/WmProto.java",
+      "bytes": 5795,
+      "sha256": "9115e5b2b47abdbd274dc185436b33a8ae3a5247f241f5dcadba021fea00e539"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/ReviewTests.java",
+      "bytes": 9248,
+      "sha256": "fa0cd0c17adddd0baf33ab9e8aa787ce80398446ebf6de45986c8a0a51cd6f89"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/RuntimeTests.java",
+      "bytes": 8586,
+      "sha256": "3d467fc29a24fc8313e982d2e5451b5061dd046c9f1235d1326c497a3b00d7a6"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/WmDumpInspector.java",
+      "bytes": 1017,
+      "sha256": "c0e38c6e1cb2f931e1a91cf0c87613d79d53332f0237149fdc94d4b0c4676bce"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/adapter/android/content/res/Configuration.java",
+      "bytes": 138,
+      "sha256": "7c6bdd02a324138fb912617aa4ff577415e0ed20418c8263f5b352007880b6ec"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/adapter/android/system/Os.java",
+      "bytes": 765,
+      "sha256": "0b0d3e7f3f67937bea9653085cdf63e441e71050e6ee3a4399bab471ffb00e1f"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/adapter/android/system/OsConstants.java",
+      "bytes": 209,
+      "sha256": "c3a01e2080538262fc92563172d356d32cc3b8ebdefa5e9ebbf33d2a42c60025"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/adapter/android/system/StructStat.java",
+      "bytes": 83,
+      "sha256": "63bc6f4cd509505dc290cb9f3869f1541b7b81a8493bd36a387138542d8b5632"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/adapter/dev/deepal/toolbox/autoscale/PortDiscoveryTests.java",
+      "bytes": 2349,
+      "sha256": "406894de487858238dd62602c102fb34aa9e1bcaa5283b072d768c4884a7bbb7"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/app/Activity.java",
+      "bytes": 84,
+      "sha256": "7af2295389bbe5edf211bf338f8b8533b9208574bec518b8ab97491036249039"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/ComponentName.java",
+      "bytes": 335,
+      "sha256": "47bfa786828e8de1817b28e97d5d8e59e18d43386d96d03d757c2586112ebde0"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/Context.java",
+      "bytes": 1597,
+      "sha256": "23ebeb0012d97f0b057008e5f7627e53556f7341f0caba9feccd123d592a998c"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/Intent.java",
+      "bytes": 226,
+      "sha256": "7bff2dd9c9c939f6249d89754a31bde76de663a9a11673f1c22fb91e3d2bac01"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/ServiceConnection.java",
+      "bytes": 196,
+      "sha256": "adfd9155229356f9bd03cbd1d661e48dd54c0f14fbb961f3f3ad4e1356f1db0d"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/SharedPreferences.java",
+      "bytes": 371,
+      "sha256": "88882aacf6b54d425347c68fe688f84cdc0ec4291fd3c31b76946cb8867cba2d"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/pm/ActivityInfo.java",
+      "bytes": 189,
+      "sha256": "e87404d14aa88e5f42c987dca8ccf556b3459b865b7c2f2da1dea0d343690049"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/pm/ApplicationInfo.java",
+      "bytes": 115,
+      "sha256": "8d6e5c5150e02bf7694690a3f05dd682b2d5a74b36b53bad9ae3e9cf84f86c1d"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/pm/PackageManager.java",
+      "bytes": 463,
+      "sha256": "dd620779a376df1393290ad9d1fe089fb17c31d04dbfc523cce677c39cbfe441"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/content/pm/ResolveInfo.java",
+      "bytes": 184,
+      "sha256": "57ade50b06e368a1973e92c26f8c5b7885f3dfb511179034dc02400d6da0ba0e"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/os/Binder.java",
+      "bytes": 1019,
+      "sha256": "3cde1b58b93a847d2108b66c0d486e4df885b770ce32400fc4c2f4112cf2c6f4"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/os/Build.java",
+      "bytes": 113,
+      "sha256": "52361fd6e70280aac583560eb76dbb9e1a6f58e172c27cab978846484b75e233"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/os/IBinder.java",
+      "bytes": 398,
+      "sha256": "d430034629cfe23db07491cd568127da2ed7128f8254b7ff4eb74ded8b641f27"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/os/Parcel.java",
+      "bytes": 507,
+      "sha256": "cdb62d6b253231db7456bc3b1bb77ffffe4c5da6c7aed9370e63a5cfbd86dd41"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/os/RemoteException.java",
+      "bytes": 131,
+      "sha256": "8c56a699875b576075b4e3c9076b5dc7787f2d93f7bf8d12fdc41eedba4d3fa4"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/android/os/SystemClock.java",
+      "bytes": 135,
+      "sha256": "d0e9c4265804b6c7bfaf9c098d6394c320e36db44a990d3377916d9bcdc5783a"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/dev/deepal/toolbox/autoscale/AutoScaleUserService.java",
+      "bytes": 454,
+      "sha256": "b86b1b62c3f68edc252c4b0c970896239f329f705d4b0513cb000ebf6f198e43"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/dev/deepal/toolbox/autoscale/BridgeConnectionTests.java",
+      "bytes": 11627,
+      "sha256": "a0e944abd3461166a2ce0b15bc78763473376ec790783c103e357651f3194a19"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/dev/deepal/toolbox/autoscale/RulesBridgeTests.java",
+      "bytes": 6873,
+      "sha256": "86e636a508bac924f242d93f85c2612dd2def00c55bb8dac4dd13d254a3f4a05"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/dev/deepal/toolbox/diagnostics/ToolboxDiagnostics.java",
+      "bytes": 1013,
+      "sha256": "bf9246f0921dc63fb28bbe1b2ab4b443763dd16b971086b889ca126b78b14065"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/org/json/JSONArray.java",
+      "bytes": 1055,
+      "sha256": "a159b4096a5fe1efd3c3cf6da2b598e1e0166c8ee4f60f89235f92a51f3e0a85"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/org/json/JSONObject.java",
+      "bytes": 2247,
+      "sha256": "8863e69a5c47ee5dcab37f05de5e9a2cd2ee8dbe2a4672982529c53ea4290b6e"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/org/json/Json.java",
+      "bytes": 3396,
+      "sha256": "6de0d2548d7f9337bbb4f16ec57d9de5f4ee2af037ba4864ebecc2f81afeed5f"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/bridge/rikka/shizuku/Shizuku.java",
+      "bytes": 2454,
+      "sha256": "74a4b7c85fc723524a45edcae607add837acfff1853eb236a8739d305b248e4c"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/connection/ConnectionStateTests.java",
+      "bytes": 5397,
+      "sha256": "01548c127942e8d89847c8e3ccff41a3d49f0638bcebc17d4446eafb5841f1fe"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/green-host.txt",
+      "bytes": 25,
+      "sha256": "09f3c1b37b02ab91ae3e9a8561e23be277dc5f4c7bdd67710ee468d881ed8b45"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/green-layout-proto.txt",
+      "bytes": 25,
+      "sha256": "c2d36087f81ae3aaaefe5dabe0a8f3cb308c12aab4dbcf47b29146a4b5d5cc02"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/green-recovery.txt",
+      "bytes": 25,
+      "sha256": "1a46b7926c13d8064605d46208564288957bf5c678a329281ff232a45c48112e"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/green-review-F1-settings.txt",
+      "bytes": 25,
+      "sha256": "75c392373da3d0d34e5ce1cd1b162ac709e72f8d9543073ee4718b495932273e"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/green-review-F2-rename.txt",
+      "bytes": 25,
+      "sha256": "aff83c8a6167a17044ebd683aea62a5ab3ba8cbacd49e937f0751053460202c2"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/green-review-F3-stable-dp.txt",
+      "bytes": 25,
+      "sha256": "e04b25d796b0e70cbd7653d95e6f15a9836290d0b94c15eabe50b01e09bce05e"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/green-state-stale-ack.txt",
+      "bytes": 25,
+      "sha256": "09f3c1b37b02ab91ae3e9a8561e23be277dc5f4c7bdd67710ee468d881ed8b45"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-conflict-abandon.txt",
+      "bytes": 296,
+      "sha256": "05de876a08e36718080e4dc30959b37ff759c5d887ed20c7c5bc21bf6a38d019"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-destroy-auth.txt",
+      "bytes": 213,
+      "sha256": "200be6f9631355ec85b2b19772f72a1e09cf0dccb1e71af2a73064791c05e006"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-display-move.txt",
+      "bytes": 307,
+      "sha256": "5bddeaabccc3982cb30bbd35e01f936a2bf4c644e1ef9c542133d7d166b00d37"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-layout.txt",
+      "bytes": 576,
+      "sha256": "31ba0982680f575c27363844a7b7898256492c3858bc20752956f769bc5ab42b"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-missing-requested.txt",
+      "bytes": 162,
+      "sha256": "567555aabaa3509576ae8f25dbf3f578e82e9b2e4f8454cc86db6c17eda49a30"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-partial-transaction.txt",
+      "bytes": 296,
+      "sha256": "efb1557e659db5d343425f51d39e043c1e5a4075382a3db3359cd42b7bbdce82"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-proto.txt",
+      "bytes": 216,
+      "sha256": "f6ae566439410b72cdeccf9c483c1796c2ef5ed4b83683e3dcc9d62f883cb706"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-recovery.txt",
+      "bytes": 339,
+      "sha256": "f50b6db2d31580d7059c35e482beddcc2c59fa5a031f9f5c10210c5d4318d6df"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-review-F1-settings.txt",
+      "bytes": 428,
+      "sha256": "1345d27ceb76a32a05c02798acd4b5e91986886493952b6eefe0e0f8877275c5"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-review-F2-rename.txt",
+      "bytes": 251,
+      "sha256": "c02b85499798b44b68180d3c6e01c1bcdd86a33c11eafde82760755f259c6fc9"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-review-F3-stable-dp.txt",
+      "bytes": 378,
+      "sha256": "f73662f942f6e202eb56f8f9d8881cc70b12664d7a7cc15c782d37c2adc75fe5"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/red-state-stale-ack.txt",
+      "bytes": 458,
+      "sha256": "b273fda3efc4f1558664c0d278c8bc4a4ff82cad1c9810b096ac901151d3293c"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/run-all.ps1",
+      "bytes": 4008,
+      "sha256": "49ac282b76ce01c1abb5ae57cdaa70c0fb5be4c4baf6ec6485e4180bce2bfec8"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/run-bridge-connection.ps1",
+      "bytes": 1449,
+      "sha256": "094fb6c971beffda4097f5dbaceebf4d917bcab09a566ba8f461509c2b3c01d7"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/run-connection.ps1",
+      "bytes": 776,
+      "sha256": "7ad62835099fe0dac92e24c3f12be902d0567de4fd5da0c55aec79b1918a5c0a"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/run-multi-app.ps1",
+      "bytes": 1847,
+      "sha256": "2dac08218876239f72f0820ca9b74186c2fb15ca9311b42771853f53044a958c"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/run-task-discovery.ps1",
+      "bytes": 1413,
+      "sha256": "f39169fd234d4403c8ea8799b18a651dc46c365bad724022b1732b09bbbc1b5c"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/run.ps1",
+      "bytes": 859,
+      "sha256": "5b4cfaee3e7f3f8c97a3ee00a2d7fed7d888edf84a473d8bdaf4e27f2344a5aa"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/service/android/app/ActivityManager.java",
+      "bytes": 250,
+      "sha256": "085ba78c4ea7ed8c4d0d2f38dc87f4ee7ed4af40b6b9b377c04798b6361c5d26"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/service/android/os/Handler.java",
+      "bytes": 713,
+      "sha256": "682077092d86a15a79a8faaf68c294f92dde857b40a9ad88dd17a6e5ea4714ac"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/service/android/os/HandlerThread.java",
+      "bytes": 159,
+      "sha256": "f052d89009c3404e6469d166a47a8d2bb9c7d9811697c2e7fec819d7f1f59e48"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/service/android/os/Looper.java",
+      "bytes": 49,
+      "sha256": "cfe3d114ec4225a16560043ebce08097b66590169ab1a71195afb69b6895dfae"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/service/android/os/Process.java",
+      "bytes": 89,
+      "sha256": "f19d49205fbf621d1bf67102a13cc8f6b4cf0f9af64693406b4852c8046895f9"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/service/dev/deepal/toolbox/autoscale/AndroidTaskPort.java",
+      "bytes": 2385,
+      "sha256": "cd29d9c6597d380dde14981898983dfd3723a1271c8202c6154c009c980e390e"
+    },
+    {
+      "archivePath": "work/shizuku-auto-scale/tests/service/dev/deepal/toolbox/autoscale/ServiceMonitorTests.java",
+      "bytes": 10613,
+      "sha256": "bb659d5925a77de50b457c92d19ae9e5ae767c06d45e01de070dad3e741b7bf1"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/README.md",
+      "bytes": 4838,
+      "sha256": "a21e32dd741d63abc4e73f6376e2baad15ee40275cfffc4b04e50351016f3fc1"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/build.ps1",
+      "bytes": 4455,
+      "sha256": "dc2a811449d993b445441839d8e1ce6220d1d6023b48557e9d472500b01376d0"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/src/dev/deepal/toolbox/diagnostics/BoundedCollector.java",
+      "bytes": 8247,
+      "sha256": "97911c3e60fead2a250766ab955a0fb4b46806e75321d923d6558f255f74329a"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/src/dev/deepal/toolbox/diagnostics/EventStore.java",
+      "bytes": 3160,
+      "sha256": "0070513efee4cb21b0ba5ac29204703e4fed9d468b04366f9f6ebc0732da597f"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/src/dev/deepal/toolbox/diagnostics/LogcatFilter.java",
+      "bytes": 4031,
+      "sha256": "963f2c7bdaf08f2502ce9f657c6a093efb36015f7ad34b9786a16942d36a3216"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/src/dev/deepal/toolbox/diagnostics/Redactor.java",
+      "bytes": 2532,
+      "sha256": "c8ad9c48565be6b8836d315f2f5fdb266c2859e33b4e82ad4452b4fe282dac2c"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/src/dev/deepal/toolbox/diagnostics/ToolboxDiagnostics.java",
+      "bytes": 15034,
+      "sha256": "4799362305e93f1be1c9276ef2e5db5f2cea1690263e9417b7f464a167c52b72"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/src/dev/deepal/toolbox/diagnostics/Utf8.java",
+      "bytes": 1417,
+      "sha256": "404d61f58eee9dc899259a8008d4e825aae85bb11316b65b93e7039719b1f587"
+    },
+    {
+      "archivePath": "work/shizuku-diagnostics/toolbox-diagnostics.jar",
+      "bytes": 25543,
+      "sha256": "3c937fb230faaea804ae323ad19cbbbdb7c86678ab7b3df6daa26e73d0e7ac6f"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/AndroidManifest.xml",
+      "bytes": 2659,
+      "sha256": "8e30466ccdf106711de48c55d9c4e5158e3e51013e2680a25b61b2a54f9edb17"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Deepal.Toolbox.Android.csproj",
+      "bytes": 3332,
+      "sha256": "682e149025416b4c798b07241a93e19712e1f0cadb8201f158bb205be657026c"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/MainActivity.BackgroundProtection.cs",
+      "bytes": 3893,
+      "sha256": "55684b323cbeb40efc4e653aa3fec8df2aff1b437e9fc3e531bf76d882b687cc"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/MainActivity.cs",
+      "bytes": 32468,
+      "sha256": "8e23e3bce61ea1220aa8e3fa6937b2a2ed35a5bb5444e7830b54e580d4284f6a"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/AdbInstallPage.cs",
+      "bytes": 58023,
+      "sha256": "b387ef057f6afa0c0402fb49ac0279c7c841d7dd703397b3e04557ff330b8806"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/AndroidAdbDiscovery.cs",
+      "bytes": 12777,
+      "sha256": "04e699b46d8a8647b3ea2baeefb890337ccf7aa88c06f086d970b24b3a896f02"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/ApkInstallBridge.cs",
+      "bytes": 2080,
+      "sha256": "f620f5eddc8a9f2c67af19d082fac497eae0d7697381c8585b25e614f3cea807"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/ApkInstallState.cs",
+      "bytes": 3877,
+      "sha256": "8d285cb8dc783a33daa60fc702f8df505b9f34cee16a1fa45c8b46d3f4469fc5"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/AutoScaleBridge.cs",
+      "bytes": 2991,
+      "sha256": "5cfd768080f63159150b69f593c691d4149d503e9ef0a55ae7fedf25c7a4d0af"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/AutoScaleModels.cs",
+      "bytes": 10604,
+      "sha256": "5c6230fe700ae867ea496988770c1a29faf4f73f3654848055679cc95ff9547a"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/AutoScalePage.cs",
+      "bytes": 27001,
+      "sha256": "cf8686f407ccb639a524b099002903fe468e8cc05cc5a1701feccfe29cf12e89"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/BackgroundPermissionFlow.cs",
+      "bytes": 1053,
+      "sha256": "5e9c90d9abb22b43cac5f7cfb5709725aea57ddfb67650ef4ae1abdbc3cf8eb2"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/BackgroundProtection.cs",
+      "bytes": 4450,
+      "sha256": "ac29411d162260f88fc0f856464e3b868ed8ad020cc74fbc74cd2776e6add2ad"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/BackgroundProtectionController.cs",
+      "bytes": 2671,
+      "sha256": "202d31b82e0058203f00cc3db3e6d20c1d8f42052d2d60e49fe9f8e70ec58daa"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/BackgroundProtectionPage.cs",
+      "bytes": 6725,
+      "sha256": "ffd01f56fb3b859a3c4bfd70855fde442b4fcfefd0a201cd80eb62d8b18e5997"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/BackgroundProtectionPreference.cs",
+      "bytes": 614,
+      "sha256": "aad438e8265202a9aba73c77d198260d9ecf2cd3077b38029534ce6995de1bb6"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/BackgroundProtectionService.cs",
+      "bytes": 4343,
+      "sha256": "e8c781d2b5a387dbbdddd1d22b700113fdc6a11a26490e29d13f0f13eabf5dd0"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/BoundedInstallCalls.cs",
+      "bytes": 7203,
+      "sha256": "446d6bc009329e897cc4484e8a8425177efc8756184ef8bee0357adeaf1b5bf4"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/DiagnosticBridge.cs",
+      "bytes": 2605,
+      "sha256": "d130ea67500a7ae7545e6e83dfe6e255a1484aa03a57a3947e6011722fc12e17"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/DiagnosticExportWorkflow.cs",
+      "bytes": 6927,
+      "sha256": "118b9d523575ccf54e2193c1d10d200833fe85f9393c681c1edabc32e82cc738"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/ForceLandscapePage.cs",
+      "bytes": 19761,
+      "sha256": "7833fb1c45b8922877d8ddd7c4105a6319acf29ef5cf38d3b9e09ab3e010262c"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/ForceLandscapeService.cs",
+      "bytes": 15199,
+      "sha256": "c46b681f854f1c1cca007a7c85e92ac4846b511aa5db14bb9232677a082a8c31"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/ForceLandscapeState.cs",
+      "bytes": 416,
+      "sha256": "7e450d464b61baae8d031dd54327b8bbd25f53df854b06bb58c4a3000d5542e4"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/LandscapeAndroidAccess.cs",
+      "bytes": 3955,
+      "sha256": "f12a5f8db3efa2fcf7adbeffd2e601a2624c683c15c2858c34ee1fceed61a5de"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/LandscapeForegroundTracker.cs",
+      "bytes": 2561,
+      "sha256": "7ee808c4940522e5df988933d11044647a02c2196837f1ea83aac11e940dfad1"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/LandscapeLockController.cs",
+      "bytes": 1498,
+      "sha256": "c0ce63595bb0ef39e1b82fc4fc08c50d12619808d7dfe37bdabc37799f9a42a2"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/LandscapeLockOwnership.cs",
+      "bytes": 642,
+      "sha256": "c4e66bc93eaebe897b8f6e81e3ea3e710b5a280d365211f3ca9f5f76d79e98c3"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/LandscapeMonitor.cs",
+      "bytes": 3536,
+      "sha256": "cb6dfba8db1e2694c380965c1c70b961596818c1b242078de529eadda3fd74c3"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/LandscapeQueryWindow.cs",
+      "bytes": 649,
+      "sha256": "9ab03ac18729a8f92d8b9d8b297b529ab2198aa09288e331d5d66a32f81125aa"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/LocalInstallOperation.cs",
+      "bytes": 5323,
+      "sha256": "c6f00b5bb72bd53620b472109e3a036c84f7d3f9d2994f542cec1c332d183d9d"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/SplitApkPage.cs",
+      "bytes": 18634,
+      "sha256": "82f682a9244bb9ff69af6b98d13244ebfbb68c5eb077a7abbbc4fb3c35d3cd6a"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Modules/ToolRegistry.cs",
+      "bytes": 1423,
+      "sha256": "28eba68fcd4276c6266d862e716d53cd76469d51cf110c7ad6d8b19960d324fc"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_adb_install.xml",
+      "bytes": 407,
+      "sha256": "670d9a44ceaf4a16f9462015b0eea2c9f80e50f0065b51c16d3c1cc1adfbace5"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_arrow_back.xml",
+      "bytes": 318,
+      "sha256": "db3bb787ad92bbc0c7817fb97108ec40fe52d99cbe48c56ff8897233df778fac"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_background.xml",
+      "bytes": 451,
+      "sha256": "817f1446766b7ddbcf2bf8573a92f008e4998837b876340606aef558e755eaea"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_info.xml",
+      "bytes": 342,
+      "sha256": "a7b928f4ea24c4257756a95f69e16beb20791ca61a81af27e20721b98f4c8981"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_landscape.xml",
+      "bytes": 611,
+      "sha256": "3d9121ff236f1219e3ce92806e9c037b7cde9f039f49f69599c532d8a8c807cf"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_launcher.xml",
+      "bytes": 571,
+      "sha256": "904761095559c7b44c0990f3c12819b7ac875a923df841a58526cb1e9d19dfd9"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_launcher_foreground.xml",
+      "bytes": 619,
+      "sha256": "36dfe0a946c72b93626accebef1f7cf2b287e8abf6c1009fd559404a8964906f"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_menu.xml",
+      "bytes": 322,
+      "sha256": "7c65c950ca8c5c6cb4852434aabd88b6e62e325e9601a59d4623b85481b97cf9"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_split.xml",
+      "bytes": 337,
+      "sha256": "6fc2c1f84f7322036d73e359e4d896d11752c2600c1c0f6bd03ed0b99cb314dd"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_text_size.xml",
+      "bytes": 289,
+      "sha256": "a908cf6d854c4117160bb24dbffdb35068c86864dc05acf0ad875de4e595b6c0"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/drawable/ic_toolbox.xml",
+      "bytes": 404,
+      "sha256": "2c7d7c9d28224f653289c043d294f104828cceb4378dd30ec825292d5a110bd0"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/mipmap-anydpi-v26/ic_launcher.xml",
+      "bytes": 266,
+      "sha256": "dfe8d39ecc5035b615774796a0f031d234bea9eef612d1cbf2881ac1da55d604"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/values-night/colors.xml",
+      "bytes": 373,
+      "sha256": "2862886c793eb23575490a079b9d97146e75ccbc2205137d7b3067ebee04746c"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/values-night/styles.xml",
+      "bytes": 856,
+      "sha256": "07d12f71ea3d131df40bdfeecf537ebb0d0fc7445fa5db87d9b085ea81ae7d67"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/values/colors.xml",
+      "bytes": 373,
+      "sha256": "1137587d527f32a8b4852da3df9348e70ff2f46e58532fe15f7f9d392ce7fbe8"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/values/launcher.xml",
+      "bytes": 355,
+      "sha256": "d067f1721b1defc356fc24f85f20d04f0f4ca12f6fd690586775bd69d31844b8"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Android/Resources/values/styles.xml",
+      "bytes": 854,
+      "sha256": "0f1ac28611e44b488ea7febbe68edd7a61529ecb9d7e62861dda428d68a5c9be"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/AdbHostKey.cs",
+      "bytes": 6385,
+      "sha256": "e41e76f07a4b6578189621d9803d46f25781dd188557f4029078c25979a07cd3"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/AdbInstaller.cs",
+      "bytes": 5653,
+      "sha256": "77c23f7e615292b9ec8ee2f02c1da3e330e21007e489e3f0ba66a62c54f7178b"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/AdbIpAddress.cs",
+      "bytes": 3424,
+      "sha256": "7845503b2f63bee0cbb977bf81680d4ab0057d4fc1d9c023dd7f71bb9c408981"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/AdbModels.cs",
+      "bytes": 2514,
+      "sha256": "35d57d48a9e529c2c995fa20e9e528482a3f220f598c311fd30847328bd9476e"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/DnsMessage.cs",
+      "bytes": 7538,
+      "sha256": "657bb86c32b5b42ebfc61c9177c4e8ea76fcb40c46d3d8afafc620d4edc82e70"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/Ipv6DeviceSearch.cs",
+      "bytes": 21633,
+      "sha256": "10f51ad4386a20fdb7c8b8a4bb01277a5ff24e4782a0412b9a97280e10617d50"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/Ipv6NeighborSource.cs",
+      "bytes": 9006,
+      "sha256": "e9d6252d6e2f74296ac457b13268471aab0f478026cc639d7a9f29c0a53f3235"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/L06AdbClient.cs",
+      "bytes": 27877,
+      "sha256": "eb53dbd488da654a675c62880123c0024261dfdc24ba9c61e35b3c24a142119d"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/L06WireStream.cs",
+      "bytes": 5867,
+      "sha256": "612fea468d3b57222b6767d6f5db4680f563df58206e96c49d975d1a812ac011"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/MdnsDiscovery.cs",
+      "bytes": 26778,
+      "sha256": "dd4293949ce1bc244f175cb04ee01398645e501c5c636af6938927f72a5bf07e"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/NativeAdbClient.cs",
+      "bytes": 6568,
+      "sha256": "b98c9abf595f67a5c55e747c8ec44d4c1b3c0c23d4a25aef1ad194d6b53a686c"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Adb/NetworkDeviceSearch.cs",
+      "bytes": 7486,
+      "sha256": "ff14860991cfee0ecee223e0b5f294b1449cddd6de124f0bcfae945c649d592f"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/ApkInstallRequest.cs",
+      "bytes": 2667,
+      "sha256": "b221385af053c0a4371be839788e42b0781914e1a9489396cab45dad322d3b67"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/ApkModels.cs",
+      "bytes": 946,
+      "sha256": "9640be9dec22bf4c73d691639a05f4125878a096023ec8b567e2ae6f5132de92"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/ApkService.cs",
+      "bytes": 10323,
+      "sha256": "d51bf2cdfb3a622c7b4fc1960cd86dc79344e6f07418cf86255bcc6cf369d418"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Deepal.Toolbox.Core.csproj",
+      "bytes": 366,
+      "sha256": "aa196d5a9b05ca5791543d8606f1df860708ca930fa1ee5223807cc447f20f92"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Dpi/DpiRuntime.cs",
+      "bytes": 11065,
+      "sha256": "7b6a046250424d86c021b8ee7377ee01cb45fca10430927ae3801bc11a54aa41"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Dpi/runtime.dex",
+      "bytes": 44976,
+      "sha256": "6bc9308640cb59d15d5623aacbe5544fb90abe57d2cf36e4f8b4d0e0ea3b6246"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Dpi/runtime.sha256",
+      "bytes": 65,
+      "sha256": "a5271aeb69c3b0cf314e5b8839bb3cf318abe04eb019b7100a9e55956ae693b4"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Manifest/BinaryManifest.Dpi.cs",
+      "bytes": 16567,
+      "sha256": "74b371d212e0f5c6aaea67b77dbb9efe0430089cc4bc1fe9cd41738c74cda962"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Manifest/BinaryManifest.cs",
+      "bytes": 25166,
+      "sha256": "80461b52d13dd6ac0edc4b8bab4b29441c9d96b85eb6b803165add5ee32da00d"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Manifest/testnotes.md",
+      "bytes": 1933,
+      "sha256": "24fedc9ad1f7a21f32fb95701f0d5331f4a86660a03c671b929b9d80f85cceed"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Signing/ApkSigningService.cs",
+      "bytes": 21426,
+      "sha256": "5400971c8eef50c276c8f236285cf46fba74a1c5922d4934a9e43d4cf39eead2"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Signing/ApkZipReader.cs",
+      "bytes": 11582,
+      "sha256": "d2a3756671bcbe7fd540f46d2a584f6ca208f5fa03d16d00e640fe413266b7d1"
+    },
+    {
+      "archivePath": "work/src/Deepal.Toolbox.Core/Signing/LocalSigningKey.cs",
+      "bytes": 7338,
+      "sha256": "52b0104056d10584c56b75e83c5ac073ebd9debde74e0daeb1ceff9ee1f2a7e7"
+    },
+    {
+      "archivePath": "work/src/Directory.Build.props",
+      "bytes": 340,
+      "sha256": "11707112d48513ac5bfe0a17322a9e319cf1df3ca1311997fc15794778deadca"
+    },
+    {
+      "archivePath": "构建.ps1",
+      "bytes": 3098,
+      "sha256": "d19045567594bf4435eb0d584b5c0cdb34ef8732b7e3f7afc1b2293c308848f1"
+    },
+    {
+      "archivePath": "项目交接.md",
+      "bytes": 7232,
+      "sha256": "e2141a17ecf4ceb516c55842bf6c7a29f0f69a8212e24b8d855d82260ed50bc9"
+    }
+  ]
+}

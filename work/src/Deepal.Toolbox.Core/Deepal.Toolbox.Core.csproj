@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Dpi/runtime.dex" LogicalName="Deepal.Toolbox.Core.Dpi.runtime.dex" />
+    <EmbeddedResource Include="Dpi/runtime.sha256" LogicalName="Deepal.Toolbox.Core.Dpi.runtime.sha256" />
+  </ItemGroup>
+</Project>
