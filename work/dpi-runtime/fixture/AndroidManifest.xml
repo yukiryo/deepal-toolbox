@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.deepal.dpi.probe" android:versionCode="1" android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="35" />
+  <instrumentation android:name="fixture.ScaleAccessibilityTest" android:targetPackage="dev.deepal.dpi.probe" />
+  <application android:name="fixture.ProbeApplication" android:label="DPI 自有验证" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
+    <meta-data android:name="dev.deepal.apk.dpi.INITIAL_DPI" android:value="320" />
+    <meta-data android:name="dev.deepal.apk.dpi.RUNTIME_VERSION" android:value="1" />
+    <meta-data android:name="dev.deepal.apk.dpi.RUNTIME_DEX" android:value="classes2.dex" />
+    <provider android:name="dev.deepal.apk.dpi.v1.Bootstrap$P0" android:authorities="dev.deepal.dpi.probe.deepal.dpi.p0" android:exported="false" android:directBootAware="false" android:initOrder="2147483647" />
+    <provider android:name="dev.deepal.apk.dpi.v1.Bootstrap$P1" android:authorities="dev.deepal.dpi.probe.deepal.dpi.p1" android:process=":remote" android:exported="false" android:directBootAware="false" android:initOrder="2147483647" />
+    <activity android:name="fixture.Main" android:exported="true" android:resizeableActivity="true">
+      <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+    </activity>
+    <activity android:name="fixture.Second" android:exported="false" android:resizeableActivity="true" />
+    <activity android:name="fixture.Remote" android:exported="false" android:process=":remote" android:resizeableActivity="true" />
+    <activity android:name="fixture.Config" android:exported="false" android:resizeableActivity="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|uiMode" />
+  </application>
+</manifest>

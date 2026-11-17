@@ -1,0 +1,3 @@
+# Source and redistribution gaps
+
+- The selected LADB34 binaries contain implementation evidence for statically included libusb (LGPL-2.1). Original AOSP platform-tools-34.0.0 sources do not prove the exact vendor modifications, link command, or relinkable objects used for those binaries. Full corresponding-source/relinking compliance for that confirmed component has NOT been established. No libselinux/libsepol linkage conclusion is made for LADB34; those sources are reference material only. Obtain the complete exact vendor build source and recipe, or replace the binaries with reproducible builds whose complete corresponding source is retained before redistribution.

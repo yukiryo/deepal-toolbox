@@ -1,0 +1,7 @@
+����: [options] Դֵ 8 �ѹ�ʱ������δ�����а���ɾ��
+����: [options] Ŀ��ֵ 8 �ѹ�ʱ������δ�����а���ɾ��
+����: [options] Ҫ�����й��ѹ�ʱѡ��ľ���, ��ʹ�� -Xlint:-options��
+3 ������
+Exception in thread "main" java.lang.UnsupportedOperationException: layout not implemented
+	at dev.deepal.toolbox.autoscale.ScalePolicy.layout(ScalePolicy.java:7)
+	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:14)

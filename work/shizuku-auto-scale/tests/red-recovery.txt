@@ -1,0 +1,4 @@
+Exception in thread "main" java.lang.UnsupportedOperationException: transaction not implemented
+	at dev.deepal.toolbox.autoscale.TransactionEngine.apply(TransactionEngine.java:22)
+	at dev.deepal.toolbox.autoscale.RuntimeTests.recoveryTests(RuntimeTests.java:57)
+	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:41)

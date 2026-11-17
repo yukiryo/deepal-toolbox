@@ -1,0 +1,52 @@
+<Page
+    x:Class="Deepal.Toolbox.App.Pages.HomePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:modules="using:Deepal.Toolbox.App.Modules">
+    <Grid>
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <VisualState>
+                    <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0" /></VisualState.StateTriggers>
+                    <VisualState.Setters><Setter Target="PageLayout.Padding" Value="12,24,12,24" /></VisualState.Setters>
+                </VisualState>
+                <VisualState>
+                    <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="640" /></VisualState.StateTriggers>
+                    <VisualState.Setters><Setter Target="PageLayout.Padding" Value="24,24,24,32" /></VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="PageLayout" Padding="24,24,24,32" Spacing="24" MaxWidth="1040" HorizontalAlignment="Stretch">
+            <StackPanel Spacing="8">
+                <TextBlock Text="工具箱" Style="{StaticResource PageTitle}" />
+                <TextBlock Text="为深蓝车机准备的实用工具。" Style="{StaticResource QuietLabel}" />
+            </StackPanel>
+            <ItemsRepeater x:Name="ToolsRepeater">
+                <ItemsRepeater.Layout><StackLayout Spacing="8" /></ItemsRepeater.Layout>
+                <ItemsRepeater.ItemTemplate>
+                    <DataTemplate x:DataType="modules:IToolModule">
+                        <Button Tag="{x:Bind Id}" Click="ToolCard_Click" Padding="20,16" CornerRadius="{StaticResource OverlayCornerRadius}"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                AutomationProperties.Name="{x:Bind Title}"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <Grid ColumnSpacing="16" MinHeight="48">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="40" /><ColumnDefinition Width="*" /><ColumnDefinition Width="16" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Glyph="{x:Bind IconGlyph}" FontSize="24" />
+                                <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                    <TextBlock Text="{x:Bind Description}" Style="{StaticResource QuietLabel}" />
+                                </StackPanel>
+                                <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Grid>
+                        </Button>
+                    </DataTemplate>
+                </ItemsRepeater.ItemTemplate>
+            </ItemsRepeater>
+        </StackPanel>
+    </ScrollViewer>
+    </Grid>
+</Page>
