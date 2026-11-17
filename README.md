@@ -1,6 +1,6 @@
 # 深蓝工具箱
 
-当前正式基线：**Windows 0.4.17 / Android 0.4.20（code30）/ APK 内 DPI 组件 0.3.3**。本次只更新 Android 自动缩放滑块轨道上的常用比例圆点，Windows 不变。
+当前正式基线：**Windows 0.4.17 / Android 0.4.21（code31）/ APK 内 DPI 组件 0.3.3**。本次更新 Android 自动缩放滑块轨道圆点及其拖动避让，Windows 不变。
 
 新对话或换 agent 时，先读 **[项目交接.md](项目交接.md)**，再读 **[维护说明](docs/维护说明.md)** 和 **[发布记录](docs/发布记录.md)**。
 
