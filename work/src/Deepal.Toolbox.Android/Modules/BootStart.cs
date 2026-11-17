@@ -30,8 +30,8 @@ internal static class BootStart
         var bootCount = CurrentBootCount(context);
         try
         {
-            if (bootCount >= 0 && Preferences(context).GetInt("stoppedBootCount", -1) == bootCount)
-                return false;
+            if (bootCount >= 0)
+                return Preferences(context).GetInt("stoppedBootCount", -1) != bootCount;
             var stoppedElapsed = Preferences(context).GetLong("stoppedElapsedRealtime", 0);
             return stoppedElapsed <= 0 || SystemClock.ElapsedRealtime() < stoppedElapsed;
         }

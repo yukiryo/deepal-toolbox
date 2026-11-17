@@ -282,6 +282,39 @@ Check("auto-scale boot request migrates the legacy single-app preference", () =>
         "Empty legacy package requested boot restore.");
 });
 
+Check("boot reconnect waits before its first retry", () =>
+{
+    var policy = new BootRetryPolicy();
+    Expect(!policy.Due(1000, terminalError: true), "First terminal error retried immediately.");
+    Expect(!policy.Due(5999, terminalError: true), "First retry ignored its five-second delay.");
+    Expect(policy.Due(6000, terminalError: false) == false, "A clearing error scheduled a retry.");
+});
+
+Check("boot reconnect increases its delay after each retry", () =>
+{
+    var policy = new BootRetryPolicy();
+    policy.Due(1000, true);
+    Expect(policy.Due(6000, true), "First backoff did not become due.");
+    policy.Due(6001, true);
+    Expect(!policy.Due(16000, true), "Second retry ignored its ten-second delay.");
+    Expect(policy.Due(16001, true), "Second backoff did not become due.");
+});
+
+Check("boot reconnect resets after readiness and stops after bounded retries", () =>
+{
+    var policy = new BootRetryPolicy();
+    for (var attempt = 0; attempt < 5; attempt++)
+    {
+        policy.Due(attempt * 100000, true);
+        Expect(policy.Due(attempt * 100000 + 61000, true), "Retry " + attempt + " did not become due.");
+    }
+    policy.Due(1000000, true);
+    Expect(!policy.Due(2000000, true), "Retry policy exceeded its maximum attempts.");
+    policy.Connected();
+    Expect(!policy.Due(3000000, true), "Connected reset retried without a new failure.");
+    Expect(policy.Due(3005001, true), "Connected reset did not restart the first backoff.");
+});
+
 Console.WriteLine($"RESULT {passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
 

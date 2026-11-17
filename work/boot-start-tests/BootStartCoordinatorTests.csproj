@@ -12,5 +12,6 @@
     <Compile Include="..\src\Deepal.Toolbox.Android\Modules\BootRestoreCoordinator.cs" Link="BootRestoreCoordinator.cs" />
     <Compile Include="..\src\Deepal.Toolbox.Android\Modules\BootStartPreference.cs" Link="BootStartPreference.cs" />
     <Compile Include="..\src\Deepal.Toolbox.Android\Modules\BootAutoScalePreference.cs" Link="BootAutoScalePreference.cs" />
+    <Compile Include="..\src\Deepal.Toolbox.Android\Modules\BootRetryPolicy.cs" Link="BootRetryPolicy.cs" />
   </ItemGroup>
 </Project>

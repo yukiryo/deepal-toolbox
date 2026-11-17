@@ -18,11 +18,9 @@ public sealed class BootRestoreService : Service
     private Java.Lang.Runnable? tick;
     private bool restored;
     private int takeoverGraceTicks;
-    private int retryAttempt;
-    private long nextRetryAt;
+    private readonly BootRetryPolicy retryPolicy = new();
     private string lastNotificationText = "";
     private string lastLiveStatus = "";
-    private static readonly int[] RetryDelaysMilliseconds = [5000, 10000, 20000, 40000, 60000];
     internal static bool Running { get; private set; }
 
     internal static bool RequestTakeover(Context context)
@@ -100,6 +98,12 @@ public sealed class BootRestoreService : Service
                 Finish();
                 return;
             }
+            if (!BootStart.AutoScaleRequested(this))
+            {
+                BootStart.RecordLiveStatus(this, "自动缩放未开启，本次自动连接已停止。");
+                Finish();
+                return;
+            }
             var autoScale = AutoScaleBridge.GetState(this);
             if (!autoScale.Enabled)
             {
@@ -130,34 +134,23 @@ public sealed class BootRestoreService : Service
             }
             if (!autoScale.ShizukuRunning || !autoScale.PermissionGranted)
             {
-                retryAttempt = 0;
-                nextRetryAt = 0;
+                retryPolicy.NotReady();
             }
             var now = SystemClock.ElapsedRealtime();
             var terminalError = autoScale.ShizukuRunning && autoScale.PermissionGranted
                 && !autoScale.Connected && !string.IsNullOrWhiteSpace(autoScale.Error);
-            if (terminalError && retryAttempt < RetryDelaysMilliseconds.Length)
+            if (retryPolicy.Due(now, terminalError))
             {
-                if (nextRetryAt == 0) nextRetryAt = now + RetryDelaysMilliseconds[retryAttempt];
-                else if (now >= nextRetryAt)
-                {
-                    AutoScaleBridge.RetryConnection(this);
-                    retryAttempt++;
-                    nextRetryAt = 0;
-                    DiagnosticBridge.Event("boot-start", "autoscale_retry", retryAttempt.ToString());
-                }
+                AutoScaleBridge.RetryConnection(this);
+                DiagnosticBridge.Event("boot-start", "autoscale_retry");
             }
-            if (autoScale.Connected)
-            {
-                retryAttempt = 0;
-                nextRetryAt = 0;
-            }
+            if (autoScale.Connected) retryPolicy.Connected();
             var runtimeDetail = Shorten(string.IsNullOrWhiteSpace(autoScale.Error) ? autoScale.Status : autoScale.Error);
             var text = !autoScale.ShizukuInstalled ? "等待安装 Shizuku。"
                 : !autoScale.ShizukuRunning ? "等待 Shizuku 启动，随后自动重连。"
                 : !autoScale.PermissionGranted ? "等待重新授权 Shizuku。"
                 : !autoScale.Connected && !string.IsNullOrWhiteSpace(autoScale.Error)
-                    ? retryAttempt < RetryDelaysMilliseconds.Length
+                    ? !retryPolicy.Exhausted
                         ? "自动重连失败，正在按退避间隔重试。" + runtimeDetail
                         : "自动重连已暂停，请打开工具箱检查 Shizuku。" + runtimeDetail
                 : !autoScale.Connected ? "正在自动重连 Shizuku。"

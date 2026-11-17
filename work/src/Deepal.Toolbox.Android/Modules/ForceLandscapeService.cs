@@ -315,6 +315,7 @@ public sealed class ForceLandscapeService : Service
 
     public override void OnDestroy()
     {
+        BootRestoreService.RequestTakeover(this);
         handler?.RemoveCallbacks(watch!);
         monitor?.Stop();
         controller?.Handle(LandscapeCommand.Stop, false);
@@ -324,7 +325,7 @@ public sealed class ForceLandscapeService : Service
             if (active) controlError = "横屏窗口尚未移除，请再次停止并恢复。";
         }
         if (controller?.Active != true) Ownership.ForgetDetached();
-        if (controller?.Active != true) controlError = null;
+        if (controller?.Active != true) lock (StateGate) controlError = null;
         handler?.Dispose(); watch?.Dispose();
         base.OnDestroy();
     }

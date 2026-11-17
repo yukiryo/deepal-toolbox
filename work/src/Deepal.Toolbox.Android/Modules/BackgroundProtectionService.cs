@@ -82,6 +82,7 @@ public sealed class BackgroundProtectionService : Service
 
     public override void OnDestroy()
     {
+        if (Running) BootRestoreService.RequestTakeover(this);
         Running = false;
         try { BackgroundProtection.Controller(this).ServiceStopped(); }
         catch (Exception) { }
