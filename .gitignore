@@ -1,0 +1,77 @@
+# Local assistant/tool state
+.workbuddy/
+.vs/
+.vscode/
+
+# Build outputs and caches
+**/bin/
+**/obj/
+**/build/
+**/publish/
+work/publish/
+work/nuget-packages/
+**/.packages/
+**/__pycache__/
+*.py[cod]
+
+# Private release signing
+work/tools/android-app-signing/
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.pem
+*.key
+
+# The DPI test key is a disposable QA fixture, not the release identity.
+!work/dpi-runtime/fixture/qa-only.keystore
+
+# Generated Android test fixtures
+work/apk-editor-tests/Fixtures/*.apk
+work/apk-editor-tests/Fixtures/*.xml
+work/dpi-runtime/fixture/*.apk
+work/dpi-runtime/fixture/*.idsig
+work/dpi-runtime/fixture/*.jar
+work/dpi-runtime/fixture/*.dex
+work/dpi-runtime/fixture/*-manifest*.xml
+work/dpi-runtime/fixture/OriginalAndroidManifest.xml
+work/dpi-runtime/fixture/*-dump.txt
+work/dpi-runtime/fixture/*-verification.json
+work/dpi-runtime/fixture/classes/
+work/dpi-runtime/fixture/dex/
+**/*.class
+
+# Temporary verification and preview material
+work/*-verification/
+work/**/compile-only/
+work/fluent-preview/generated/
+work/fluent-preview/output/
+work/fluent-preview/latest-run.json
+work/fluent-preview/latest-attempt.json
+*.log
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# Formal binaries stay on this computer and in GitHub Releases.
+# Source, usage notes, and SHA256.txt remain tracked.
+outputs/*.exe
+outputs/*.msi
+outputs/*.apk
+outputs/*.aab
+outputs/*.zip
+outputs/*.7z
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.suo
+*.user
+*.userosscache
+*.sln.docstates

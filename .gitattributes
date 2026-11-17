@@ -1,0 +1,19 @@
+* text=auto eol=lf
+
+*.apk binary
+*.aab binary
+*.idsig binary
+*.jar binary
+*.aar binary
+*.dex binary
+*.exe binary
+*.dll binary
+*.so binary
+*.p12 binary
+*.pfx binary
+*.jks binary
+*.keystore binary
+*.png binary
+*.ico binary
+*.gz binary
+*.zip binary
