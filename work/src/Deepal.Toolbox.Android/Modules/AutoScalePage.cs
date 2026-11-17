@@ -596,6 +596,9 @@ internal sealed class AutoScalePage : IToolPage
             var trackStart = (float)TrackSidePadding;
             var trackWidth = Math.Max(0f, Width - trackStart * 2f);
             if (trackWidth <= 0f || Math.Abs(y - Height / 2f) > touchRadius) return null;
+            var thumbX = AutoScaleDetent.MarkerX(
+                AutoScaleDetent.Normalize(Value), trackStart, trackWidth);
+            if (Math.Abs(x - thumbX) <= touchRadius) return null;
             int? nearest = null;
             var best = touchRadius;
             foreach (var percent in AutoScaleDetent.CommonPercentages)
