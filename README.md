@@ -2,7 +2,7 @@
 
 深蓝工具箱现在是一个**只面向 Android 的原生 Kotlin 应用**，用于深蓝 L06 车机。Windows 版本已在本分支完全舍弃。
 
-当前开发基线：**Android 0.5.0（versionCode 35）/ APK 内 DPI 组件 0.3.3**。源码位于 `android/`，使用 Kotlin、Jetpack Compose、Material 3 和 Android Gradle Plugin；最终 APK 不再包含 .NET / Mono 运行时。
+当前正式基线：**Android 0.5.0（versionCode 35）/ APK 内 DPI 组件 0.3.3**。源码位于 `android/`，使用 Kotlin、Jetpack Compose、Material 3 和 Android Gradle Plugin；最终 APK 不再包含 .NET / Mono 运行时。`Kotlin` 为主分支，`CSharp` 保留历史 C# 版本。
 
 | 工具 | 作用 |
 | --- | --- |
@@ -47,5 +47,5 @@
 ## 版本边界
 
 - 编译通过、静态检查、宿主测试、模拟器运行和 L06 实车通过必须分开记录。
-- 当前 0.5.0 只完成宿主构建、单元测试和 APK 静态核对；没有模拟器或 L06 实车运行验收。
+- 当前 0.5.0 已完成宿主构建、单元测试、release 构建和 APK 静态核对；没有模拟器或 L06 实车运行验收。
 - 自动缩放隐藏窗口事务、Shizuku 直接安装、ADB 远程配对和车机私有 HUD DSI 均保留明确能力边界，不伪造成功。

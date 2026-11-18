@@ -25,7 +25,20 @@ $archive = [System.IO.Compression.ZipFile]::Open($outputPath, [System.IO.Compres
 try {
     foreach ($file in Get-ChildItem -LiteralPath $staging -Recurse -File) {
         $relative = [System.IO.Path]::GetRelativePath($staging, $file.FullName).Replace('\', '/')
+        if ($relative -eq 'outputs/SHA256.txt') { continue }
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $relative, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    }
+}
+finally { $archive.Dispose() }
+Copy-Item -LiteralPath (Join-Path $projectRoot 'outputs/SHA256.txt') -Destination (Join-Path $staging 'outputs/SHA256.txt') -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::Open($outputPath, [System.IO.Compression.ZipArchiveMode]::Update)
+try {
+    foreach ($name in @('outputs/SHA256.txt')) {
+        $existing = $archive.GetEntry($name)
+        if ($existing -ne $null) { $existing.Delete() }
+        $file = Join-Path $staging ($name.Replace('/', '\'))
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file, $name, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
     }
 }
 finally { $archive.Dispose() }
