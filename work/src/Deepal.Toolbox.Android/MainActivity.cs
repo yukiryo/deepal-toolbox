@@ -307,6 +307,16 @@ public sealed partial class MainActivity : AppCompatActivity
     public void AddSpace(LinearLayout column, int height)
         => column.AddView(new View(UiContext), new LinearLayout.LayoutParams(1, Dp(height)));
 
+    private sealed class OvalOutlineProvider : ViewOutlineProvider
+    {
+        public static readonly OvalOutlineProvider Instance = new();
+
+        public override void GetOutline(View view, global::Android.Graphics.Outline outline)
+        {
+            outline.SetOval(0, 0, view.Width, view.Height);
+        }
+    }
+
     public void ShowError(string message)
     {
         DiagnosticBridge.Event("app", "error_dialog");
@@ -430,7 +440,7 @@ public sealed partial class MainActivity : AppCompatActivity
         AddSpace(column, 24);
         column.AddView(Text("深蓝工具箱", Resource.Style.TextAppearance_Material3_HeadlineLarge));
         AddSpace(column, 24);
-        column.AddView(Text("版本 " + (PackageManager!.GetPackageInfo(PackageName!, 0)?.VersionName ?? "0.4.22"), Resource.Style.TextAppearance_Material3_BodyLarge));
+        column.AddView(Text("版本 " + (PackageManager!.GetPackageInfo(PackageName!, 0)?.VersionName ?? "0.4.23"), Resource.Style.TextAppearance_Material3_BodyLarge));
         AddSpace(column, 16);
         column.AddView(Text("一个简单的工具箱，每个工具专注解决一件事。", Resource.Style.TextAppearance_Material3_BodyLarge));
         AddSpace(column, 16);
@@ -439,12 +449,45 @@ public sealed partial class MainActivity : AppCompatActivity
         column.AddView(Text("卸载工具箱会清除本机签名身份。之后修改的包，更新已安装应用时需留意签名和数据。",
             Resource.Style.TextAppearance_Material3_BodyLarge));
         AddSpace(column, 24);
+        var authorCard = new MaterialCardView(UiContext) { Clickable = true, Focusable = true };
+        var authorRow = new LinearLayout(UiContext) { Orientation = Orientation.Horizontal };
+        authorRow.SetGravity(GravityFlags.CenterVertical);
+        authorRow.SetPadding(Dp(20), Dp(20), Dp(20), Dp(20));
+        var avatar = new ImageView(UiContext);
+        avatar.SetImageResource(Resource.Drawable.author_avatar);
+        avatar.ClipToOutline = true;
+        avatar.OutlineProvider = OvalOutlineProvider.Instance;
+        avatar.Background = new global::Android.Graphics.Drawables.ColorDrawable(new global::Android.Graphics.Color(GetColor(Resource.Color.deepal_primary)));
+        var avatarParams = new LinearLayout.LayoutParams(Dp(56), Dp(56)) { MarginEnd = Dp(16) };
+        avatarParams.Gravity = GravityFlags.CenterVertical;
+        authorRow.AddView(avatar, avatarParams);
+        var authorLabels = new LinearLayout(UiContext) { Orientation = Orientation.Vertical };
+        authorLabels.AddView(Text("雪凌Yukiryo", Resource.Style.TextAppearance_Material3_TitleLarge));
+        AddSpace(authorLabels, 8);
+        authorLabels.AddView(Text("mtf🏳️‍⚧️", Resource.Style.TextAppearance_Material3_BodyLarge));
+        AddSpace(authorLabels, 2);
+        authorLabels.AddView(Text("Indie Developer", Resource.Style.TextAppearance_Material3_BodyLarge));
+        AddSpace(authorLabels, 8);
+        authorLabels.AddView(Text("GitHub：github.com/yukiryo", Resource.Style.TextAppearance_Material3_BodyLarge));
+        authorRow.AddView(authorLabels, new LinearLayout.LayoutParams(0, -2, 1));
+        authorCard.AddView(authorRow);
+        authorCard.Click += (_, _) =>
+        {
+            StartActivity(new Intent(Intent.ActionView, Uri.Parse("https://github.com/yukiryo")));
+        };
+        column.AddView(authorCard, new LinearLayout.LayoutParams(-1, -2));
+        AddSpace(column, 24);
         exportDiagnostics = new MaterialButton(UiContext) { Text = "导出诊断日志" };
         exportDiagnostics.SetMinimumHeight(Dp(56));
         exportDiagnostics.Click += async (_, _) => await ExportDiagnosticsAsync();
         column.AddView(exportDiagnostics, new LinearLayout.LayoutParams(-1, -2));
         AddSpace(column, 8);
         column.AddView(Text("复现自动缩放或 APK 安装问题后，导出日志以便排查。", Resource.Style.TextAppearance_Material3_BodyMedium));
+        AddSpace(column, 24);
+        column.AddView(Text("使用与传播", Resource.Style.TextAppearance_Material3_TitleLarge));
+        AddSpace(column, 16);
+        column.AddView(Text("本工具仅供个人使用，未经作者许可，请勿二次分发、转载或发布修改版。",
+            Resource.Style.TextAppearance_Material3_BodyLarge));
         SetPage(Scroll(column));
         UpdateDiagnosticButton();
     }

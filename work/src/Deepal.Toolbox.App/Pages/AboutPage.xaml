@@ -21,8 +21,35 @@
             <Border Style="{StaticResource SurfaceCard}" HorizontalAlignment="Stretch">
                 <StackPanel Spacing="12">
                     <TextBlock Text="深蓝工具箱" Style="{StaticResource SubtitleTextBlockStyle}" />
-                    <TextBlock Text="版本 0.4.17 · Windows x64" Style="{StaticResource QuietLabel}" />
+                    <TextBlock Text="版本 0.4.18 · Windows x64" Style="{StaticResource QuietLabel}" />
                     <TextBlock Text="为深蓝车机准备的实用工具。" Style="{StaticResource QuietLabel}" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource SurfaceCard}">
+                <StackPanel Orientation="Horizontal" Spacing="16">
+                    <Button x:Name="AuthorAvatarButton" Width="64" Height="64" Padding="0"
+                            Background="Transparent" BorderThickness="0"
+                            ToolTipService.ToolTip="打开 GitHub 主页"
+                            Click="AuthorAvatarButton_Click">
+                        <Grid Width="64" Height="64">
+                            <Ellipse Fill="{ThemeResource AccentFillColorDefaultBrush}" />
+                            <Ellipse Width="60" Height="60" StrokeThickness="0">
+                                <Ellipse.Fill>
+                                    <ImageBrush ImageSource="/Assets/AuthorAvatar.png" Stretch="UniformToFill" />
+                                </Ellipse.Fill>
+                            </Ellipse>
+                        </Grid>
+                    </Button>
+                    <StackPanel Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Text="雪凌Yukiryo" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="mtf🏳️‍⚧️" Style="{StaticResource QuietLabel}" />
+                            <TextBlock Text="Indie Developer" Style="{StaticResource QuietLabel}" />
+                        </StackPanel>
+                        <TextBlock Style="{StaticResource QuietLabel}">
+                            <Run Text="GitHub：" /><Run Text="github.com/yukiryo" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                        </TextBlock>
+                    </StackPanel>
                 </StackPanel>
             </Border>
             <Border Style="{StaticResource SurfaceCard}">
@@ -34,6 +61,13 @@
                     <TextBlock Text="关于 APK 签名" Style="{StaticResource BodyStrongTextBlockStyle}" />
                     <TextBlock Text="修改后的 APK 会用本机工具箱生成的身份重新签名。不同签名的版本通常不能直接覆盖安装；如需卸载旧版，请先备份数据。保留本机签名数据，后续制作才能延续相同身份。" Style="{StaticResource QuietLabel}" />
                     <TextBlock x:Name="DataPathLabel" Style="{StaticResource QuietLabel}" FontSize="12" IsTextSelectionEnabled="True" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource SurfaceCard}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="使用与传播" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock Text="本工具仅供个人使用，未经作者许可，请勿二次分发、转载或发布修改版。" Style="{StaticResource QuietLabel}" />
+                    <TextBlock Text="独立工具作品，与深蓝汽车官方无关联。" Style="{StaticResource QuietLabel}" />
                 </StackPanel>
             </Border>
             <TextBlock Text="独立工具作品，与深蓝汽车官方无关联。" Style="{StaticResource QuietLabel}" FontSize="12" />

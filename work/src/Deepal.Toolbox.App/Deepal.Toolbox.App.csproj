@@ -7,7 +7,7 @@
     <ApplicationIcon>Assets\App.ico</ApplicationIcon>
     <AssemblyName>深蓝工具箱</AssemblyName>
     <RootNamespace>Deepal.Toolbox.App</RootNamespace>
-    <Version>0.4.17</Version>
+    <Version>0.4.18</Version>
     <Product>深蓝工具箱</Product>
     <Description>深蓝车机实用工具箱</Description>
     <UseWinUI>true</UseWinUI>
