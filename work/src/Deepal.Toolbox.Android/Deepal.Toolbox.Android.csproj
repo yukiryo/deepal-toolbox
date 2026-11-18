@@ -6,8 +6,8 @@
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <ApplicationId>dev.deepal.toolbox</ApplicationId>
     <ApplicationTitle>深蓝工具箱</ApplicationTitle>
-    <ApplicationVersion>31</ApplicationVersion>
-    <ApplicationDisplayVersion>0.4.21</ApplicationDisplayVersion>
+    <ApplicationVersion>32</ApplicationVersion>
+    <ApplicationDisplayVersion>0.4.22</ApplicationDisplayVersion>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
     <UseDefaultPublishRuntimeIdentifier>false</UseDefaultPublishRuntimeIdentifier>
     <AndroidPackageFormats>apk</AndroidPackageFormats>

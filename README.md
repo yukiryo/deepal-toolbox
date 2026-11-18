@@ -2,12 +2,12 @@
 
 深蓝工具箱是给深蓝 L06 使用的 Windows / Android 工具集。Windows 负责修改 APK 和 ADB 安装；Android 额外提供应用自动缩放、强制锁定横屏、保持后台、安装 APK 和诊断日志导出。
 
-当前正式基线：**Windows 0.4.17 / Android 0.4.21（code31）/ APK 内 DPI 组件 0.3.3**。0.4.21 更新 Android 自动缩放滑块轨道圆点及其拖动避让；Windows 不变。
+当前正式基线：**Windows 0.4.17 / Android 0.4.22（code32）/ APK 内 DPI 组件 0.3.3**。0.4.22 新增 Android 开机自启；Windows 不变。
 
 | 平台 | 主要功能 |
 | --- | --- |
 | Windows | 修改 APK、ADB 安装 |
-| Android | 修改 APK、安装 APK、应用自动缩放、强制锁定横屏、保持后台 |
+| Android | 修改 APK、安装 APK、应用自动缩放、强制锁定横屏、保持后台、开机自启 |
 | APK 内 DPI | 在目标应用内调节 DPI 和整体页面缩放 |
 
 详细使用步骤见 **[深蓝工具箱-使用说明](outputs/深蓝工具箱-使用说明.md)**；长期维护结论和验收边界见 **[发布记录](docs/发布记录.md)**。
@@ -15,7 +15,7 @@
 ## 版本管理
 
 - GitHub 私有仓库：[yukiryo/deepal-toolbox](https://github.com/yukiryo/deepal-toolbox)。
-- 最新正式发布：[深蓝工具箱 0.4.21](https://github.com/yukiryo/deepal-toolbox/releases/tag/v0.4.21)。
+- 最新正式发布：[深蓝工具箱 0.4.22](https://github.com/yukiryo/deepal-toolbox/releases/tag/v0.4.22)。
 - 用户可见变化与版本基线：[CHANGELOG.md](CHANGELOG.md)。
 - 提交、标签和 Release 流程：[GitHub 版本管理](docs/GitHub版本管理.md)。
 - Git 只跟踪源码、必要组件和文档；EXE、APK、源码 ZIP 通过 GitHub Releases 分发，Android 发行签名不会上传。
@@ -52,4 +52,4 @@
 - 每个正式 Android 发行必须递增 `versionCode`，不能覆盖当前通用成品或共享源码。
 - 标签一经推送不改写；需要修正时发布更高版本。
 - 实车验收、模拟器运行、宿主测试和编译通过必须分开记录，不能互相代替。
-- 0.4.21 的轨道圆点点击、拖动阻尼、轻触反馈、车机字体、窄屏布局和实车保存仍未验收。
+- 0.4.22 的开机恢复、Shizuku 等待和目标应用接管仍未验收；0.4.21 的轨道圆点点击、拖动阻尼、轻触反馈、车机字体、窄屏布局和实车保存仍未验收。

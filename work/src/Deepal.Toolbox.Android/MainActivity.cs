@@ -430,7 +430,7 @@ public sealed partial class MainActivity : AppCompatActivity
         AddSpace(column, 24);
         column.AddView(Text("深蓝工具箱", Resource.Style.TextAppearance_Material3_HeadlineLarge));
         AddSpace(column, 24);
-        column.AddView(Text("版本 " + (PackageManager!.GetPackageInfo(PackageName!, 0)?.VersionName ?? "0.4.21"), Resource.Style.TextAppearance_Material3_BodyLarge));
+        column.AddView(Text("版本 " + (PackageManager!.GetPackageInfo(PackageName!, 0)?.VersionName ?? "0.4.22"), Resource.Style.TextAppearance_Material3_BodyLarge));
         AddSpace(column, 16);
         column.AddView(Text("一个简单的工具箱，每个工具专注解决一件事。", Resource.Style.TextAppearance_Material3_BodyLarge));
         AddSpace(column, 16);
