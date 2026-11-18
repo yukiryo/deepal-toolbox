@@ -1,5 +1,0 @@
-Exception in thread "main" java.lang.AssertionError: Mixed settings acknowledged: old.app/150/true/disabled-revision
-	at dev.deepal.toolbox.autoscale.ReviewTests.verify(ReviewTests.java:47)
-	at dev.deepal.toolbox.autoscale.ReviewTests.settingsInterleave(ReviewTests.java:43)
-	at dev.deepal.toolbox.autoscale.ReviewTests.settings(ReviewTests.java:14)
-	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:50)

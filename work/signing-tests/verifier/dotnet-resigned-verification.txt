@@ -1,5 +1,0 @@
-apk=<USER_HOME>\Documents\Codex\2026-11-12\l06-diplay-exe-apk\work\signing-tests\DiPlay-official-resigned.apk
-minCheckedPlatformVersion=24
-verified=true v1=false v2=true v3=false
-certificateSubject=CN=Deepal Toolbox Local APK Signing
-certificateSha256=A3D8DD73BD56B3E725DF1CE27576F9B55494934C7AD8FA8A76C63E2358B1666E

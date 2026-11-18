@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- The blue plate is a circle in the foreground, independent of launcher masks. -->
+  <color name="ic_launcher_background">#00000000</color>
+  <item name="ic_launcher" type="mipmap">@mipmap/ic_launcher</item>
+  <item name="ic_launcher_round" type="mipmap">@mipmap/ic_launcher_round</item>
+</resources>

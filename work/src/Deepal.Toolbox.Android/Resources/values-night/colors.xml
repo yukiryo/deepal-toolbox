@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-  <color name="deepal_primary">#AAC7FF</color>
-  <color name="deepal_on_primary">#003064</color>
-  <color name="deepal_surface">#111318</color>
-  <color name="deepal_on_surface">#E2E2E9</color>
-  <color name="deepal_surface_container">#1D2026</color>
-  <color name="deepal_on_surface_variant">#C4C6D0</color>
-</resources>

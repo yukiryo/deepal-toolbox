@@ -1,2 +1,0 @@
-Exception in thread "main" java.lang.AssertionError: missing requested config accepted
-	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:44)

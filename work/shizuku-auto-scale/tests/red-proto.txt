@@ -1,3 +1,0 @@
-Exception in thread "main" java.io.IOException: Proto reader not implemented
-	at dev.deepal.toolbox.autoscale.WmProto.read(WmProto.java:12)
-	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:31)

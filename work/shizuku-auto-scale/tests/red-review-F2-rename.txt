@@ -1,3 +1,0 @@
-Exception in thread "main" java.lang.AssertionError: Silent rename failure permitted a task mutation
-	at dev.deepal.toolbox.autoscale.ReviewTests.journal(ReviewTests.java:67)
-	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:51)

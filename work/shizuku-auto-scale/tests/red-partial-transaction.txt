@@ -1,4 +1,0 @@
-Exception in thread "main" java.lang.AssertionError: condition
-	at dev.deepal.toolbox.autoscale.RuntimeTests.check(RuntimeTests.java:13)
-	at dev.deepal.toolbox.autoscale.RuntimeTests.recoveryTests(RuntimeTests.java:95)
-	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:49)

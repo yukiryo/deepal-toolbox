@@ -11,6 +11,11 @@
 work/publish/
 work/nuget-packages/
 **/.packages/
+**/.gradle/
+android/app/build/
+android/local.properties
+.kotlin/
+captures/
 **/__pycache__/
 *.py[cod]
 

@@ -1,5 +1,0 @@
-apk=<USER_HOME>\Documents\Codex\2026-11-12\l06-diplay-exe-apk\work\apk-analysis\DiPlay-0.2.22-official.apk
-minCheckedPlatformVersion=24
-verified=true v1=false v2=true v3=false
-certificateSubject=CN=DiPlay, OU=Private Beta, O=DiPlay
-certificateSha256=87B38B12788DCB202A961215F2572E30EC2DC9D8EF4BC070D05F77E49291A363

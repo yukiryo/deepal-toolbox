@@ -1,5 +1,0 @@
-Exception in thread "main" java.lang.AssertionError: [480, 360, 640, 360]
-	at dev.deepal.toolbox.autoscale.RuntimeTests.equal(RuntimeTests.java:10)
-	at dev.deepal.toolbox.autoscale.ReviewTests.stableLayout(ReviewTests.java:92)
-	at dev.deepal.toolbox.autoscale.ReviewTests.layout(ReviewTests.java:82)
-	at dev.deepal.toolbox.autoscale.RuntimeTests.main(RuntimeTests.java:52)
