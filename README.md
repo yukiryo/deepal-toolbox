@@ -7,6 +7,7 @@
 ## 版本管理
 
 - GitHub 私有仓库：[yukiryo/deepal-toolbox](https://github.com/yukiryo/deepal-toolbox)。
+- 最新正式发布：[深蓝工具箱 0.4.21](https://github.com/yukiryo/deepal-toolbox/releases/tag/v0.4.21)。
 - 用户可见变化与版本基线：[CHANGELOG.md](CHANGELOG.md)。
 - 提交、标签和 Release 流程：[GitHub 版本管理](docs/GitHub版本管理.md)。
 - Git 只跟踪源码、必要组件和文档；EXE、APK、源码 ZIP 通过 GitHub Releases 分发，Android 发行签名不会上传。
