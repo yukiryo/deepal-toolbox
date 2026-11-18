@@ -22,6 +22,8 @@ try {
         'Android' {
             & '.\work\shizuku-diagnostics\build.ps1' -JavaDirectory $javaSdk -AndroidSdkDirectory $androidSdk
             if ($LASTEXITCODE -ne 0) { throw "The diagnostic logger build failed with exit code $LASTEXITCODE." }
+            & '.\work\hud-lyrics-bridge\build.ps1' -JavaDirectory $javaSdk -AndroidSdkDirectory $androidSdk
+            if ($LASTEXITCODE -ne 0) { throw "The HUD lyric bridge build failed with exit code $LASTEXITCODE." }
             & '.\work\shizuku-auto-scale\build.ps1' -JavaDirectory $javaSdk -AndroidSdkDirectory $androidSdk
             if ($LASTEXITCODE -ne 0) { throw "The Shizuku auto-scale bridge build failed with exit code $LASTEXITCODE." }
             & '.\work\shizuku-apk-install\build.ps1' -JavaDirectory $javaSdk -AndroidSdkDirectory $androidSdk

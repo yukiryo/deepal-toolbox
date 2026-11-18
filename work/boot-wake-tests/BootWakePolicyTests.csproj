@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseAppHost>false</UseAppHost>
+    <RestorePackagesPath><BUILD_CACHE>\nuget-packages</RestorePackagesPath>
+    <DefineConstants>$(DefineConstants);BOOT_WAKE_POLICY_TESTS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\src\Deepal.Toolbox.Android\Modules\BootSignalPolicy.cs"
+             Link="BootSignalPolicy.cs" />
+    <Compile Include="..\src\Deepal.Toolbox.Android\Modules\BootRecoveryCommandPolicy.cs"
+             Link="BootRecoveryCommandPolicy.cs" />
+  </ItemGroup>
+</Project>

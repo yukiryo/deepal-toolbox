@@ -79,6 +79,24 @@ Check("requested subset only runs its features in fixed order", () =>
     ExpectCalls(executor, BootFeature.KeepBackground, BootFeature.AutoScale);
 });
 
+Check("HUD lyric bridge follows the existing fixed boot order", () =>
+{
+    var plan = new FakePlan(
+        true,
+        BootFeature.HudLyrics,
+        BootFeature.AutoScale,
+        BootFeature.HudLyrics);
+    var executor = new FakeExecutor();
+
+    var report = new BootRestoreCoordinator(plan, executor).Run();
+
+    ExpectCalls(executor, BootFeature.AutoScale, BootFeature.HudLyrics);
+    Expect(
+        report.Results.Select(result => result.Feature).SequenceEqual(
+            [BootFeature.AutoScale, BootFeature.HudLyrics]),
+        "HUD lyric bridge was not restored after auto-scale.");
+});
+
 Check("single requested feature does not trigger any extra feature", () =>
 {
     var plan = new FakePlan(true, BootFeature.ForceLandscape);

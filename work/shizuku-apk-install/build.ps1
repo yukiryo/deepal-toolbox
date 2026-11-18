@@ -42,7 +42,9 @@ $classpath=@($androidJar,(Join-Path $dependencyRoot 'deps\annotation-1.3.0.jar')
 $classpath+=$commonJar
 foreach($name in @('api','provider','aidl','shared')){
  $dir=Join-Path $root "build\$name-13.1.5"
- [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $dependencyRoot "deps\$name-13.1.5.aar"),$dir,$true)
+ if(Test-Path -LiteralPath $dir){Remove-Item -LiteralPath $dir -Recurse -Force}
+ New-Item -ItemType Directory -Force $dir | Out-Null
+ [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $dependencyRoot "deps\$name-13.1.5.aar"),$dir)
  $classpath+=Join-Path $dir 'classes.jar'
 }
 # Official hidden-API stubs exist only on javac's classpath, never in the production output directory.
@@ -63,7 +65,9 @@ foreach($stubSource in $stubSources){
 if($LASTEXITCODE -ne 0){throw 'Compile-only installation API stubs failed to compile'}
 $classpath+=$stubOut
 $hiddenApiDir=Join-Path $root 'build\hiddenapibypass-6.1'
-[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $root 'deps\hiddenapibypass-6.1.aar'),$hiddenApiDir,$true)
+if(Test-Path -LiteralPath $hiddenApiDir){Remove-Item -LiteralPath $hiddenApiDir -Recurse -Force}
+New-Item -ItemType Directory -Force $hiddenApiDir | Out-Null
+[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $root 'deps\hiddenapibypass-6.1.aar'),$hiddenApiDir)
 $classpath+=Join-Path $hiddenApiDir 'classes.jar'
 $sources=@(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter *.java -Recurse | ForEach-Object FullName)
 & "$JavaDirectory\bin\javac.exe" --release 8 -Xlint:-options -encoding UTF-8 -classpath ($classpath -join ';') -d $out $sources

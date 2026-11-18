@@ -71,6 +71,7 @@ public sealed partial class MainActivity : AppCompatActivity
         while (savedSequence > observed && Interlocked.CompareExchange(ref nextDocumentRequestCode, savedSequence, observed) != observed);
         DiagnosticBridge.Initialize(ApplicationContext ?? this);
         DiagnosticBridge.Event("app", "start");
+        BootStart.SyncBootMirror(this);
         BackgroundProtection.EnsureStarted(this);
         requestedScale = GetSharedPreferences("display", FileCreationMode.Private)!.GetInt("scalePercent", 0);
         RebuildShell();
@@ -440,7 +441,7 @@ public sealed partial class MainActivity : AppCompatActivity
         AddSpace(column, 24);
         column.AddView(Text("深蓝工具箱", Resource.Style.TextAppearance_Material3_HeadlineLarge));
         AddSpace(column, 24);
-        column.AddView(Text("版本 " + (PackageManager!.GetPackageInfo(PackageName!, 0)?.VersionName ?? "0.4.23"), Resource.Style.TextAppearance_Material3_BodyLarge));
+        column.AddView(Text("版本 " + (PackageManager!.GetPackageInfo(PackageName!, 0)?.VersionName ?? "0.4.24"), Resource.Style.TextAppearance_Material3_BodyLarge));
         AddSpace(column, 16);
         column.AddView(Text("一个简单的工具箱，每个工具专注解决一件事。", Resource.Style.TextAppearance_Material3_BodyLarge));
         AddSpace(column, 16);

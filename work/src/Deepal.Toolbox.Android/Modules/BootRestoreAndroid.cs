@@ -9,6 +9,7 @@ internal sealed class AndroidBootRestoreExecutor(Context context) : IBootRestore
         BootFeature.KeepBackground => RestoreBackground(),
         BootFeature.ForceLandscape => RestoreLandscape(),
         BootFeature.AutoScale => RestoreAutoScale(),
+        BootFeature.HudLyrics => RestoreHudLyrics(),
         _ => new(feature, BootOutcome.Failed, "未知的开机恢复功能。")
     };
 
@@ -40,18 +41,42 @@ internal sealed class AndroidBootRestoreExecutor(Context context) : IBootRestore
 
     private BootFeatureResult RestoreAutoScale()
     {
+        var desired = BootStart.AutoScaleRequested(context);
         AutoScaleState state;
         try { state = AutoScaleBridge.GetState(context); }
         catch (Exception error)
         {
             return new(BootFeature.AutoScale, BootOutcome.Failed, "自动缩放初始化失败：" + error.GetType().Name);
         }
-        if (!state.Enabled) return new(BootFeature.AutoScale, BootOutcome.Disabled, "自动缩放未开启。");
+        if (!desired) return new(BootFeature.AutoScale, BootOutcome.Disabled, "自动缩放未开启。");
+        if (state.Rules.Count == 0) return new(BootFeature.AutoScale, BootOutcome.Disabled, "没有已保存的缩放应用。");
         if (!state.ShizukuInstalled) return new(BootFeature.AutoScale, BootOutcome.Waiting, "未检测到 Shizuku，等待安装。");
         if (!state.ShizukuRunning) return new(BootFeature.AutoScale, BootOutcome.Waiting, "等待 Shizuku 启动后自动重连。");
         if (!state.PermissionGranted) return new(BootFeature.AutoScale, BootOutcome.Blocked, "Shizuku 未授权，请打开工具箱重新授权。");
+        if (state.Connected && new BootAutoScaleDesiredDecision(desired, state.Rules.Count != 0, state.Enabled).ShouldReassert)
+            return new(BootFeature.AutoScale, BootOutcome.Waiting, "Shizuku 已连接，后台正在重新启用保存的自动缩放。");
         if (state.Connected) return new(BootFeature.AutoScale, BootOutcome.AlreadyRunning, "Shizuku 已连接，自动缩放正在等待目标应用。");
         return new(BootFeature.AutoScale, BootOutcome.Requested, string.IsNullOrWhiteSpace(state.Status)
             ? "已请求自动连接 Shizuku。" : state.Status);
+    }
+
+    private BootFeatureResult RestoreHudLyrics()
+    {
+        HudLyricsState state;
+        try { state = HudLyricsBridge.GetState(context); }
+        catch (Exception error)
+        {
+            return new(BootFeature.HudLyrics, BootOutcome.Failed,
+                "HUD 歌词桥初始化失败：" + error.GetType().Name);
+        }
+        if (!state.Enabled)
+            return new(BootFeature.HudLyrics, BootOutcome.Disabled, "HUD 歌词桥未开启。");
+        if (!state.NotificationAccess)
+            return new(BootFeature.HudLyrics, BootOutcome.Blocked, "HUD 歌词桥缺少媒体读取权限。");
+        if (state.Running)
+            return new(BootFeature.HudLyrics, BootOutcome.AlreadyRunning, "HUD 歌词桥已在运行。");
+        if (HudLyricsBridge.Restore(context))
+            return new(BootFeature.HudLyrics, BootOutcome.Requested, "已请求恢复 HUD 歌词桥。");
+        return new(BootFeature.HudLyrics, BootOutcome.Failed, "HUD 歌词桥未能启动。");
     }
 }

@@ -6,8 +6,8 @@
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <ApplicationId>dev.deepal.toolbox</ApplicationId>
     <ApplicationTitle>深蓝工具箱</ApplicationTitle>
-    <ApplicationVersion>33</ApplicationVersion>
-    <ApplicationDisplayVersion>0.4.23</ApplicationDisplayVersion>
+    <ApplicationVersion>34</ApplicationVersion>
+    <ApplicationDisplayVersion>0.4.24</ApplicationDisplayVersion>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
     <UseDefaultPublishRuntimeIdentifier>false</UseDefaultPublishRuntimeIdentifier>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
@@ -27,6 +27,7 @@
     <AndroidLibrary Include="..\..\shizuku-apk-install\deps\hiddenapibypass-6.1.aar" Bind="false" />
     <AndroidAsset Include="..\..\shizuku-apk-install\licenses\*.txt" Link="licenses\installer\%(Filename)%(Extension)" />
     <AndroidLibrary Include="..\..\shizuku-diagnostics\toolbox-diagnostics.jar" Bind="false" />
+    <AndroidLibrary Include="..\..\hud-lyrics-bridge\hud-lyrics-bridge.jar" Bind="false" />
     <AndroidLibrary Include="..\..\shizuku-auto-scale\deps\api-13.1.5.aar" Bind="false" />
     <AndroidLibrary Include="..\..\shizuku-auto-scale\deps\provider-13.1.5.aar" Bind="false" />
     <AndroidLibrary Include="..\..\shizuku-auto-scale\deps\aidl-13.1.5.aar" Bind="false" />
@@ -40,5 +41,7 @@
            Text="Build the Shizuku auto-scale Java bridge first using shizuku-auto-scale/build.ps1, or use the project root Android build script." />
     <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\..\shizuku-apk-install\apk-install-bridge.jar')"
            Text="Build the Shizuku APK installation bridge first, or use the project root Android build script." />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\..\hud-lyrics-bridge\hud-lyrics-bridge.jar')"
+           Text="Build the HUD lyric bridge first, or use the project root Android build script." />
   </Target>
 </Project>

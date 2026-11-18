@@ -6,7 +6,8 @@ internal sealed class BootRestoreCoordinator
     [
         BootFeature.KeepBackground,
         BootFeature.ForceLandscape,
-        BootFeature.AutoScale
+        BootFeature.AutoScale,
+        BootFeature.HudLyrics
     ];
 
     private readonly IBootRestorePlan plan;

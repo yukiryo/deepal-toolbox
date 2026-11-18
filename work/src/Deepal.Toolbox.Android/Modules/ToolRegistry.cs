@@ -23,11 +23,11 @@ internal static class ToolRegistry
             activity => new AutoScalePage(activity)),
         new("force-landscape", "强制锁定横屏", "开启后持续保持横屏，可随时停止", Resource.Drawable.ic_landscape,
             activity => new ForceLandscapePage(activity)),
+        new("hud-lyrics", "HUD 歌词桥", "把正在播放的音乐同步歌词送到车机 HUD", Resource.Drawable.ic_hud_lyrics,
+            activity => new HudLyricsPage(activity)),
         new("adb-install", "安装 APK", "Shizuku 本机安装，或通过 ADB 安装到其他设备", Resource.Drawable.ic_adb_install,
             activity => new AdbInstallPage(activity)),
-        new("background-protection", "保持后台", "隐藏后台卡片，减少后台功能被清理", Resource.Drawable.ic_background,
-            activity => new BackgroundProtectionPage(activity)),
-        new("boot-start", "开机自启", "重启后恢复已开启功能并自动重连 Shizuku", Resource.Drawable.ic_boot_start,
-            activity => new BootStartPage(activity))
+        new("background-boot", "后台与开机", "保持后台，并在开机或快速唤醒后恢复已开启功能", Resource.Drawable.ic_background,
+            activity => new BackgroundBootPage(activity))
     ];
 }

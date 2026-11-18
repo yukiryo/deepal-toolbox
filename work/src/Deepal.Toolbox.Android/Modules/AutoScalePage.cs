@@ -82,10 +82,10 @@ internal sealed class AutoScalePage : IToolPage
         enable = Button("启用自动缩放", EnableAsync);
         actions.AddView(enable, new LinearLayout.LayoutParams(-1, -2));
         activity.AddSpace(actions, 8);
-        disable = Button("停用并恢复", RestoreAsync, outlined: true);
+        disable = Button("停用并恢复", DisableAsync, outlined: true);
         actions.AddView(disable, new LinearLayout.LayoutParams(-1, -2));
         activity.AddSpace(actions, 8);
-        restore = Button("立即恢复", RestoreAsync, outlined: true);
+        restore = Button("立即恢复", () => RestoreAsync(clearBootIntent: false), outlined: true);
         actions.AddView(restore, new LinearLayout.LayoutParams(-1, -2));
         activity.AddSpace(actions, 12);
         progress = new LinearProgressIndicator(activity.UiContext)
@@ -366,6 +366,8 @@ internal sealed class AutoScalePage : IToolPage
             if (disposed) return;
             var requested = change(current.Rules).ToArray();
             if (requested.SequenceEqual(current.Rules)) return;
+            if (requested.Length == 0 && !BootStart.SetAutoScaleDesired(activity, false))
+                throw new InvalidOperationException("应用列表已清空，但开机自启意图未能保存。");
             await ConfigureRulesAsync(requested, current.Enabled && requested.Length != 0, token);
         });
     }
@@ -382,6 +384,8 @@ internal sealed class AutoScalePage : IToolPage
             if (!current.ShizukuInstalled) throw new InvalidOperationException("请先安装并启动 Shizuku。");
             if (!current.ShizukuRunning) throw new InvalidOperationException("Shizuku 服务未启动，请先在 Shizuku 中启动服务。");
             if (!current.PermissionGranted) throw new InvalidOperationException("请先点击“授权 Shizuku”。");
+            if (!BootStart.SetAutoScaleDesired(activity, true))
+                throw new InvalidOperationException("自动缩放已请求启用，但开机恢复意图未能保存。请重试。");
             await ConfigureRulesAsync(current.Rules, enabled: true, token);
         });
     }
@@ -414,15 +418,24 @@ internal sealed class AutoScalePage : IToolPage
             throw new InvalidOperationException("应用列表已保存，但自动缩放未启用。请查看 Shizuku 状态后重新启用。");
     }
 
-    private async Task RestoreAsync()
+    private Task DisableAsync() => RestoreAsync(clearBootIntent: true);
+
+    private async Task RestoreAsync(bool clearBootIntent)
     {
         await RunOperation(async token =>
         {
             RequirePlatform();
+            var intentSaved = !clearBootIntent || BootStart.SetAutoScaleDesired(activity, false);
             var next = await Task.Run(() => AutoScaleBridge.Restore(activity), token);
             if (disposed) return;
             ApplyState(next);
-            if (!string.IsNullOrWhiteSpace(next.Error)) throw new InvalidOperationException(ReadableComponentError(next.Error));
+            var runtimeError = string.IsNullOrWhiteSpace(next.Error) ? null : ReadableComponentError(next.Error);
+            if (!intentSaved && runtimeError is not null)
+                throw new InvalidOperationException("自动缩放已停止，但开机恢复意图未清除。\n" + runtimeError);
+            if (!intentSaved)
+                throw new InvalidOperationException("自动缩放已停止，但开机恢复意图未清除，请重试。");
+            if (runtimeError is not null)
+                throw new InvalidOperationException(runtimeError);
         });
     }
 
@@ -470,10 +483,14 @@ internal sealed class AutoScalePage : IToolPage
         addApp.Enabled = available && PlatformSupported && settingsLoaded;
         foreach (var button in ruleButtons) button.Enabled = available && PlatformSupported && settingsLoaded;
         foreach (var slider in ruleSliders) slider.Enabled = available && PlatformSupported && settingsLoaded;
-        enable.Enabled = available && state.Supported && settingsLoaded && savedRules.Count != 0 && !state.Enabled;
-        enable.Visibility = state.Enabled ? ViewStates.Gone : ViewStates.Visible;
-        disable.Enabled = available && PlatformSupported && state.Enabled;
-        disable.Visibility = state.Enabled ? ViewStates.Visible : ViewStates.Gone;
+        var desired = BootStart.AutoScaleRequested(activity);
+        var visibility = new BootAutoScaleDesiredDecision(desired, savedRules.Count != 0, state.Enabled);
+        enable.Enabled = available && state.Supported && settingsLoaded &&
+            savedRules.Count != 0 && visibility.ShouldOfferEnable;
+        enable.Visibility = visibility.ShouldOfferEnable ? ViewStates.Visible : ViewStates.Gone;
+        disable.Enabled = available && PlatformSupported && visibility.ShouldOfferStop;
+        disable.Visibility = visibility.ShouldOfferStop ? ViewStates.Visible : ViewStates.Gone;
+        disable.Text = desired && !state.Enabled ? "停用并清除开机恢复" : "停用并恢复";
         restore.Enabled = available && PlatformSupported;
         restore.Visibility = state.PendingRestore && !state.Active ? ViewStates.Visible : ViewStates.Gone;
         authorize.Text = state.PermissionGranted && state.ShizukuRunning
@@ -508,6 +525,9 @@ internal sealed class AutoScalePage : IToolPage
         }
         if (state.PendingRestore && !state.Enabled) return "正在恢复之前应用的原始窗口配置，请保持 Shizuku 可用。";
         if (state.Enabled) return $"已启用 {savedRules.Count} 个应用的自动缩放。\n{state.Status ?? "等待列表内应用进入前台。"}";
+        if (settingsLoaded && BootStart.AutoScaleRequested(activity))
+            return $"自动缩放当前未运行，但已保存 {savedRules.Count} 个应用并设为下次开机自动恢复。\n" +
+                "可以连接 Shizuku 后点“立即恢复”，或点“停用并清除开机恢复”取消。";
         return settingsLoaded && savedRules.Count != 0
             ? $"已保存 {savedRules.Count} 个应用的独立比例。自动缩放未启用。"
             : "Shizuku 已连接。添加应用并保存比例后，再启用自动缩放。";

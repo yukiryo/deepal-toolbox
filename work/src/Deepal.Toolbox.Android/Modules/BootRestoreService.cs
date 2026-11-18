@@ -5,7 +5,8 @@ using Android.OS;
 
 namespace Deepal.Toolbox.Android.Modules;
 
-[Service(Name = ComponentName, Exported = false, ForegroundServiceType = ForegroundService.TypeSpecialUse)]
+[Service(Name = ComponentName, Exported = false, DirectBootAware = true,
+    ForegroundServiceType = ForegroundService.TypeSpecialUse)]
 public sealed class BootRestoreService : Service
 {
     public const string ComponentName = "dev.deepal.toolbox.BootRestoreService";
@@ -16,8 +17,11 @@ public sealed class BootRestoreService : Service
     private const int NotificationId = 4301;
     private Handler? handler;
     private Java.Lang.Runnable? tick;
-    private bool restored;
+    private bool restoreStarted;
+    private bool takeoverPending;
     private int takeoverGraceTicks;
+    private int reassertAttempts;
+    private long nextReassertAt;
     private readonly BootRetryPolicy retryPolicy = new();
     private string lastNotificationText = "";
     private string lastLiveStatus = "";
@@ -50,13 +54,20 @@ public sealed class BootRestoreService : Service
     {
         if (intent?.Action == StopAction)
         {
-            BootStart.MarkCurrentBootSkipped(this);
+            var saved = BootStart.MarkCurrentBootSkipped(this);
             BootStart.RecordLiveStatus(this, "本次开机自动恢复已手动停止。");
+            if (!saved) DiagnosticBridge.Event("boot-start", "manual_stop_save_failed");
             return Finish(startId);
         }
         if (!BootStart.ShouldStartThisBoot(this)) return Finish(startId);
-        var takeover = intent?.Action == TakeoverAction;
-        if (intent?.Action != StartAction && !takeover) return Finish(startId);
+        var action = intent?.Action;
+        if (!BootRecoveryCommandPolicy.ShouldHandle(
+                action,
+                action is null && BootStart.AutoScaleRequested(this),
+                StartAction,
+                TakeoverAction))
+            return Finish(startId);
+        var takeover = action == TakeoverAction;
         try
         {
             CreateChannel();
@@ -67,22 +78,24 @@ public sealed class BootRestoreService : Service
             Running = true;
             handler ??= new Handler(Looper.MainLooper!);
             tick ??= new Java.Lang.Runnable(Tick);
-            if (!restored)
+            takeoverPending = takeover;
+            if (BootStart.IsUserUnlocked(this))
             {
-                restored = true;
-                if (takeover)
-                {
-                    takeoverGraceTicks = 5;
-                    try { AutoScaleBridge.GetState(this); }
-                    catch (Exception error) { DiagnosticBridge.Event("boot-start", "takeover_init_failed", error.GetType().Name); }
-                }
-                else BootStart.RestoreOnBoot(this);
+                BeginRestore();
+            }
+            else
+            {
+                BootStart.RecordBootStage(this, "foreground_waiting_unlock");
+                Publish("等待设备解锁后恢复已开启的功能。");
             }
             Schedule();
-            return StartCommandResult.NotSticky;
+            BootStart.RecordBootStage(this,
+                action is null ? "sticky_restart_accepted" : "foreground_started");
+            return StartCommandResult.Sticky;
         }
         catch (Exception error)
         {
+            BootStart.RecordBootStage(this, "foreground_failed:" + error.GetType().Name);
             DiagnosticBridge.Event("boot-start", "foreground_failed", error.GetType().Name);
             return Finish(startId);
         }
@@ -92,6 +105,14 @@ public sealed class BootRestoreService : Service
     {
         try
         {
+            if (!BootStart.IsUserUnlocked(this))
+            {
+                BootStart.RecordBootStage(this, "foreground_waiting_unlock");
+                Publish("等待设备解锁后恢复已开启的功能。");
+                Schedule();
+                return;
+            }
+            if (!restoreStarted) BeginRestore();
             if (!BootStart.StartOnBoot(this))
             {
                 BootStart.RecordLiveStatus(this, "开机自启已关闭，本次自动恢复已停止。");
@@ -105,9 +126,9 @@ public sealed class BootRestoreService : Service
                 return;
             }
             var autoScale = AutoScaleBridge.GetState(this);
-            if (!autoScale.Enabled)
+            if (autoScale.Rules.Count == 0)
             {
-                BootStart.RecordLiveStatus(this, "自动缩放已关闭，本次自动连接已停止。");
+                BootStart.RecordLiveStatus(this, "自动缩放没有已保存的应用，本次自动连接已停止。");
                 Finish();
                 return;
             }
@@ -137,6 +158,24 @@ public sealed class BootRestoreService : Service
                 retryPolicy.NotReady();
             }
             var now = SystemClock.ElapsedRealtime();
+            var desired = BootStart.AutoScaleRequested(this);
+            if (!autoScale.Connected || autoScale.Enabled)
+            {
+                reassertAttempts = 0;
+                nextReassertAt = 0;
+            }
+            var shouldReassert = new BootAutoScaleDesiredDecision(
+                desired, autoScale.Rules.Count != 0, autoScale.Enabled).ShouldReassert;
+            if (BootAutoScaleReassertPolicy.ShouldAttempt(
+                    shouldReassert, reassertAttempts, now >= nextReassertAt))
+            {
+                reassertAttempts++;
+                autoScale = AutoScaleBridge.ConfigureRules(this, autoScale.Rules, enabled: true);
+                nextReassertAt = now + 15_000;
+                BootStart.RecordLiveStatus(this, autoScale.Enabled
+                    ? "已重新启用保存的自动缩放。"
+                    : "自动缩放重新启用失败：" + Shorten(autoScale.Error).Trim());
+            }
             var terminalError = autoScale.ShizukuRunning && autoScale.PermissionGranted
                 && !autoScale.Connected && !string.IsNullOrWhiteSpace(autoScale.Error);
             if (retryPolicy.Due(now, terminalError))
@@ -154,6 +193,11 @@ public sealed class BootRestoreService : Service
                         ? "自动重连失败，正在按退避间隔重试。" + runtimeDetail
                         : "自动重连已暂停，请打开工具箱检查 Shizuku。" + runtimeDetail
                 : !autoScale.Connected ? "正在自动重连 Shizuku。"
+                : !autoScale.Enabled ? string.IsNullOrWhiteSpace(autoScale.Error)
+                    ? reassertAttempts >= BootAutoScaleReassertPolicy.MaxAttempts
+                        ? "Shizuku 已连接，但自动缩放多次重新启用失败；请打开工具箱检查。"
+                        : "Shizuku 已连接，正在重新启用保存的自动缩放。"
+                    : "Shizuku 已连接，自动缩放重新启用失败：" + runtimeDetail
                 : string.IsNullOrWhiteSpace(autoScale.Error) ? "自动缩放已在后台保持 Shizuku 连接。"
                 : "Shizuku 已连接；自动缩放提示：" + runtimeDetail;
             Publish(text);
@@ -164,6 +208,22 @@ public sealed class BootRestoreService : Service
             DiagnosticBridge.Event("boot-start", "host_tick_failed", error.GetType().Name);
             Schedule();
         }
+    }
+
+    private void BeginRestore()
+    {
+        if (restoreStarted || !BootStart.IsUserUnlocked(this)) return;
+        restoreStarted = true;
+        DiagnosticBridge.Initialize(this);
+        BootStart.SyncBootMirror(this);
+        BootStart.RecordBootStage(this, "unlocked_restore_started");
+        if (takeoverPending)
+        {
+            takeoverGraceTicks = 5;
+            try { AutoScaleBridge.GetState(this); }
+            catch (Exception error) { DiagnosticBridge.Event("boot-start", "takeover_init_failed", error.GetType().Name); }
+        }
+        else BootStart.RestoreOnBoot(this);
     }
 
     private void Schedule()
@@ -181,7 +241,7 @@ public sealed class BootRestoreService : Service
             manager.Notify(NotificationId, CreateNotification(text));
             lastNotificationText = text;
         }
-        if (text != lastLiveStatus)
+        if (text != lastLiveStatus && BootStart.IsUserUnlocked(this))
         {
             if (BootStart.RecordLiveStatus(this, text)) lastLiveStatus = text;
         }

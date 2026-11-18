@@ -17,6 +17,8 @@ public sealed partial class MainActivity
         base.OnResume();
         try { BackgroundProtection.Controller(this).ReconcileTask(); }
         catch (Exception error) { DiagnosticBridge.Event("background", "task_visibility_failed", error.GetType().Name); }
+        try { HudLyricsBridge.Ensure(this); }
+        catch (Exception error) { DiagnosticBridge.Event("hud-lyrics", "resume_failed", error.GetType().Name); }
     }
 
     internal void RequestBackgroundPermissions()

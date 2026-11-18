@@ -30,6 +30,7 @@
     </service>
     <service android:name="dev.deepal.toolbox.BootRestoreService"
         android:exported="false" android:stopWithTask="false"
+        android:directBootAware="true"
         android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
           android:value="User-enabled boot restoration of configured toolbox sessions and automatic reconnection to an already running Shizuku service; visible notification and stop action." />
@@ -40,10 +41,28 @@
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
           android:value="User-enabled global or selected-app landscape monitoring with a stop action; orientation overlay is removed outside the selected foreground app." />
     </service>
-    <receiver android:name="dev.deepal.toolbox.BootReceiver"
-        android:enabled="true" android:exported="false">
+    <service android:name="dev.deepal.toolbox.hud.HudLyricsService"
+        android:exported="false" android:stopWithTask="false"
+        android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="User-enabled HUD lyric bridge that reads standard Android media-session metadata and sends three synchronized lyric lines to the vehicle instrument service, with a visible stop action." />
+    </service>
+    <service android:name="dev.deepal.toolbox.hud.HudLyricsNotificationListenerService"
+        android:exported="true"
+        android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
       <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService" />
+      </intent-filter>
+    </service>
+    <receiver android:name="dev.deepal.toolbox.BootReceiver"
+        android:enabled="true" android:exported="true"
+        android:directBootAware="true">
+      <intent-filter>
+        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
         <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+        <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
       </intent-filter>
     </receiver>
     <provider android:name="rikka.shizuku.ShizukuProvider"

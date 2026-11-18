@@ -29,7 +29,9 @@ foreach($name in @('api','provider','aidl','shared')){
  $aar=Join-Path $root "deps\$name-13.1.5.aar"
  if(!(Test-Path -LiteralPath $aar)){throw "Missing official dependency: $aar"}
  $dir=Join-Path $root "build\$name-13.1.5"
- [IO.Compression.ZipFile]::ExtractToDirectory($aar,$dir,$true)
+ if(Test-Path -LiteralPath $dir){Remove-Item -LiteralPath $dir -Recurse -Force}
+ New-Item -ItemType Directory -Force $dir | Out-Null
+ [IO.Compression.ZipFile]::ExtractToDirectory($aar,$dir)
  $classpath+=Join-Path $dir 'classes.jar'
 }
 $sources=@(Get-ChildItem (Join-Path $root 'src') -Filter *.java -Recurse | ForEach-Object FullName)

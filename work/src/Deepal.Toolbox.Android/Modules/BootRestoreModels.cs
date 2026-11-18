@@ -4,7 +4,8 @@ internal enum BootFeature
 {
     KeepBackground = 1,
     ForceLandscape = 2,
-    AutoScale = 4
+    AutoScale = 4,
+    HudLyrics = 8
 }
 
 internal enum BootOutcome
