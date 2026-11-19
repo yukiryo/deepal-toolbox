@@ -1,11 +1,16 @@
 package dev.deepal.toolbox.tools
 
 import android.os.SystemClock
+import android.text.InputFilter
+import android.text.InputType
 import android.view.View
 import android.widget.LinearLayout
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.hud.HudDisplayOptions
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.hud.HudState
 import dev.deepal.toolbox.ui.TextStyles
@@ -14,6 +19,7 @@ import dev.deepal.toolbox.ui.addCard
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.column
+import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.scroll
@@ -43,6 +49,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var permission: MaterialTextView? = null
     private var error: MaterialTextView? = null
     private var openAccess: com.google.android.material.button.MaterialButton? = null
+    private var pureDisplayButton: com.google.android.material.button.MaterialButton? = null
+    private var unmatchedDisplayButton: com.google.android.material.button.MaterialButton? = null
 
     init {
         refreshLayout()
@@ -71,6 +79,35 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         status = context.text("", TextStyles.TitleMedium).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         main.addView(status)
         context.addCard(column, main)
+
+        context.addSpace(column, 20)
+        val display = context.column(20)
+        display.addView(context.text("歌词显示", TextStyles.TitleLarge))
+        context.addSpace(display, 8)
+        display.addView(context.text("纯音乐或未匹配到歌词时，HUD 歌词区域显示的内容。", TextStyles.BodyMedium))
+        context.addSpace(display, 12)
+        pureDisplayButton = context.button("", outlined = true) {
+            showDisplayDialog(true)
+        }.apply { contentDescription = "设置纯音乐时显示内容" }
+        display.addView(
+            pureDisplayButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        context.addSpace(display, 8)
+        unmatchedDisplayButton = context.button("", outlined = true) {
+            showDisplayDialog(false)
+        }.apply { contentDescription = "设置未匹配到歌词时显示内容" }
+        display.addView(
+            unmatchedDisplayButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        context.addCard(column, display)
 
         context.addSpace(column, 20)
         val current = context.column(20)
@@ -107,7 +144,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         error = context.text("", TextStyles.BodyMedium).apply { setTextIsSelectable(true) }
         column.addView(error)
         context.addSpace(column, 16)
-        column.addView(context.text("支持使用系统媒体控制、并公开歌名、歌手和播放进度的大多数播放器。播放器不公开媒体信息、歌曲没有同步歌词或无法联网匹配时，HUD 不会显示歌词。歌词通过 LRCLIB 匹配并缓存在本机。车机定制 QQ 音乐已有原生 HUD 歌词，工具箱不会重复接管。", TextStyles.BodyMedium))
+        column.addView(context.text("支持使用系统媒体控制、并公开歌名、歌手和播放进度的大多数播放器。纯音乐、歌曲没有同步歌词或无法联网匹配时，HUD 会显示上方选择的替代内容。歌词会按歌名、歌手和时长依次尝试 LRCLIB、网易云音乐、QQ 音乐和酷狗音乐，并缓存在本机。车机定制 QQ 音乐已有原生 HUD 歌词，工具箱不会重复接管。", TextStyles.BodyMedium))
         view = context.scroll(column)
         applyState(state)
     }
@@ -143,6 +180,16 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             status?.text = statusText(next)
             nowPlaying?.text = nowPlayingText(next)
             lyric?.text = lyricText(next)
+            pureDisplayButton?.text = "纯音乐时显示：" + HudDisplayOptions.summary(
+                next.pureMusicDisplay,
+                next.pureMusicCustom,
+                HudDisplayOptions.PURE_MUSIC_DEFAULT
+            ).compact()
+            unmatchedDisplayButton?.text = "未匹配到歌词时显示：" + HudDisplayOptions.summary(
+                next.unmatchedDisplay,
+                next.unmatchedCustom,
+                HudDisplayOptions.UNMATCHED_DEFAULT
+            ).compact()
             connection?.text = connectionText(next)
             permission?.text = if (next.notificationAccess) "已允许读取系统媒体会话。" else if (next.enabled) "尚未允许。开启后需要在这里完成一次系统授权。" else "尚未允许。"
             openAccess?.visibility = if (next.notificationAccess) View.GONE else View.VISIBLE
@@ -160,9 +207,12 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         state.lyricState == "native" -> "车机 QQ 音乐正在使用原生 HUD 歌词。"
         state.lyricState == "waiting" -> "等待音乐播放。"
         state.songTitle.isBlank() -> "正在读取正在播放的音乐…"
+        state.lyricState == "instrumental" -> "已识别为纯音乐，HUD 正在显示替代内容。"
         state.lyricState == "searching" -> "正在匹配同步歌词…"
-        state.lyricState == "missing" -> "歌曲已识别，但没有可用的同步歌词。"
-        state.lyricState == "error" || state.lyricState == "blocked" -> "歌词暂不可用。"
+        state.lyricState == "missing" -> state.lyricsMessage.ifBlank {
+            "歌曲已识别，但没有可用的同步歌词，HUD 正在显示替代内容。"
+        }
+        state.lyricState == "error" || state.lyricState == "blocked" -> state.lyricsMessage.ifBlank { "歌词暂不可用。" }
         state.focusGranted -> "歌词已发送到 HUD。"
         else -> "歌词已匹配，正在申请 HUD 显示。"
     }
@@ -183,17 +233,137 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 append("当前歌词：").append(state.currentLyric)
                 if (state.nextLyric.isNotBlank()) append("\n下一句：").append(state.nextLyric)
                 if (state.next2Lyric.isNotBlank()) append("\n下下句：").append(state.next2Lyric)
-                append("\n歌词来源：").append(if (state.cached) "本机缓存" else "在线匹配")
+                append("\n歌词来源：").append(
+                    if (state.cached) "本机缓存"
+                    else state.lyricsMessage.ifBlank { "在线匹配" }
+                )
             }
         }
         return when (state.lyricState) {
+            "instrumental" -> buildString {
+                append(state.lyricsMessage.ifBlank { "这首歌是纯音乐。" })
+                append("\nHUD 显示：").append(
+                    HudDisplayOptions.summary(
+                        state.pureMusicDisplay,
+                        state.pureMusicCustom,
+                        HudDisplayOptions.PURE_MUSIC_DEFAULT
+                    )
+                )
+            }
             "searching" -> "正在在线匹配同步歌词…"
-            "missing" -> "没有找到同步歌词。"
+            "missing" -> buildString {
+                append(state.lyricsMessage.ifBlank { "没有找到同步歌词。" })
+                append("\nHUD 显示：").append(
+                    HudDisplayOptions.summary(
+                        state.unmatchedDisplay,
+                        state.unmatchedCustom,
+                        HudDisplayOptions.UNMATCHED_DEFAULT
+                    )
+                )
+            }
             "native" -> "车机定制 QQ 音乐会自行显示歌词。"
             "blocked" -> "需要媒体读取权限。"
-            "error" -> "歌词匹配暂时失败。"
+            "error" -> buildString {
+                append(state.lyricsMessage.ifBlank { "歌词匹配暂时失败。" })
+                append("\nHUD 显示：").append(
+                    HudDisplayOptions.summary(
+                        state.unmatchedDisplay,
+                        state.unmatchedCustom,
+                        HudDisplayOptions.UNMATCHED_DEFAULT
+                    )
+                )
+            }
             else -> "播放音乐后会在这里显示当前三句歌词。"
         }
+    }
+
+    private fun showDisplayDialog(pureMusic: Boolean) {
+        if (disposed) return
+        val currentMode = if (pureMusic) state.pureMusicDisplay else state.unmatchedDisplay
+        val currentCustom = if (pureMusic) state.pureMusicCustom else state.unmatchedCustom
+        val defaultText = if (pureMusic) {
+            HudDisplayOptions.PURE_MUSIC_DEFAULT
+        } else {
+            HudDisplayOptions.UNMATCHED_DEFAULT
+        }
+        val modes = arrayOf(
+            HudDisplayOptions.MODE_DEFAULT,
+            HudDisplayOptions.MODE_TITLE,
+            HudDisplayOptions.MODE_CUSTOM
+        )
+        val labels = arrayOf(defaultText, "歌名", "自定义")
+        var dialog: AlertDialog? = null
+        dialog = MaterialAlertDialogBuilder(activity.uiContext)
+            .setTitle(if (pureMusic) "纯音乐时显示内容" else "未匹配到歌词时显示内容")
+            .setSingleChoiceItems(
+                labels,
+                modes.indexOf(HudDisplayOptions.mode(currentMode))
+            ) { _, which ->
+                dialog?.dismiss()
+                val mode = modes[which]
+                if (mode == HudDisplayOptions.MODE_CUSTOM) {
+                    showCustomDisplayDialog(pureMusic, currentCustom)
+                } else {
+                    saveDisplay(pureMusic, mode, "")
+                }
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.show()
+        activity.fitDialogWindow(dialog)
+    }
+
+    private fun showCustomDisplayDialog(pureMusic: Boolean, current: String) {
+        val context = activity.uiContext
+        val column = context.column(8)
+        column.addView(
+            context.text(
+                "显示在 HUD 歌词区域，最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符。",
+                TextStyles.BodyMedium
+            )
+        )
+        context.addSpace(column, 12)
+        val input = context.input(
+            column,
+            "自定义显示内容",
+            current,
+            InputType.TYPE_CLASS_TEXT
+        ) { }
+        input.filters = arrayOf(InputFilter.LengthFilter(HudDisplayOptions.MAX_CUSTOM_LENGTH))
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle(if (pureMusic) "纯音乐自定义内容" else "未匹配歌词自定义内容")
+            .setView(column)
+            .setPositiveButton("保存", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = HudDisplayOptions.cleanCustom(input.text?.toString())
+                if (value.isBlank()) {
+                    input.error = "请输入显示内容"
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                saveDisplay(pureMusic, HudDisplayOptions.MODE_CUSTOM, value)
+            }
+        }
+        dialog.show()
+        activity.fitDialogWindow(dialog)
+        input.requestFocus()
+    }
+
+    private fun saveDisplay(pureMusic: Boolean, mode: String, custom: String) {
+        val next = if (pureMusic) {
+            HudGateway.setPureMusicDisplay(activity, mode, custom)
+        } else {
+            HudGateway.setUnmatchedDisplay(activity, mode, custom)
+        }
+        applyState(next)
+        val savedMode = if (pureMusic) next.pureMusicDisplay else next.unmatchedDisplay
+        val savedCustom = if (pureMusic) next.pureMusicCustom else next.unmatchedCustom
+        val saved = savedMode == HudDisplayOptions.mode(mode) &&
+            HudDisplayOptions.cleanCustom(savedCustom) == HudDisplayOptions.cleanCustom(custom)
+        if (!saved) activity.showError("歌词显示设置未能保存，请重试。")
     }
 
     private fun connectionText(state: HudState): String {
@@ -211,3 +381,6 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         scope.cancel(CancellationException("页面已关闭"))
     }
 }
+
+private fun String.compact(limit: Int = 32): String =
+    if (length <= limit) this else take(limit - 1) + "…"

@@ -23,7 +23,11 @@ data class HudState(
     val next2Lyric: String,
     val lyricsMessage: String,
     val cached: Boolean,
-    val lastError: String
+    val lastError: String,
+    val pureMusicDisplay: String = HudDisplayOptions.MODE_DEFAULT,
+    val pureMusicCustom: String = "",
+    val unmatchedDisplay: String = HudDisplayOptions.MODE_DEFAULT,
+    val unmatchedCustom: String = ""
 )
 
 object HudGateway {
@@ -85,6 +89,16 @@ object HudGateway {
         logTransition(it, force = true)
     }
 
+    fun setPureMusicDisplay(context: Context, mode: String, custom: String): HudState =
+        setDisplay(context, true, mode, custom) {
+            HudLyricsBridge.setPureMusicDisplay(context.applicationContext, mode, custom)
+        }
+
+    fun setUnmatchedDisplay(context: Context, mode: String, custom: String): HudState =
+        setDisplay(context, false, mode, custom) {
+            HudLyricsBridge.setUnmatchedDisplay(context.applicationContext, mode, custom)
+        }
+
     fun ensure(context: Context): HudState = runCatching {
         parseState(HudLyricsBridge.ensure(context.applicationContext))
     }.onFailure { error ->
@@ -121,6 +135,10 @@ object HudGateway {
             append(state.lyricState).append('|')
             append(state.songTitle.isNotBlank()).append('|')
             append(state.lyricsMessage).append('|')
+            append(state.pureMusicDisplay).append('|')
+            append(state.pureMusicCustom.isNotBlank()).append('|')
+            append(state.unmatchedDisplay).append('|')
+            append(state.unmatchedCustom.isNotBlank()).append('|')
             append(state.lastError)
         }
         if (!force && signature == lastSignature) return
@@ -133,8 +151,38 @@ object HudGateway {
                 "仪表连接=${state.dsiConnected} 焦点=${state.focusGranted} " +
                 "歌词状态=${state.lyricState} 已识别曲目=${state.songTitle.isNotBlank()} " +
                 "歌词提示=${state.lyricsMessage.ifBlank { "无" }} " +
+                "纯音乐显示=${state.pureMusicDisplay}(自定义=${state.pureMusicCustom.isNotBlank()}) " +
+                "未匹配显示=${state.unmatchedDisplay}(自定义=${state.unmatchedCustom.isNotBlank()}) " +
                 "错误=${state.lastError.ifBlank { "无" }}"
         )
+    }
+
+    private fun setDisplay(
+        context: Context,
+        pureMusic: Boolean,
+        mode: String,
+        custom: String,
+        write: () -> String
+    ): HudState = runCatching {
+        parseState(write())
+    }.onFailure { error ->
+        ToolboxDiagnostics.eventChain(MODULE, "display", "保存歌词显示设置失败", error)
+    }.getOrElse {
+        state(context)
+    }.also { next ->
+        val requestedMode = HudDisplayOptions.mode(mode)
+        val requestedCustom = HudDisplayOptions.cleanCustom(custom)
+        val savedMode = if (pureMusic) next.pureMusicDisplay else next.unmatchedDisplay
+        val savedCustom = if (pureMusic) next.pureMusicCustom else next.unmatchedCustom
+        val saved = savedMode == requestedMode &&
+            HudDisplayOptions.cleanCustom(savedCustom) == requestedCustom
+        ToolboxDiagnostics.event(
+            MODULE,
+            if (pureMusic) "display_pure_music" else "display_unmatched",
+            if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "显示模式=$requestedMode 自定义=${requestedCustom.isNotBlank()} 保存=$saved"
+        )
+        logTransition(next, force = true)
     }
 
     private fun parseState(raw: String): HudState {
@@ -156,7 +204,11 @@ object HudGateway {
             next2Lyric = json.optString("next2Lyric"),
             lyricsMessage = json.optString("lyricsMessage"),
             cached = json.optBoolean("cached", false),
-            lastError = json.optString("lastError")
+            lastError = json.optString("lastError"),
+            pureMusicDisplay = HudDisplayOptions.mode(json.optString("pureMusicDisplay")),
+            pureMusicCustom = json.optString("pureMusicCustom"),
+            unmatchedDisplay = HudDisplayOptions.mode(json.optString("unmatchedDisplay")),
+            unmatchedCustom = json.optString("unmatchedCustom")
         )
     }
 }
