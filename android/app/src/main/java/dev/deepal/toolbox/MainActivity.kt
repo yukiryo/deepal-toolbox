@@ -486,7 +486,7 @@ class MainActivity : AppCompatActivity() {
         val column = uiContext.column()
         uiContext.addSpace(column, 24)
         column.addView(uiContext.text("深蓝工具箱", TextStyles.HeadlineLarge))
-        uiContext.addSpace(column, 24)
+        uiContext.addSpace(column, 16)
         val versionName = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0)).versionName
@@ -497,11 +497,11 @@ class MainActivity : AppCompatActivity() {
         }.getOrNull() ?: BuildConfig.VERSION_NAME
         column.addView(uiContext.text("版本 $versionName", TextStyles.BodyLarge))
         uiContext.addSpace(column, 16)
-        column.addView(uiContext.text("一个简单的工具箱，每个工具专注解决一件事。", TextStyles.BodyLarge))
-        uiContext.addSpace(column, 16)
-        column.addView(uiContext.text("APK 文件在本机处理，无需账号。Shizuku 安装到本机，ADB 安装到你选择的网络设备。", TextStyles.BodyLarge))
-        uiContext.addSpace(column, 16)
-        column.addView(uiContext.text("卸载工具箱会清除本机签名身份。之后修改的包，更新已安装应用时需留意签名和数据。", TextStyles.BodyLarge))
+        column.addView(uiContext.text("专为深蓝 L06 车机打造的原生实用工具箱，专注解决第三方应用适配与车载体验优化。", TextStyles.BodyLarge))
+        uiContext.addSpace(column, 8)
+        column.addView(uiContext.text("包含应用自动缩放、HUD 歌词桥、强制横屏、修改 APK 与安装管理等功能。", TextStyles.BodyLarge))
+        uiContext.addSpace(column, 8)
+        column.addView(uiContext.text("所有操作均在车机本地离线处理，无需注册账号，不收集个人隐私。", TextStyles.BodyLarge))
         uiContext.addSpace(column, 24)
         val authorCard = uiContext.card(createAuthorRow()).apply {
             isClickable = true
@@ -517,11 +517,15 @@ class MainActivity : AppCompatActivity() {
         exportDiagnosticsButton = exportButton
         column.addView(exportButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         uiContext.addSpace(column, 8)
-        column.addView(uiContext.text("复现自动缩放或 APK 安装问题后，导出日志以便排查。", TextStyles.BodyMedium))
+        column.addView(uiContext.text("遇到功能异常时，可导出本地诊断日志以便排查问题。", TextStyles.BodyMedium))
         uiContext.addSpace(column, 24)
-        column.addView(uiContext.text("使用与传播", TextStyles.TitleLarge))
+        column.addView(uiContext.text("注意事项", TextStyles.TitleLarge))
         uiContext.addSpace(column, 16)
-        column.addView(uiContext.text("本工具仅供个人使用，未经作者许可，请勿二次分发、转载或发布修改版。", TextStyles.BodyLarge))
+        column.addView(uiContext.text("本工具仅供个人学习交流使用，未经作者许可，严禁二次分发、转载或发布修改版，严禁任何形式的商业倒卖与打包收费。", TextStyles.BodyLarge))
+        uiContext.addSpace(column, 8)
+        column.addView(uiContext.text("行车安全第一，所有应用调试与功能配置请在车辆静止并挂入 P 档时进行。", TextStyles.BodyLarge))
+        uiContext.addSpace(column, 8)
+        column.addView(uiContext.text("卸载工具箱会清除本机重签名身份。之后修改的包，覆盖更新已安装应用时需留意签名和数据。", TextStyles.BodyLarge))
         setPage(uiContext.scroll(column))
         updateDiagnosticButton()
     }
