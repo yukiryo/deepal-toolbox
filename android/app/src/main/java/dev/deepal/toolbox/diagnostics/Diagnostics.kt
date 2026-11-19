@@ -34,6 +34,8 @@ data class DiagnosticEvent(
 
 object DiagnosticRedactor {
     private val credential = Regex("(?i)(password|passwd|token|secret|api[_-]?key|authorization|bearer)\\s*[=:]\\s*\\S+")
+    private val githubPat = Regex("(?i)\\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{30,})\\b")
+    private val bearerHeader = Regex("(?i)\\bbearer\\s+[A-Za-z0-9._~+/-]+\\b")
     private val longSecret = Regex("\\b[A-Za-z0-9+/=_-]{40,}\\b")
     private val privatePath = Regex("(?i)(/data/|/storage/|[A-Za-z]:\\\\Users\\\\|content://)[^\\s,;]+")
     private val uriValue = Regex("(?i)\\b[a-z][a-z0-9+.-]*://[^\\s,;]+")
@@ -42,6 +44,8 @@ object DiagnosticRedactor {
 
     fun redact(value: String): String = value
         .let { credential.replace(it, "$1=[已隐藏]") }
+        .let { githubPat.replace(it, "[已隐藏]") }
+        .let { bearerHeader.replace(it, "Bearer [已隐藏]") }
         .let { longSecret.replace(it, "[已隐藏]") }
         .let { serial.replace(it, "$1=[已隐藏]") }
         .let { privatePath.replace(it, "[私有路径]") }

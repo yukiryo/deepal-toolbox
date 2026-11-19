@@ -21,4 +21,17 @@ class DiagnosticsTest {
         val output = DiagnosticRedactor.redact("x".repeat(9000))
         assertTrue(output.length <= 4096)
     }
+
+    @Test
+    fun redactsGitHubTokensAndBearer() {
+        val classicPat = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+        val fineGrainedPat = "github_pat_11AAAAAAA0000000000000_1234567890abcdefghijklmnopqrstuvwxyz"
+        val bearerString = "Authorization: Bearer ghp_sampletokenvalue1234567890"
+        val text = "Request failed with token $classicPat and $fineGrainedPat, header: $bearerString"
+        val output = DiagnosticRedactor.redact(text)
+        assertFalse(output.contains(classicPat))
+        assertFalse(output.contains(fineGrainedPat))
+        assertFalse(output.contains("ghp_sampletokenvalue1234567890"))
+        assertTrue(output.contains("[已隐藏]"))
+    }
 }

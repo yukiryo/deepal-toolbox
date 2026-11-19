@@ -40,6 +40,17 @@ import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import dev.deepal.toolbox.update.GitHubProxyManager
+import dev.deepal.toolbox.update.UpdateCheckResult
+import dev.deepal.toolbox.update.UpdateDialog
+import dev.deepal.toolbox.update.UpdateManager
+import dev.deepal.toolbox.update.UpdatePreferences
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import dev.deepal.toolbox.tools.AdBInstallPage
 import dev.deepal.toolbox.tools.AutoScalePage
 import dev.deepal.toolbox.tools.BackgroundBootPage
@@ -155,6 +166,11 @@ class MainActivity : AppCompatActivity() {
         MainActivity.ensureBackgroundProtection(this)
         requestedScale = getSharedPreferences("display", MODE_PRIVATE).getInt("scalePercent", 0)
         rebuildShell()
+        if (UpdatePreferences.isCheckOnStartup(this)) {
+            lifecycleScope.launch {
+                checkSilentUpdate()
+            }
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (drawer?.isDrawerVisible(GravityCompat.START) == true) {
@@ -171,6 +187,25 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         rebuildShell()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val now = System.currentTimeMillis()
+        val last = UpdatePreferences.getLastCheckTime(this)
+        if (UpdatePreferences.isCheckPeriodic(this) && (now - last >= 6 * 3600 * 1000L)) {
+            UpdatePreferences.setLastCheckTime(this, now)
+            lifecycleScope.launch {
+                checkSilentUpdate()
+            }
+        }
+    }
+
+    private suspend fun checkSilentUpdate() {
+        val result = UpdateManager.checkUpdate(this, forceManual = false)
+        if (result is UpdateCheckResult.HasUpdate) {
+            UpdateDialog.show(this, result.release)
+        }
     }
 
     override fun onDestroy() {
@@ -503,6 +538,9 @@ class MainActivity : AppCompatActivity() {
         uiContext.addSpace(column, 8)
         column.addView(uiContext.text("所有操作均在车机本地离线处理，无需注册账号，不收集个人隐私。", TextStyles.BodyLarge))
         uiContext.addSpace(column, 24)
+        val updateCard = createUpdateCard(versionName)
+        column.addView(updateCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        uiContext.addSpace(column, 24)
         val authorCard = uiContext.card(createAuthorRow()).apply {
             isClickable = true
             isFocusable = true
@@ -650,6 +688,251 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("取消", null)
             .show()
         fitDialogWindow(dialog)
+    }
+
+    private fun createUpdateCard(versionName: String): View {
+        val cardContent = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = uiContext.dp(20f)
+            setPadding(pad, pad, pad, pad)
+        }
+
+        cardContent.addView(uiContext.text("版本更新与 GitHub 仓库", TextStyles.TitleLarge))
+        uiContext.addSpace(cardContent, 6)
+        cardContent.addView(uiContext.text("支持从 GitHub Release 检测更新，并使用智能测速代理加速下载。", TextStyles.BodyMedium))
+        uiContext.addSpace(cardContent, 16)
+
+        val tokenInputLayout = TextInputLayout(uiContext).apply {
+            hint = "GitHub Personal Access Token (PAT)"
+            helperText = "用于访问私有仓库 Release，输入即生效"
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(
+                uiContext.dp(12f).toFloat(),
+                uiContext.dp(12f).toFloat(),
+                uiContext.dp(12f).toFloat(),
+                uiContext.dp(12f).toFloat()
+            )
+            endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
+        }
+        val tokenEditText = TextInputEditText(tokenInputLayout.context).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(UpdatePreferences.getToken(this@MainActivity))
+            setSingleLine(true)
+            minimumHeight = uiContext.dp(52f)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    UpdatePreferences.setToken(this@MainActivity, s?.toString().orEmpty())
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+        }
+        tokenInputLayout.addView(
+            tokenEditText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        cardContent.addView(
+            tokenInputLayout,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        uiContext.addSpace(cardContent, 16)
+
+        val proxyRow = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val proxyInfoCol = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        proxyInfoCol.addView(uiContext.text("下载加速节点", TextStyles.TitleMedium))
+        uiContext.addSpace(proxyInfoCol, 2)
+        val proxySummaryText = uiContext.text(GitHubProxyManager.getProxySummary(this), TextStyles.BodyMedium)
+        proxyInfoCol.addView(proxySummaryText)
+        proxyRow.addView(proxyInfoCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val speedTestButton = MaterialButton(uiContext, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "测速"
+            minimumHeight = uiContext.dp(44f)
+            setOnClickListener {
+                isEnabled = false
+                proxySummaryText.text = "正在并发测速中…"
+                lifecycleScope.launch {
+                    val results = GitHubProxyManager.testAllProxies(this@MainActivity, force = true)
+                    proxySummaryText.text = GitHubProxyManager.getProxySummary(this@MainActivity)
+                    isEnabled = true
+                    val fastest = results.firstOrNull { it.isAvailable }
+                    val msg = if (fastest != null) {
+                        "测速完成，最优节点：${fastest.node.name} (${fastest.latencyMs}ms)"
+                    } else {
+                        "测速完成，所有节点均响应超时，已回退直连"
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val switchProxyButton = MaterialButton(uiContext, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "切换代理"
+            minimumHeight = uiContext.dp(44f)
+            setOnClickListener {
+                showProxySelectionMenu(this) {
+                    proxySummaryText.text = GitHubProxyManager.getProxySummary(this@MainActivity)
+                }
+            }
+        }
+        proxyRow.addView(
+            speedTestButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = uiContext.dp(8f)
+            }
+        )
+        proxyRow.addView(
+            switchProxyButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        cardContent.addView(
+            proxyRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        uiContext.addSpace(cardContent, 16)
+
+        val startupSwitch = MaterialSwitch(uiContext).apply {
+            text = "打开页面时检查更新"
+            isChecked = UpdatePreferences.isCheckOnStartup(this@MainActivity)
+            setOnCheckedChangeListener { _, isChecked ->
+                UpdatePreferences.setCheckOnStartup(this@MainActivity, isChecked)
+            }
+        }
+        cardContent.addView(
+            startupSwitch,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        uiContext.addSpace(cardContent, 8)
+
+        val periodicSwitch = MaterialSwitch(uiContext).apply {
+            text = "按时检查更新（超过 6 小时）"
+            isChecked = UpdatePreferences.isCheckPeriodic(this@MainActivity)
+            setOnCheckedChangeListener { _, isChecked ->
+                UpdatePreferences.setCheckPeriodic(this@MainActivity, isChecked)
+            }
+        }
+        cardContent.addView(
+            periodicSwitch,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        uiContext.addSpace(cardContent, 20)
+
+        val checkButton = MaterialButton(uiContext).apply {
+            text = "检查更新"
+            minimumHeight = uiContext.dp(54f)
+            setOnClickListener {
+                isEnabled = false
+                text = "正在检查更新…"
+                lifecycleScope.launch {
+                    val result = UpdateManager.checkUpdate(this@MainActivity, forceManual = true)
+                    isEnabled = true
+                    text = "检查更新"
+                    when (result) {
+                        is UpdateCheckResult.HasUpdate -> {
+                            UpdateDialog.show(this@MainActivity, result.release)
+                        }
+                        is UpdateCheckResult.NoUpdate -> {
+                            Toast.makeText(this@MainActivity, "已是最新版本 (v$versionName)", Toast.LENGTH_SHORT).show()
+                        }
+                        is UpdateCheckResult.Error -> {
+                            showError(result.message)
+                        }
+                    }
+                }
+            }
+        }
+        cardContent.addView(
+            checkButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        return uiContext.card(cardContent).apply {
+            radius = uiContext.dp(16f).toFloat()
+            setCardBackgroundColor(uiContext.getColor(R.color.deepal_surface_container))
+        }
+    }
+
+    private fun showProxySelectionMenu(anchor: View, onSelectionChanged: () -> Unit) {
+        val items = mutableListOf<String>()
+        items.add("自动测速选择 (推荐)")
+        items.add("直连 (raw)")
+        GitHubProxyManager.BUILTIN_PROXIES.forEach {
+            items.add(it.name)
+        }
+        items.add("自定义代理")
+
+        val currentMode = UpdatePreferences.getProxyMode(this)
+        val currentSelectedId = UpdatePreferences.getSelectedProxyId(this)
+        val selectedIndex = when (currentMode) {
+            UpdatePreferences.PROXY_MODE_AUTO -> 0
+            UpdatePreferences.PROXY_MODE_RAW -> 1
+            UpdatePreferences.PROXY_MODE_SPECIFIC -> {
+                val idx = GitHubProxyManager.BUILTIN_PROXIES.indexOfFirst { it.id == currentSelectedId }
+                if (idx >= 0) idx + 2 else -1
+            }
+            UpdatePreferences.PROXY_MODE_CUSTOM -> items.size - 1
+            else -> 0
+        }
+
+        anchor.showAnchorMenu(items, selectedIndex) { index ->
+            when (index) {
+                0 -> {
+                    UpdatePreferences.setProxyMode(this, UpdatePreferences.PROXY_MODE_AUTO)
+                    onSelectionChanged()
+                }
+                1 -> {
+                    UpdatePreferences.setProxyMode(this, UpdatePreferences.PROXY_MODE_RAW)
+                    onSelectionChanged()
+                }
+                in 2 until 2 + GitHubProxyManager.BUILTIN_PROXIES.size -> {
+                    val proxy = GitHubProxyManager.BUILTIN_PROXIES[index - 2]
+                    UpdatePreferences.setProxyMode(this, UpdatePreferences.PROXY_MODE_SPECIFIC)
+                    UpdatePreferences.setSelectedProxyId(this, proxy.id)
+                    onSelectionChanged()
+                }
+                items.size - 1 -> {
+                    promptCustomProxyUrl(onSelectionChanged)
+                }
+            }
+        }
+    }
+
+    private fun promptCustomProxyUrl(onSelectionChanged: () -> Unit) {
+        val input = TextInputEditText(uiContext).apply {
+            hint = "https://your-proxy.com/"
+            setText(UpdatePreferences.getCustomProxyUrl(this@MainActivity))
+            setSingleLine(true)
+        }
+        val box = TextInputLayout(uiContext).apply {
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            val pad = uiContext.dp(16f)
+            setPadding(pad, uiContext.dp(8f), pad, 0)
+            addView(input)
+        }
+        MaterialAlertDialogBuilder(uiContext)
+            .setTitle("设置自定义代理")
+            .setMessage("请输入代理服务的前缀 URL，需以 http:// 或 https:// 开头：")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                val url = input.text?.toString()?.trim().orEmpty()
+                if (url.isNotBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    UpdatePreferences.setCustomProxyUrl(this, url)
+                    UpdatePreferences.setProxyMode(this, UpdatePreferences.PROXY_MODE_CUSTOM)
+                    onSelectionChanged()
+                } else if (url.isBlank()) {
+                    UpdatePreferences.setCustomProxyUrl(this, "")
+                    UpdatePreferences.setProxyMode(this, UpdatePreferences.PROXY_MODE_AUTO)
+                    onSelectionChanged()
+                } else {
+                    showError("代理地址格式不正确，需以 http:// 或 https:// 开头")
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun copyDiagnosticLog(file: File) {
