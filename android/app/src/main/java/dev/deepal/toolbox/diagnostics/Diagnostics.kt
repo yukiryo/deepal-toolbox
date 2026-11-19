@@ -51,9 +51,6 @@ object DiagnosticRedactor {
         .map { if (it.length > 512) it.take(512) + "…" else it }
         .joinToString("\n")
         .take(4096)
-
-    private fun Regex.replace(input: String, replacement: String): String =
-        input.replace(this, replacement)
 }
 
 object ToolboxDiagnostics {
@@ -135,16 +132,8 @@ object ToolboxDiagnostics {
                 val appContext = context.applicationContext
                 if (!initialized) initialize(appContext)
                 val output = File(directory, "深蓝工具箱-诊断-${System.currentTimeMillis()}.txt")
-                val header = reportHeader(appContext)
-                val events = listOf(File(directory, "events.previous.txt"), File(directory, "events.current.txt"))
-                    .filter(File::exists)
-                    .flatMap { it.readLines(Charsets.UTF_8) }
-                    .takeLast(MAX_EVENTS)
-                output.writeText(header + events.joinToString("\n") + "\n", Charsets.UTF_8)
-                if (output.length() > MAX_REPORT_BYTES) {
-                    val trimmed = output.readText(Charsets.UTF_8).takeBytes(MAX_REPORT_BYTES - 128)
-                    output.writeText(trimmed + "\n[日志已截断]\n", Charsets.UTF_8)
-                }
+                output.writeText(buildReportContent(appContext), Charsets.UTF_8)
+                enforceReportLimit()
                 event("diagnostics", "export", DiagnosticResult.SUCCESS, "诊断日志已生成")
                 output
             }.onFailure { error -> eventChain("diagnostics", "export", "诊断日志生成失败", error) }
@@ -171,27 +160,34 @@ object ToolboxDiagnostics {
     fun writeTo(context: Context, destination: Uri): Result<Unit> = runCatching {
         val appContext = context.applicationContext
         if (!initialized) initialize(appContext)
-        val output = File(directory, "深蓝工具箱-诊断-${System.currentTimeMillis()}.txt")
-        val eventFiles = listOf(File(directory, "events.previous.txt"), File(directory, "events.current.txt"))
-            .filter(File::exists)
-        val header = reportHeader(appContext)
-        val events = eventFiles.flatMap { it.readLines(Charsets.UTF_8) }.takeLast(MAX_EVENTS)
-        output.writeText(header + events.joinToString("\n") + "\n", Charsets.UTF_8)
-        enforceReportLimit()
-        val report = output
+        val content = buildReportContent(appContext)
         context.contentResolver.openOutputStream(destination)?.use { output ->
-            report.inputStream().use { input -> input.copyTo(output) }
+            output.write(content.toByteArray(Charsets.UTF_8))
         } ?: throw IOException("无法打开导出位置")
         event("diagnostics", "save", DiagnosticResult.SUCCESS, "诊断日志已保存到用户选择的位置")
     }.onFailure { error -> eventChain("diagnostics", "save", "保存诊断日志失败", error) }
 
     private fun enforceReportLimit() {
-        val total = directory.listFiles()?.filter { it.name.startsWith("events.") }?.sumOf(File::length) ?: 0
-        if (total > MAX_REPORT_BYTES * 2) {
-            directory.listFiles()?.filter { it.name.startsWith("深蓝工具箱-诊断-") }
-                ?.sortedBy(File::lastModified)
-                ?.take(3)
-                ?.forEach(File::delete)
+        val reports = directory.listFiles()?.filter { it.name.startsWith("深蓝工具箱-诊断-") }?.sortedBy(File::lastModified) ?: return
+        val totalSize = reports.sumOf(File::length)
+        if (reports.size > 5 || totalSize > MAX_REPORT_BYTES * 3) {
+            reports.take((reports.size - 3).coerceAtLeast(1)).forEach(File::delete)
+        }
+    }
+
+    internal fun buildReportContent(context: Context): String {
+        val appContext = context.applicationContext
+        if (!initialized) initialize(appContext)
+        val header = reportHeader(appContext)
+        val events = listOf(File(directory, "events.previous.txt"), File(directory, "events.current.txt"))
+            .filter(File::exists)
+            .flatMap { it.readLines(Charsets.UTF_8) }
+            .takeLast(MAX_EVENTS)
+        val raw = header + events.joinToString("\n") + "\n"
+        return if (raw.toByteArray(Charsets.UTF_8).size > MAX_REPORT_BYTES) {
+            raw.takeBytes(MAX_REPORT_BYTES - 128) + "\n[日志已截断]\n"
+        } else {
+            raw
         }
     }
 

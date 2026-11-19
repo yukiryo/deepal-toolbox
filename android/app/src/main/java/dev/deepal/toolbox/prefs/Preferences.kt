@@ -4,14 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.UserManager
+import dev.deepal.toolbox.autoscale.AutoScaleRule
 import org.json.JSONArray
 import org.json.JSONObject
-
-data class LegacyAutoScaleRule(
-    val packageName: String,
-    val label: String,
-    val scalePercent: Int
-)
 
 data class LegacySnapshot(
     val displayScalePercent: Int,
@@ -27,7 +22,7 @@ data class LegacySnapshot(
     val landscapePackage: String?,
     val landscapeLabel: String?,
     val autoScaleEnabled: Boolean,
-    val autoScaleRules: List<LegacyAutoScaleRule>,
+    val autoScaleRules: List<AutoScaleRule>,
     val hudLyricsEnabled: Boolean
 )
 
@@ -105,29 +100,50 @@ object ToolboxPreferences {
         )
     }
 
-    fun readAutoScaleRules(prefs: SharedPreferences): List<LegacyAutoScaleRule> = runCatching {
+    fun parseRulesJson(raw: String): List<AutoScaleRule> = runCatching {
+        val array = JSONArray(raw)
+        (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val packageName = item.optString("packageName")
+            if (packageName.isBlank()) return@mapNotNull null
+            AutoScaleRule(
+                packageName = packageName,
+                label = item.optString("appLabel", packageName),
+                percent = item.optInt("scalePercent", 100).coerceIn(25, 200)
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun rulesToJson(rules: List<AutoScaleRule>): String {
+        val array = JSONArray()
+        rules.forEach { rule ->
+            array.put(
+                JSONObject()
+                    .put("packageName", rule.packageName)
+                    .put("appLabel", rule.label)
+                    .put("scalePercent", rule.percent.coerceIn(25, 200))
+            )
+        }
+        return array.toString()
+    }
+
+    fun readAutoScaleRules(prefs: SharedPreferences): List<AutoScaleRule> = runCatching {
         val raw = prefs.getString("rulesJson", null)
         if (!raw.isNullOrBlank()) {
-            val array = JSONArray(raw)
-            (0 until array.length()).mapNotNull { index ->
-                val item = array.optJSONObject(index) ?: return@mapNotNull null
-                val packageName = item.optString("packageName")
-                if (packageName.isBlank()) return@mapNotNull null
-                LegacyAutoScaleRule(
-                    packageName = packageName,
-                    label = item.optString("appLabel", packageName),
-                    scalePercent = item.optInt("scalePercent", 100).coerceIn(25, 200)
-                )
-            }
-        } else {
-            val packageName = prefs.getString("packageName", null).orEmpty()
-            if (packageName.isBlank()) emptyList() else listOf(
-                LegacyAutoScaleRule(
+            val parsed = parseRulesJson(raw)
+            if (parsed.isNotEmpty()) return@runCatching parsed
+        }
+        val packageName = prefs.getString("packageName", null).orEmpty()
+        if (packageName.isNotBlank()) {
+            listOf(
+                AutoScaleRule(
                     packageName = packageName,
                     label = prefs.getString("appLabel", packageName) ?: packageName,
-                    scalePercent = prefs.getInt("scalePercent", 100).coerceIn(25, 200)
+                    percent = prefs.getInt("scalePercent", 100).coerceIn(25, 200)
                 )
             )
+        } else {
+            emptyList()
         }
     }.getOrDefault(emptyList())
 
@@ -158,22 +174,14 @@ object ToolboxPreferences {
         }
     }.getOrDefault(false)
 
-    fun writeAutoScaleRules(context: Context, rules: List<LegacyAutoScaleRule>, enabled: Boolean): Boolean {
-        val array = JSONArray()
-        rules.forEach { rule ->
-            array.put(
-                JSONObject()
-                    .put("packageName", rule.packageName)
-                    .put("appLabel", rule.label)
-                    .put("scalePercent", rule.scalePercent.coerceIn(25, 200))
-            )
-        }
+    fun writeAutoScaleRules(context: Context, rules: List<AutoScaleRule>, enabled: Boolean): Boolean {
+        val arrayString = rulesToJson(rules)
         val first = rules.firstOrNull()
         return autoScale(context).edit()
-            .putString("rulesJson", array.toString())
+            .putString("rulesJson", arrayString)
             .putString("packageName", first?.packageName.orEmpty())
             .putString("appLabel", first?.label.orEmpty())
-            .putInt("scalePercent", first?.scalePercent ?: 100)
+            .putInt("scalePercent", first?.percent ?: 100)
             .putBoolean("enabled", enabled && rules.isNotEmpty())
             .putString("revision", java.util.UUID.randomUUID().toString())
             .commit()

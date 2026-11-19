@@ -35,12 +35,4 @@ object AdbGateway {
         )
         return state
     }
-
-    fun discoveryHint(context: Context): String {
-        ToolboxDiagnostics.event(
-            "adb", "discovery", DiagnosticResult.FAILURE,
-            "Kotlin 原生版尚未实现 NSD/mDNS 发现与无线配对；不会操作真实局域网"
-        )
-        return "远程发现与配对能力尚未接入；本机安装请使用 Shizuku 或系统安装界面。"
-    }
 }

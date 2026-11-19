@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet('Android', 'Tests', 'Clean')]
     [string]$Target = 'Android',
@@ -13,7 +13,7 @@ $androidSdk = Join-Path $cacheRoot 'tools\android-sdk'
 $gradle = Join-Path $cacheRoot 'tools\gradle-8.9\bin\gradle.bat'
 $gradleHome = Join-Path $cacheRoot 'gradle-user-home'
 foreach ($required in @($javaSdk, $androidSdk, $gradle)) {
-    if (-not (Test-Path -LiteralPath $required)) { throw "构建工具缺失：$required。请先阅读 docs\维护说明.md。" }
+    if (-not (Test-Path -LiteralPath $required)) { throw ("构建工具缺失：" + $required + "。请先阅读 docs\维护说明.md。") }
 }
 $env:JAVA_HOME = $javaSdk
 $env:ANDROID_HOME = $androidSdk
@@ -33,7 +33,7 @@ try {
             & $gradle :app:clean --console plain
         }
     }
-    if ($LASTEXITCODE -ne 0) { throw "$Target 操作失败，退出码 $LASTEXITCODE。" }
+    if ($LASTEXITCODE -ne 0) { throw ("$Target 操作失败，退出码 $LASTEXITCODE" + "。") }
 }
 finally {
     Pop-Location

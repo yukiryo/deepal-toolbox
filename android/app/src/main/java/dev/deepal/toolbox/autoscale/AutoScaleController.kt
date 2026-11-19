@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.prefs.ToolboxPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,7 +13,11 @@ data class AutoScaleRule(
     val packageName: String,
     val label: String,
     val percent: Int
-)
+) {
+    val scalePercent: Int get() = percent
+}
+
+typealias LegacyAutoScaleRule = AutoScaleRule
 
 data class AutoScaleState(
     val supported: Boolean,
@@ -168,33 +173,11 @@ object AutoScaleController {
     }
 
     private fun parseRules(array: JSONArray): List<AutoScaleRule> =
-        (0 until array.length()).mapNotNull { index ->
-            val item = array.optJSONObject(index) ?: return@mapNotNull null
-            val packageName = item.optString("packageName").trim()
-            if (packageName.isEmpty()) return@mapNotNull null
-            AutoScaleRule(
-                packageName = packageName,
-                label = item.optString("appLabel", packageName).ifBlank { packageName },
-                percent = item.optInt("scalePercent", 100).coerceIn(25, 200)
-            )
-        }
+        ToolboxPreferences.parseRulesJson(array.toString())
 
-    private fun rulesJson(rules: List<AutoScaleRule>): String {
-        val array = JSONArray()
-        rules.forEach { rule ->
-            array.put(
-                JSONObject()
-                    .put("packageName", rule.packageName)
-                    .put("appLabel", rule.label)
-                    .put("scalePercent", rule.percent.coerceIn(25, 200))
-            )
-        }
-        return array.toString()
-    }
+    private fun rulesJson(rules: List<AutoScaleRule>): String =
+        ToolboxPreferences.rulesToJson(rules)
 
-    private fun readSavedRules(context: Context): List<AutoScaleRule> = runCatching {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val raw = prefs.getString("rulesJson", null) ?: return@runCatching emptyList()
-        parseRules(JSONArray(raw))
-    }.getOrDefault(emptyList())
+    private fun readSavedRules(context: Context): List<AutoScaleRule> =
+        ToolboxPreferences.readAutoScaleRules(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
 }

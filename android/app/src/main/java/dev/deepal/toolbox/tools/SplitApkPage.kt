@@ -35,6 +35,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -42,6 +44,7 @@ import kotlinx.coroutines.withContext
 class SplitApkPage(private val activity: MainActivity) : ToolPage {
     override var isBusy: Boolean = false
     private var disposed = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var runningJob: Job? = null
     private var inputUri: android.net.Uri? = null
     private var inputName = ""
@@ -238,15 +241,18 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
                 }
                 val dpi = if (includeDpi) dpiText.toIntOrNull() ?: 0 else null
                 val options = ApkOptions(enableSplit = enableSplit, dpi = dpi)
-                CoroutineScope(Dispatchers.IO).launch {
+                val modifyJob = scope.launch(Dispatchers.IO) {
                     val result = ApkModifier.modify(activity, source, uri, options)
                     logResult("apk", "modify", "制作修改版安装包", result)
                     if (result.isSuccess) {
                         outputUri = uri
-                        continuation.resume(uri) { cause, _, _ -> continuation.cancel(cause) }
+                        continuation.resume(uri)
                     } else {
                         continuation.cancel(result.exceptionOrNull() ?: IllegalStateException("制作失败"))
                     }
+                }
+                continuation.invokeOnCancellation {
+                    modifyJob.cancel()
                 }
             }
         }
@@ -257,7 +263,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         isBusy = true
         statusText = "$name 中…"
         updateControls()
-        runningJob = CoroutineScope(Dispatchers.Main.immediate).launch {
+        runningJob = scope.launch {
             try {
                 withContext(Dispatchers.IO) { block() }
             } catch (error: Throwable) {
@@ -319,5 +325,6 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
     override fun dispose() {
         disposed = true
         cancel()
+        scope.cancel()
     }
 }
