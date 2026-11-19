@@ -273,17 +273,17 @@ class MainActivity : AppCompatActivity() {
         toolbar = MaterialToolbar(uiContext).apply {
             title = "深蓝工具箱"
             minimumHeight = uiContext.dp(64f)
+            setPadding(uiContext.dp(8f), 0, uiContext.dp(12f), 0)
             setBackgroundColor(uiContext.colorOf(R.color.deepal_surface))
             setTitleTextColor(uiContext.colorOf(R.color.deepal_on_surface))
             setNavigationIcon(R.drawable.ic_menu)
             navigationIcon?.setTintList(android.content.res.ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
             navigationContentDescription = "打开导航菜单"
             setNavigationOnClickListener { toggleNavigation() }
-            val scaleLabel = if (requestedScale == 0) "自动 $scalePercent%" else "$requestedScale%"
-            menu.add(0, DISPLAY_MENU_ID, 0, "界面 $scaleLabel").apply {
+            menu.add(0, DISPLAY_MENU_ID, 0, "界面大小").apply {
                 setIcon(R.drawable.ic_text_size)
-                icon?.setTintList(android.content.res.ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
-                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS or MenuItem.SHOW_AS_ACTION_WITH_TEXT)
+                icon?.setTintList(ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
+                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                 contentDescription = "界面大小"
             }
             setOnMenuItemClickListener { item ->
@@ -347,7 +347,7 @@ class MainActivity : AppCompatActivity() {
             val header = LinearLayout(uiContext).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(uiContext.dp(20f), uiContext.dp(20f), uiContext.dp(20f), uiContext.dp(16f))
+                setPadding(uiContext.dp(24f), uiContext.dp(20f), uiContext.dp(24f), uiContext.dp(16f))
                 val badge = uiContext.iconPlate(
                     iconRes = R.drawable.ic_toolbox,
                     boxSizeDp = 40f,
@@ -457,6 +457,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showDisplaySize() {
+        logAction("display", "dialog", "打开界面大小调节；请求=$requestedScale，生效=${scalePercent}%")
         val values = intArrayOf(0, 100, 125, 150, 175, 200)
         val labels = arrayOf("自动（当前 ${scalePercent}%）", "100%", "125%", "150%", "175%", "200%")
         val currentIndex = values.indexOf(requestedScale).coerceAtLeast(0)

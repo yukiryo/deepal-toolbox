@@ -56,8 +56,9 @@
 
     <style name="Widget.Deepal.NavigationView" parent="Widget.Material3.NavigationView">
         <item name="itemShapeAppearanceOverlay">@style/ShapeAppearanceOverlay.Deepal.NavIndicator</item>
-        <item name="itemShapeInsetStart">12dp</item>
-        <item name="itemShapeInsetEnd">12dp</item>
-        <item name="itemHorizontalPadding">16dp</item>
+        <item name="itemShapeInsetStart">16dp</item>
+        <item name="itemShapeInsetEnd">16dp</item>
+        <item name="itemHorizontalPadding">32dp</item>
+        <item name="itemIconPadding">16dp</item>
     </style>
 </resources>
