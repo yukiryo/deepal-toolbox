@@ -6,7 +6,6 @@ import android.net.Uri
 import android.provider.Settings
 import android.view.View
 import android.widget.LinearLayout
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
@@ -21,7 +20,9 @@ import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.scroll
-import dev.deepal.toolbox.ui.showAnchorMenu
+import dev.deepal.toolbox.ui.AppEntry
+import dev.deepal.toolbox.ui.AppPickerDialog
+import dev.deepal.toolbox.ui.ExpandableOptionView
 import dev.deepal.toolbox.ui.text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -57,7 +58,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private var authorize: MaterialButton? = null
     private var toggle: MaterialButton? = null
     private var allowNotifications: MaterialButton? = null
-    private var chooseScope: MaterialButton? = null
+    private var scopeOptionView: ExpandableOptionView? = null
     private var chooseApp: MaterialButton? = null
     private var authorizeUsage: MaterialButton? = null
     private var appSelection: LinearLayout? = null
@@ -81,8 +82,18 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         val scope = context.column(20)
         scope.addView(context.text("生效范围", TextStyles.TitleLarge))
         context.addSpace(scope, 12)
-        chooseScope = context.button(if (selectedScope == 0) "全局" else "指定应用", outlined = true) { chooseScope() }
-        scope.addView(chooseScope)
+        scopeOptionView = ExpandableOptionView(context).apply {
+            setHeaderText(if (selectedScope == 0) "生效范围：全局" else "生效范围：指定应用")
+            setItems(listOf("全局", "指定应用"), if (selectedScope == 0) 0 else 1) { which ->
+                if (disposed || selectionLocked()) return@setItems
+                selectedScope = if (which == 0) 0 else 1
+                saveSelection()
+            }
+        }
+        scope.addView(
+            scopeOptionView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
         context.addSpace(scope, 12)
         scopeText = context.text("", TextStyles.BodyMedium)
         scope.addView(scopeText)
@@ -171,15 +182,6 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         }
     }
 
-    private fun chooseScope() {
-        if (selectionLocked()) return
-        val labels = listOf("全局", "指定应用")
-        chooseScope?.showAnchorMenu(labels, if (selectedScope == 0) 0 else 1) { which ->
-            selectedScope = if (which == 0) 0 else 1
-            saveSelection()
-        }
-    }
-
     private fun chooseApp() {
         if (selectionLocked()) return
         isBusy = true
@@ -191,17 +193,17 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 if (apps.isEmpty()) {
                     actionError = "没有找到可选择的应用。"
                 } else {
-                    val labels = apps.map { "${it.second}\n${it.first}" }.toTypedArray()
-                    val dialog = MaterialAlertDialogBuilder(activity.uiContext)
-                        .setTitle("选择应用")
-                        .setItems(labels) { _, which ->
-                            selectedPackage = apps[which].first
-                            selectedLabel = apps[which].second
-                            selectedScope = 1
-                            saveSelection()
-                        }
-                        .setNegativeButton("取消", null)
-                        .create()
+                    val entries = apps.map { AppEntry(it.first, it.second) }
+                    val dialog = AppPickerDialog.create(
+                        context = activity.uiContext,
+                        title = "选择应用",
+                        apps = entries
+                    ) { selected ->
+                        selectedPackage = selected.packageName
+                        selectedLabel = selected.label
+                        selectedScope = 1
+                        saveSelection()
+                    }
                     dialog.show()
                     activity.fitDialogWindow(dialog)
                 }
@@ -275,8 +277,9 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         val selectedApp = selectedPackage.isNotBlank()
         stateText?.text = describeState() + (actionError?.let { "\n$it" }.orEmpty())
-        chooseScope?.text = if (selectedScope == 0) "全局" else "指定应用"
-        chooseScope?.isEnabled = !selectionLocked()
+        scopeOptionView?.setHeaderText(if (selectedScope == 0) "生效范围：全局" else "生效范围：指定应用")
+        scopeOptionView?.setSelectedIndex(if (selectedScope == 0) 0 else 1)
+        scopeOptionView?.isEnabled = !selectionLocked()
         scopeText?.text = (if (selectedScope == 0) "开启后持续保持横屏，切换应用后继续生效。" else "仅在所选应用前台时横屏；离开或锁屏后交还方向，继续等待下次进入。") + if (enabled) "\n停用后可修改范围和目标应用。" else ""
         appSelection?.visibility = if (selectedScope == 1) View.VISIBLE else View.GONE
         appText?.text = if (selectedApp) "已选择：$selectedLabel\n$selectedPackage" else "尚未选择应用。"

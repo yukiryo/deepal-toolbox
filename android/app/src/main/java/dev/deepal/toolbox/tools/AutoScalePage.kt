@@ -6,7 +6,6 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.google.android.material.textview.MaterialTextView
@@ -17,6 +16,8 @@ import dev.deepal.toolbox.autoscale.AutoScaleState
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.shizuku.ShizukuGateway
 import dev.deepal.toolbox.shizuku.ShizukuState
+import dev.deepal.toolbox.ui.AppEntry
+import dev.deepal.toolbox.ui.AppPickerDialog
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.addCard
@@ -362,15 +363,19 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             }
             val generation = closeDialog()
             val context = activity.uiContext
-            val dialog = MaterialAlertDialogBuilder(context)
-                .setTitle("添加应用")
-                .setItems(available.map { "${it.label}\n${it.packageName}" }.toTypedArray()) { _, which ->
-                    if (disposed || which !in available.indices) return@setItems
-                    closeDialog()
-                    addApplication(available[which])
+            val entries = available.map { AppEntry(it.packageName, it.label) }
+            val dialog = AppPickerDialog.create(
+                context = context,
+                title = "添加应用",
+                apps = entries
+            ) { selected ->
+                if (disposed) return@create
+                closeDialog()
+                val target = available.firstOrNull { it.packageName == selected.packageName }
+                if (target != null) {
+                    addApplication(target)
                 }
-                .setNegativeButton("取消", null)
-                .create()
+            }
             showDialog(dialog, generation)
         }
     }

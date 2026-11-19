@@ -12,8 +12,8 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 读取 APK 失败：$badging" }
 $text = $badging -join "`n"
 $checks = [ordered]@{
     '包名' = $text -match "package: name='dev\.deepal\.toolbox'"
-    'versionCode 40' = $text -match "versionCode='40'"
-    'versionName 0.5.5' = $text -match "versionName='0\.5\.5'"
+    'versionCode 41' = $text -match "versionCode='41'"
+    'versionName 0.5.6' = $text -match "versionName='0\.5\.6'"
     'minSdk 26' = $text -match "sdkVersion:'26'"
     'targetSdk 36' = $text -match "targetSdkVersion:'36'"
     '主图标' = $text -match "application:.*icon='res/[^']+\.xml'"

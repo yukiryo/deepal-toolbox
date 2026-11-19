@@ -46,5 +46,18 @@ class HudDisplayOptionsTest {
                 HudDisplayOptions.UNMATCHED_DEFAULT
             )
         )
+        assertEquals(
+            "不显示",
+            HudDisplayOptions.summary(
+                HudDisplayOptions.MODE_OFF,
+                "",
+                HudDisplayOptions.PURE_MUSIC_DEFAULT
+            )
+        )
+    }
+
+    @Test
+    fun modeNormalizesOff() {
+        assertEquals(HudDisplayOptions.MODE_OFF, HudDisplayOptions.mode("off"))
     }
 }

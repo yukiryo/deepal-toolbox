@@ -29,6 +29,13 @@ public final class HudDisplaySettingsTests {
                 expect("纯音乐，请欣赏".equals(HudDisplaySettings.text(
                         HudDisplaySettings.MODE_CUSTOM, " \n ", "晴天",
                         HudDisplaySettings.DEFAULT_PURE_MUSIC)), "blank custom fallback mismatch"));
+        check("off option returns empty string", () ->
+                expect("".equals(HudDisplaySettings.text(
+                        HudDisplaySettings.MODE_OFF, "自定义", "晴天",
+                        HudDisplaySettings.DEFAULT_PURE_MUSIC)), "off mismatch"));
+        check("mode normalization recognizes off", () ->
+                expect(HudDisplaySettings.MODE_OFF.equals(HudDisplaySettings.normalizeMode("off")),
+                        "normalize off mismatch"));
         System.out.println("HUD display host tests: " + passed + " passed, " + failed + " failed");
         if (failed != 0) System.exit(1);
     }

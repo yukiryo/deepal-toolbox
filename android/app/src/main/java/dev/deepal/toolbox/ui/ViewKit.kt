@@ -154,6 +154,16 @@ fun Context.radioGroup(horizontal: Boolean): RadioGroup = RadioGroup(this).apply
 
 fun Context.spinner(): Spinner = Spinner(this).apply { minimumHeight = dp(56f) }
 
+fun Context.expandableOptionView(
+    title: String,
+    items: List<String>,
+    selectedIndex: Int = -1,
+    onSelect: (Int) -> Unit
+): ExpandableOptionView = ExpandableOptionView(this).apply {
+    setHeaderText(title)
+    setItems(items, selectedIndex, onSelect)
+}
+
 fun Context.progress(indeterminate: Boolean = true): LinearProgressIndicator =
     LinearProgressIndicator(this).apply {
         max = 100

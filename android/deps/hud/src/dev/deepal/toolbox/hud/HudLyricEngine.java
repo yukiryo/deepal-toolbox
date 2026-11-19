@@ -14,6 +14,7 @@ import org.json.JSONObject;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -162,6 +163,9 @@ final class HudLyricEngine {
         HudTrack playingTrack = null;
         HudTrack pausedTrack = null;
         nativeHudActive = false;
+        boolean bluetoothPlaying = false;
+        boolean bluetoothPaused = false;
+        HudTrack bluetoothTrack = null;
         for (MediaController controller : controllers) {
             try {
                 String packageName = controller.getPackageName();
@@ -181,6 +185,16 @@ final class HudLyricEngine {
                     if (isPlaying || isPaused) nativeHudActive = true;
                     continue;
                 }
+                if (isBluetooth(controller, packageName, track.appLabel)) {
+                    if (isPlaying) {
+                        bluetoothPlaying = true;
+                        bluetoothTrack = track;
+                    } else if (isPaused && bluetoothTrack == null) {
+                        bluetoothPaused = true;
+                        bluetoothTrack = track;
+                    }
+                    continue;
+                }
                 if (isPlaying && playingController == null) {
                     playingController = controller;
                     playingTrack = track;
@@ -192,6 +206,23 @@ final class HudLyricEngine {
                 }
             } catch (Throwable ignored) {
             }
+        }
+
+        if (bluetoothPlaying) {
+            if (currentTrack != null && (bluetoothTrack == null || !currentTrack.key().equals(bluetoothTrack.key()))) {
+                currentLyrics = null;
+                currentWindow = null;
+                cached = false;
+                positionMs = 0;
+                durationMs = 0;
+            }
+            currentTrack = bluetoothTrack;
+            playing = false;
+            dsi.idle();
+            lyricState = "bluetooth";
+            lyricMessage = "正在使用蓝牙播放，HUD 已主动避让";
+            writeState(false);
+            return;
         }
 
         if (playingController != null && playingTrack != null) {
@@ -215,6 +246,23 @@ final class HudLyricEngine {
             lastSeen = now;
             updateTrack(pausedTrack);
             dsi.update(currentTrack, positionMs, false, hudWindow(), durationMs);
+            writeState(false);
+            return;
+        }
+
+        if (playingController == null && pausedController == null && bluetoothPaused) {
+            if (currentTrack != null && (bluetoothTrack == null || !currentTrack.key().equals(bluetoothTrack.key()))) {
+                currentLyrics = null;
+                currentWindow = null;
+                cached = false;
+                positionMs = 0;
+                durationMs = 0;
+            }
+            currentTrack = bluetoothTrack;
+            playing = false;
+            dsi.idle();
+            lyricState = "bluetooth";
+            lyricMessage = "蓝牙音乐已暂停";
             writeState(false);
             return;
         }
@@ -292,20 +340,14 @@ final class HudLyricEngine {
         if (currentWindow != null) return currentWindow;
         if (currentTrack == null) return null;
         if ("instrumental".equals(lyricState)) {
-            return new LrcLyrics.Window(
-                    -1,
-                    HudLyricsSettings.pureMusicText(context, currentTrack.title),
-                    "",
-                    "",
-                    true);
+            String text = HudLyricsSettings.pureMusicText(context, currentTrack.title);
+            if (text == null || text.length() == 0) return null;
+            return new LrcLyrics.Window(-1, text, "", "", true);
         }
         if ("missing".equals(lyricState) || "error".equals(lyricState)) {
-            return new LrcLyrics.Window(
-                    -1,
-                    HudLyricsSettings.unmatchedText(context, currentTrack.title),
-                    "",
-                    "",
-                    true);
+            String text = HudLyricsSettings.unmatchedText(context, currentTrack.title);
+            if (text == null || text.length() == 0) return null;
+            return new LrcLyrics.Window(-1, text, "", "", true);
         }
         return null;
     }
@@ -326,6 +368,38 @@ final class HudLyricEngine {
         lyricMessage = "";
         requestLyrics(currentTrack);
         writeState(true);
+    }
+
+    static boolean isBluetooth(MediaController controller, String packageName, String appLabel) {
+        if (packageName != null) {
+            String pkg = packageName.toLowerCase(Locale.ROOT);
+            if ("com.android.bluetooth".equals(pkg)
+                    || pkg.contains("bluetooth")
+                    || pkg.contains("btmusic")
+                    || pkg.endsWith(".bt")
+                    || pkg.contains(".bt.")) {
+                return true;
+            }
+        }
+        if (appLabel != null) {
+            String label = appLabel.toLowerCase(Locale.ROOT);
+            if (label.contains("蓝牙") || label.contains("bluetooth")) {
+                return true;
+            }
+        }
+        if (controller != null) {
+            try {
+                String tag = controller.getTag();
+                if (tag != null) {
+                    String lowerTag = tag.toLowerCase(Locale.ROOT);
+                    if (lowerTag.contains("bluetooth") || lowerTag.contains("avrcp") || lowerTag.contains("a2dp")) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
     }
 
     private HudTrack track(MediaController controller, MediaMetadata metadata) {
@@ -392,7 +466,7 @@ final class HudLyricEngine {
             String combinedError = lyricMessage;
             if ("ready".equals(lyricState) || "searching".equals(lyricState)
                     || "waiting".equals(lyricState) || "native".equals(lyricState)
-                    || "instrumental".equals(lyricState)) {
+                    || "instrumental".equals(lyricState) || "bluetooth".equals(lyricState)) {
                 combinedError = dsiError;
             } else if (combinedError.length() == 0) {
                 combinedError = dsiError;
