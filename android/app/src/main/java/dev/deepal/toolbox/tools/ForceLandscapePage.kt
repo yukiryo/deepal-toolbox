@@ -21,6 +21,7 @@ import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.showAnchorMenu
 import dev.deepal.toolbox.ui.text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -172,19 +173,11 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
 
     private fun chooseScope() {
         if (selectionLocked()) return
-        val labels = arrayOf("全局", "指定应用")
-        var dialog: androidx.appcompat.app.AlertDialog? = null
-        dialog = MaterialAlertDialogBuilder(activity.uiContext)
-            .setTitle("生效范围")
-            .setSingleChoiceItems(labels, if (selectedScope == 0) 0 else 1) { _, which ->
-                dialog?.dismiss()
-                selectedScope = if (which == 0) 0 else 1
-                saveSelection()
-            }
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.show()
-        activity.fitDialogWindow(dialog)
+        val labels = listOf("全局", "指定应用")
+        chooseScope?.showAnchorMenu(labels, if (selectedScope == 0) 0 else 1) { which ->
+            selectedScope = if (which == 0) 0 else 1
+            saveSelection()
+        }
     }
 
     private fun chooseApp() {

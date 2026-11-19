@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Spinner
+import androidx.appcompat.widget.PopupMenu
 import androidx.annotation.DrawableRes
 import androidx.annotation.StyleRes
 import androidx.core.content.ContextCompat
@@ -194,6 +195,114 @@ fun Context.input(
         override fun afterTextChanged(s: Editable) = Unit
     })
     return edit
+}
+
+class InlineInputField(
+    val layout: TextInputLayout,
+    val editText: TextInputEditText
+) {
+    var text: String
+        get() = editText.text?.toString().orEmpty()
+        set(value) {
+            if (text != value) {
+                editText.setText(value)
+                editText.setSelection(editText.text?.length ?: 0)
+            }
+        }
+
+    var visibility: Int
+        get() = layout.visibility
+        set(value) {
+            layout.visibility = value
+        }
+
+    val isFocused: Boolean
+        get() = editText.isFocused
+
+    fun requestFocusAndKeyboard() {
+        layout.visibility = View.VISIBLE
+        editText.requestFocus()
+        val imm = editText.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+        imm?.showSoftInput(editText, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+    }
+}
+
+fun Context.inlineInput(
+    parent: LinearLayout,
+    hint: String,
+    value: String,
+    maxLength: Int = 80,
+    helperText: String? = null,
+    onChange: (String) -> Unit
+): InlineInputField {
+    val box = TextInputLayout(this).apply {
+        this.hint = hint
+        boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        setBoxCornerRadii(dp(12f).toFloat(), dp(12f).toFloat(), dp(12f).toFloat(), dp(12f).toFloat())
+        if (maxLength > 0) {
+            isCounterEnabled = true
+            counterMaxLength = maxLength
+        }
+        helperText?.let { this.helperText = it }
+    }
+    val edit = TextInputEditText(box.context).apply {
+        inputType = InputType.TYPE_CLASS_TEXT
+        setText(value)
+        setSingleLine(true)
+        if (maxLength > 0) {
+            filters = arrayOf(android.text.InputFilter.LengthFilter(maxLength))
+        }
+        minimumHeight = dp(52f)
+    }
+    box.addView(
+        edit,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    parent.addView(
+        box,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = dp(4f)
+            bottomMargin = dp(8f)
+        }
+    )
+    edit.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
+            onChange(s?.toString().orEmpty())
+        override fun afterTextChanged(s: Editable) = Unit
+    })
+    return InlineInputField(box, edit)
+}
+
+fun View.showAnchorMenu(
+    items: List<String>,
+    selectedIndex: Int = -1,
+    onSelect: (Int) -> Unit
+): PopupMenu {
+    val popup = PopupMenu(context, this)
+    val menu = popup.menu
+    val groupId = 1
+    items.forEachIndexed { index, title ->
+        val item = menu.add(groupId, index, index, title)
+        if (index == selectedIndex) {
+            item.isChecked = true
+        }
+    }
+    if (selectedIndex in items.indices) {
+        menu.setGroupCheckable(groupId, true, true)
+    }
+    popup.setOnMenuItemClickListener { menuItem ->
+        onSelect(menuItem.itemId)
+        true
+    }
+    popup.show()
+    return popup
 }
 
 fun Context.icon(@DrawableRes id: Int): ImageView = ImageView(this).apply {

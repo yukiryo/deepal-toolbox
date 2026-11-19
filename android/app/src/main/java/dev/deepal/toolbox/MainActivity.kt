@@ -55,6 +55,7 @@ import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.icon
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.showAnchorMenu
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.text
 import kotlinx.coroutines.launch
@@ -348,28 +349,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun showDisplaySize() {
         val values = intArrayOf(0, 100, 125, 150, 175, 200)
-        val labels = arrayOf("自动（当前 ${scalePercent}%）", "100%", "125%", "150%", "175%", "200%")
-        var dialog: AlertDialog? = null
-        dialog = MaterialAlertDialogBuilder(uiContext)
-            .setTitle("界面大小")
-            .setSingleChoiceItems(labels, values.indexOf(requestedScale)) { _, which ->
-                dialog?.dismiss()
-                requestedScale = values[which]
-                getSharedPreferences("display", MODE_PRIVATE).edit().putInt("scalePercent", requestedScale).apply()
-                logAction("display", "scale", "界面大小=$requestedScale；重建界面密度", DiagnosticResult.SUCCESS)
-                rebuildShell()
-            }
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.show()
-        fitDialogWindow(dialog)
+        val labels = listOf("自动（当前 ${scalePercent}%）", "100%", "125%", "150%", "175%", "200%")
+        val anchorView = toolbar.findViewById<View>(DISPLAY_MENU_ID) ?: toolbar
+        anchorView.showAnchorMenu(labels, values.indexOf(requestedScale)) { which ->
+            requestedScale = values[which]
+            getSharedPreferences("display", MODE_PRIVATE).edit().putInt("scalePercent", requestedScale).apply()
+            logAction("display", "scale", "界面大小=$requestedScale；重建界面密度", DiagnosticResult.SUCCESS)
+            rebuildShell()
+        }
     }
 
     fun fitDialogWindow(dialog: AlertDialog) {
-        if (resources.configuration.screenWidthDp > resources.configuration.screenHeightDp) {
-            dialog.window?.setLayout(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
+        val window = dialog.window ?: return
+        val metrics = resources.displayMetrics
+        val screenWidthDp = metrics.widthPixels / metrics.density
+        val targetWidth = if (screenWidthDp > 560f) {
+            dp(minOf(480f, screenWidthDp * 0.8f))
+        } else {
+            LinearLayout.LayoutParams.WRAP_CONTENT
         }
-        dialog.window?.let { updateSystemBars(it, it.decorView) }
+        window.setLayout(targetWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
+        updateSystemBars(window, window.decorView)
     }
 
     private fun updateSystemBars(window: Window, view: View) {

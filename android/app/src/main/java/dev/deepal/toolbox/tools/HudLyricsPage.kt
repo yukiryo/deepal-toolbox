@@ -1,32 +1,31 @@
 package dev.deepal.toolbox.tools
 
 import android.os.SystemClock
-import android.text.InputFilter
-import android.text.InputType
 import android.view.View
 import android.widget.LinearLayout
-import androidx.appcompat.app.AlertDialog
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.hud.HudDisplayOptions
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.hud.HudState
+import dev.deepal.toolbox.ui.InlineInputField
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addCard
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.column
-import dev.deepal.toolbox.ui.input
+import dev.deepal.toolbox.ui.inlineInput
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.showAnchorMenu
 import dev.deepal.toolbox.ui.text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -50,7 +49,11 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var error: MaterialTextView? = null
     private var openAccess: com.google.android.material.button.MaterialButton? = null
     private var pureDisplayButton: com.google.android.material.button.MaterialButton? = null
+    private var pureCustomInput: InlineInputField? = null
+    private var pureSaveJob: Job? = null
     private var unmatchedDisplayButton: com.google.android.material.button.MaterialButton? = null
+    private var unmatchedCustomInput: InlineInputField? = null
+    private var unmatchedSaveJob: Job? = null
 
     init {
         refreshLayout()
@@ -87,7 +90,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         display.addView(context.text("纯音乐或未匹配到歌词时，HUD 歌词区域显示的内容。", TextStyles.BodyMedium))
         context.addSpace(display, 12)
         pureDisplayButton = context.button("", outlined = true) {
-            showDisplayDialog(true)
+            showDisplayMenu(true)
         }.apply { contentDescription = "设置纯音乐时显示内容" }
         display.addView(
             pureDisplayButton,
@@ -96,9 +99,22 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
+        pureCustomInput = context.inlineInput(
+            display,
+            hint = "自定义纯音乐显示内容",
+            value = state.pureMusicCustom,
+            maxLength = HudDisplayOptions.MAX_CUSTOM_LENGTH,
+            helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存"
+        ) { text ->
+            if (state.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) {
+                scheduleSaveCustom(true, text)
+            }
+        }.apply {
+            visibility = if (state.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
+        }
         context.addSpace(display, 8)
         unmatchedDisplayButton = context.button("", outlined = true) {
-            showDisplayDialog(false)
+            showDisplayMenu(false)
         }.apply { contentDescription = "设置未匹配到歌词时显示内容" }
         display.addView(
             unmatchedDisplayButton,
@@ -107,6 +123,19 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
+        unmatchedCustomInput = context.inlineInput(
+            display,
+            hint = "自定义未匹配显示内容",
+            value = state.unmatchedCustom,
+            maxLength = HudDisplayOptions.MAX_CUSTOM_LENGTH,
+            helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存"
+        ) { text ->
+            if (state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) {
+                scheduleSaveCustom(false, text)
+            }
+        }.apply {
+            visibility = if (state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
+        }
         context.addCard(column, display)
 
         context.addSpace(column, 20)
@@ -180,16 +209,24 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             status?.text = statusText(next)
             nowPlaying?.text = nowPlayingText(next)
             lyric?.text = lyricText(next)
-            pureDisplayButton?.text = "纯音乐时显示：" + HudDisplayOptions.summary(
-                next.pureMusicDisplay,
-                next.pureMusicCustom,
-                HudDisplayOptions.PURE_MUSIC_DEFAULT
-            ).compact()
-            unmatchedDisplayButton?.text = "未匹配到歌词时显示：" + HudDisplayOptions.summary(
-                next.unmatchedDisplay,
-                next.unmatchedCustom,
-                HudDisplayOptions.UNMATCHED_DEFAULT
-            ).compact()
+            if (pureCustomInput?.isFocused != true) {
+                pureDisplayButton?.text = "纯音乐时显示：" + HudDisplayOptions.summary(
+                    next.pureMusicDisplay,
+                    next.pureMusicCustom,
+                    HudDisplayOptions.PURE_MUSIC_DEFAULT
+                ).compact()
+                pureCustomInput?.visibility = if (next.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
+                pureCustomInput?.text = next.pureMusicCustom
+            }
+            if (unmatchedCustomInput?.isFocused != true) {
+                unmatchedDisplayButton?.text = "未匹配到歌词时显示：" + HudDisplayOptions.summary(
+                    next.unmatchedDisplay,
+                    next.unmatchedCustom,
+                    HudDisplayOptions.UNMATCHED_DEFAULT
+                ).compact()
+                unmatchedCustomInput?.visibility = if (next.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
+                unmatchedCustomInput?.text = next.unmatchedCustom
+            }
             connection?.text = connectionText(next)
             permission?.text = if (next.notificationAccess) "已允许读取系统媒体会话。" else if (next.enabled) "尚未允许。开启后需要在这里完成一次系统授权。" else "尚未允许。"
             openAccess?.visibility = if (next.notificationAccess) View.GONE else View.VISIBLE
@@ -277,10 +314,9 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         }
     }
 
-    private fun showDisplayDialog(pureMusic: Boolean) {
+    private fun showDisplayMenu(pureMusic: Boolean) {
         if (disposed) return
         val currentMode = if (pureMusic) state.pureMusicDisplay else state.unmatchedDisplay
-        val currentCustom = if (pureMusic) state.pureMusicCustom else state.unmatchedCustom
         val defaultText = if (pureMusic) {
             HudDisplayOptions.PURE_MUSIC_DEFAULT
         } else {
@@ -291,65 +327,40 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             HudDisplayOptions.MODE_TITLE,
             HudDisplayOptions.MODE_CUSTOM
         )
-        val labels = arrayOf(defaultText, "歌名", "自定义")
-        var dialog: AlertDialog? = null
-        dialog = MaterialAlertDialogBuilder(activity.uiContext)
-            .setTitle(if (pureMusic) "纯音乐时显示内容" else "未匹配到歌词时显示内容")
-            .setSingleChoiceItems(
-                labels,
-                modes.indexOf(HudDisplayOptions.mode(currentMode))
-            ) { _, which ->
-                dialog?.dismiss()
-                val mode = modes[which]
-                if (mode == HudDisplayOptions.MODE_CUSTOM) {
-                    showCustomDisplayDialog(pureMusic, currentCustom)
-                } else {
-                    saveDisplay(pureMusic, mode, "")
-                }
-            }
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.show()
-        activity.fitDialogWindow(dialog)
-    }
+        val labels = listOf(defaultText, "歌名", "自定义")
+        val anchorButton = if (pureMusic) pureDisplayButton else unmatchedDisplayButton
+        val customInput = if (pureMusic) pureCustomInput else unmatchedCustomInput
+        val selectedIndex = modes.indexOf(HudDisplayOptions.mode(currentMode))
 
-    private fun showCustomDisplayDialog(pureMusic: Boolean, current: String) {
-        val context = activity.uiContext
-        val column = context.column(8)
-        column.addView(
-            context.text(
-                "显示在 HUD 歌词区域，最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符。",
-                TextStyles.BodyMedium
-            )
-        )
-        context.addSpace(column, 12)
-        val input = context.input(
-            column,
-            "自定义显示内容",
-            current,
-            InputType.TYPE_CLASS_TEXT
-        ) { }
-        input.filters = arrayOf(InputFilter.LengthFilter(HudDisplayOptions.MAX_CUSTOM_LENGTH))
-        val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle(if (pureMusic) "纯音乐自定义内容" else "未匹配歌词自定义内容")
-            .setView(column)
-            .setPositiveButton("保存", null)
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val value = HudDisplayOptions.cleanCustom(input.text?.toString())
-                if (value.isBlank()) {
-                    input.error = "请输入显示内容"
-                    return@setOnClickListener
-                }
-                dialog.dismiss()
-                saveDisplay(pureMusic, HudDisplayOptions.MODE_CUSTOM, value)
+        anchorButton?.showAnchorMenu(labels, selectedIndex) { which ->
+            if (disposed || which !in modes.indices) return@showAnchorMenu
+            val mode = modes[which]
+            if (pureMusic) pureSaveJob?.cancel() else unmatchedSaveJob?.cancel()
+            if (mode == HudDisplayOptions.MODE_CUSTOM) {
+                customInput?.requestFocusAndKeyboard()
+                val currentText = customInput?.text.orEmpty()
+                saveDisplay(pureMusic, HudDisplayOptions.MODE_CUSTOM, currentText)
+            } else {
+                customInput?.visibility = View.GONE
+                saveDisplay(pureMusic, mode, "")
             }
         }
-        dialog.show()
-        activity.fitDialogWindow(dialog)
-        input.requestFocus()
+    }
+
+    private fun scheduleSaveCustom(pureMusic: Boolean, text: String) {
+        val button = if (pureMusic) pureDisplayButton else unmatchedDisplayButton
+        val defaultText = if (pureMusic) HudDisplayOptions.PURE_MUSIC_DEFAULT else HudDisplayOptions.UNMATCHED_DEFAULT
+        val prefix = if (pureMusic) "纯音乐时显示：" else "未匹配到歌词时显示："
+        button?.text = prefix + HudDisplayOptions.summary(HudDisplayOptions.MODE_CUSTOM, text, defaultText).compact()
+
+        val oldJob = if (pureMusic) pureSaveJob else unmatchedSaveJob
+        oldJob?.cancel()
+        val newJob = scope.launch {
+            delay(180)
+            if (disposed) return@launch
+            saveDisplay(pureMusic, HudDisplayOptions.MODE_CUSTOM, text)
+        }
+        if (pureMusic) pureSaveJob = newJob else unmatchedSaveJob = newJob
     }
 
     private fun saveDisplay(pureMusic: Boolean, mode: String, custom: String) {
@@ -378,6 +389,14 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     override fun dispose() {
         if (disposed) return
         disposed = true
+        if (pureCustomInput?.isFocused == true) {
+            saveDisplay(true, HudDisplayOptions.MODE_CUSTOM, pureCustomInput?.text.orEmpty())
+        }
+        if (unmatchedCustomInput?.isFocused == true) {
+            saveDisplay(false, HudDisplayOptions.MODE_CUSTOM, unmatchedCustomInput?.text.orEmpty())
+        }
+        pureSaveJob?.cancel()
+        unmatchedSaveJob?.cancel()
         scope.cancel(CancellationException("页面已关闭"))
     }
 }

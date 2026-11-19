@@ -144,7 +144,19 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         }
         modificationColumn.addView(selectionHint)
         inputPanel.addView(context.card(modificationColumn), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addPanel(panels, inputPanel, activity.wideLayout, true)
+        val inputPanelParams = if (activity.wideLayout) {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.dp(16f)
+            }
+        } else {
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = context.dp(16f)
+            }
+        }
+        panels.addView(inputPanel, inputPanelParams)
 
         val outputColumn = context.column(20)
         outputColumn.addView(context.text("修改与安装", TextStyles.TitleLarge))
