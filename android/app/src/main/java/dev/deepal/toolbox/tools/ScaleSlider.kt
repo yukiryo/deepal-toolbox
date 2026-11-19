@@ -1,0 +1,155 @@
+package dev.deepal.toolbox.tools
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import com.google.android.material.slider.Slider
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+object AutoScaleDetent {
+    const val CAPTURE_DISTANCE = 1
+    const val RELEASE_DISTANCE = 2
+    val COMMON_PERCENTAGES = intArrayOf(25, 50, 100, 150, 200)
+
+    fun normalize(value: Float): Int =
+        value.roundToInt().coerceIn(25, 200)
+
+    fun nearestCommon(percent: Int): Int {
+        var nearest = COMMON_PERCENTAGES[0]
+        var distance = abs(nearest - percent)
+        for (index in 1 until COMMON_PERCENTAGES.size) {
+            val candidate = COMMON_PERCENTAGES[index]
+            val candidateDistance = abs(candidate - percent)
+            if (candidateDistance < distance) {
+                nearest = candidate
+                distance = candidateDistance
+            }
+        }
+        return nearest
+    }
+
+    fun crossesCommon(previousPercent: Int, currentPercent: Int): Boolean {
+        if (previousPercent == currentPercent) return false
+        return COMMON_PERCENTAGES.any { percent ->
+            (previousPercent < percent && percent <= currentPercent) ||
+                (currentPercent <= percent && percent < previousPercent)
+        }
+    }
+
+    fun markerX(percent: Int, trackStart: Float, trackWidth: Float): Float =
+        trackStart + trackWidth * (percent - 25) / 175f
+}
+
+data class AutoScaleDetentStep(val percent: Int, val click: Boolean)
+
+class AutoScaleDetentState(initialPercent: Float) {
+    private var lastPercent = AutoScaleDetent.normalize(initialPercent)
+    private var latchedPercent: Int? = null
+
+    fun reset(value: Float) {
+        lastPercent = AutoScaleDetent.normalize(value)
+        latchedPercent = null
+    }
+
+    fun advance(rawValue: Float): AutoScaleDetentStep {
+        val current = AutoScaleDetent.normalize(rawValue)
+        val previous = lastPercent
+        lastPercent = current
+        val latched = latchedPercent
+        if (latched != null) {
+            if (abs(current - latched) <= AutoScaleDetent.RELEASE_DISTANCE) {
+                return AutoScaleDetentStep(latched, false)
+            }
+            latchedPercent = null
+            return AutoScaleDetentStep(current, false)
+        }
+        val nearest = AutoScaleDetent.nearestCommon(current)
+        return if (abs(current - nearest) <= AutoScaleDetent.CAPTURE_DISTANCE) {
+            latchedPercent = nearest
+            AutoScaleDetentStep(nearest, true)
+        } else {
+            AutoScaleDetentStep(current, AutoScaleDetent.crossesCommon(previous, current))
+        }
+    }
+}
+
+class ScaleSlider(context: Context) : Slider(context) {
+    var onMarkerTapped: ((Int) -> Unit)? = null
+
+    private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val markerRadius = 4f * resources.displayMetrics.density
+    private val markerCoreRadius = 2.4f * resources.displayMetrics.density
+    private val touchRadius = 20f * resources.displayMetrics.density
+    private var markerGesture = false
+
+    init {
+        markerPaint.setARGB(255, 49, 93, 168)
+        outlinePaint.setARGB(255, 248, 249, 255)
+        markerPaint.style = Paint.Style.FILL
+        outlinePaint.style = Paint.Style.FILL
+    }
+
+    fun detentFeedback(): Int =
+        if (android.os.Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
+        else HapticFeedbackConstants.CLOCK_TICK
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (!isEnabled) return
+        val trackStart = trackSidePadding.toFloat()
+        val trackWidth = max(0f, width - trackStart * 2f)
+        if (trackWidth <= 0f) return
+        val centerY = height / 2f
+        markerPaint.alpha = 215
+        outlinePaint.alpha = 235
+        for (percent in AutoScaleDetent.COMMON_PERCENTAGES) {
+            val centerX = AutoScaleDetent.markerX(percent, trackStart, trackWidth)
+            canvas.drawCircle(centerX, centerY, markerRadius, outlinePaint)
+            canvas.drawCircle(centerX, centerY, markerCoreRadius, markerPaint)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (markerGesture) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                markerGesture = false
+            }
+            return true
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
+            val marker = markerAt(event.x, event.y)
+            if (marker != null) {
+                markerGesture = true
+                onMarkerTapped?.invoke(marker)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun markerAt(x: Float, y: Float): Int? {
+        val trackStart = trackSidePadding.toFloat()
+        val trackWidth = max(0f, width - trackStart * 2f)
+        if (trackWidth <= 0f || abs(y - height / 2f) > touchRadius) return null
+        val thumbX = AutoScaleDetent.markerX(
+            AutoScaleDetent.normalize(value), trackStart, trackWidth
+        )
+        if (abs(x - thumbX) <= touchRadius) return null
+        var nearest: Int? = null
+        var best = touchRadius
+        for (percent in AutoScaleDetent.COMMON_PERCENTAGES) {
+            val distance = abs(x - AutoScaleDetent.markerX(percent, trackStart, trackWidth))
+            if (distance <= best) {
+                nearest = percent
+                best = distance
+            }
+        }
+        return nearest
+    }
+}

@@ -5,7 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import dev.deepal.toolbox.autoscale.AutoScaleController
+import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
@@ -39,6 +44,37 @@ class BackgroundProtectionService : Service() {
 
     @Volatile
     private var running = false
+    private var lastAutoScaleReapplyAt = 0L
+    private val diagnosticsHandler = Handler(Looper.getMainLooper())
+    private val maintenancePump = object : Runnable {
+        override fun run() {
+            if (!running) return
+            if (ToolboxPreferences.autoScaleBootDesired(this@BackgroundProtectionService)) {
+                val rules = ToolboxPreferences.readAutoScaleRules(
+                    ToolboxPreferences.autoScale(this@BackgroundProtectionService)
+                )
+                if (rules.isNotEmpty()) {
+                    val state = AutoScaleController.state(this@BackgroundProtectionService)
+                    val now = SystemClock.elapsedRealtime()
+                    if (state.capabilityAvailable && !state.enabled &&
+                        now - lastAutoScaleReapplyAt >= 60_000L
+                    ) {
+                        lastAutoScaleReapplyAt = now
+                        AutoScaleController.setEnabled(this@BackgroundProtectionService, true)
+                    } else if (!state.capabilityAvailable) {
+                        AutoScaleController.bootRetry(this@BackgroundProtectionService)
+                    }
+                }
+            }
+            if (ToolboxPreferences.hudLyrics(this@BackgroundProtectionService).getBoolean("enabled", false)) {
+                val state = HudGateway.state(this@BackgroundProtectionService)
+                if (state.enabled && state.notificationAccess && !state.running) {
+                    HudGateway.ensure(this@BackgroundProtectionService)
+                }
+            }
+            diagnosticsHandler.postDelayed(this, 5_000L)
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP || !ToolboxPreferences.background(this).getBoolean("enabled", false)) {
@@ -67,6 +103,8 @@ class BackgroundProtectionService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             running = true
+            diagnosticsHandler.removeCallbacks(maintenancePump)
+            diagnosticsHandler.postDelayed(maintenancePump, 5_000L)
             ToolboxDiagnostics.event(
                 "background",
                 "foreground_started",
@@ -90,6 +128,7 @@ class BackgroundProtectionService : Service() {
     override fun onDestroy() {
         val wasRunning = running
         running = false
+        diagnosticsHandler.removeCallbacks(maintenancePump)
         stopForeground(STOP_FOREGROUND_REMOVE)
         ToolboxDiagnostics.event(
             "background",

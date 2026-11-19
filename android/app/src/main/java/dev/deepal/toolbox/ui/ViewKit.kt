@@ -1,0 +1,229 @@
+package dev.deepal.toolbox.ui
+
+import android.content.Context
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.Spinner
+import androidx.annotation.DrawableRes
+import androidx.annotation.StyleRes
+import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.radiobutton.MaterialRadioButton
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+import com.google.android.material.textview.MaterialTextView
+import dev.deepal.toolbox.R
+import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import kotlin.math.roundToInt
+
+interface ToolPage {
+    val view: View
+    val isBusy: Boolean
+    fun refreshLayout()
+    fun cancel()
+    fun dispose()
+}
+
+object TextStyles {
+    val HeadlineLarge = com.google.android.material.R.style.TextAppearance_Material3_HeadlineLarge
+    val HeadlineMedium = com.google.android.material.R.style.TextAppearance_Material3_HeadlineMedium
+    val HeadlineSmall = com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall
+    val TitleLarge = com.google.android.material.R.style.TextAppearance_Material3_TitleLarge
+    val TitleMedium = com.google.android.material.R.style.TextAppearance_Material3_TitleMedium
+    val BodyLarge = com.google.android.material.R.style.TextAppearance_Material3_BodyLarge
+    val BodyMedium = com.google.android.material.R.style.TextAppearance_Material3_BodyMedium
+    val LabelLarge = com.google.android.material.R.style.TextAppearance_Material3_LabelLarge
+}
+
+fun Context.dp(value: Float): Int = (value * resources.displayMetrics.density + 0.5f).roundToInt()
+
+fun Context.text(value: String, @StyleRes appearance: Int): MaterialTextView =
+    MaterialTextView(this).apply {
+        text = value
+        setTextAppearance(appearance)
+    }
+
+fun Context.column(padding: Int = 24): LinearLayout = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+    val space = dp(padding.toFloat())
+    setPadding(space, space, space, space)
+}
+
+fun Context.addSpace(column: LinearLayout, height: Int) {
+    column.addView(View(this), LinearLayout.LayoutParams(1, dp(height.toFloat())))
+}
+
+fun Context.card(child: View): MaterialCardView = MaterialCardView(this).apply {
+    child.layoutParams = FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.WRAP_CONTENT
+    )
+    addView(child)
+}
+
+fun Context.addCard(column: LinearLayout, child: View) {
+    column.addView(
+        card(child),
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+}
+
+fun Context.addPanel(panels: LinearLayout, child: View, wide: Boolean, first: Boolean): MaterialCardView {
+    val card = card(child)
+    val params = if (wide) {
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            if (first) marginEnd = dp(16f)
+        }
+    } else {
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { if (first) bottomMargin = dp(16f) }
+    }
+    panels.addView(card, params)
+    return card
+}
+
+fun Context.scroll(child: View): ScrollView = ScrollView(this).apply {
+    isFillViewport = true
+    child.layoutParams = FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.WRAP_CONTENT
+    )
+    addView(child)
+}
+
+fun Context.button(label: String, outlined: Boolean = false, onClick: () -> Unit): MaterialButton {
+    val button = if (outlined) {
+        MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
+    } else {
+        MaterialButton(this)
+    }
+    return button.apply {
+        text = label
+        minimumHeight = dp(56f)
+        setSingleLine(false)
+        maxLines = 3
+        setOnClickListener { onClick() }
+    }
+}
+
+fun Context.checkBox(label: String, checked: Boolean = false, onChange: (Boolean) -> Unit): MaterialCheckBox =
+    MaterialCheckBox(this).apply {
+        text = label
+        isChecked = checked
+        minimumHeight = dp(56f)
+        setOnCheckedChangeListener { _, value -> onChange(value) }
+    }
+
+fun Context.materialSwitch(label: String, checked: Boolean = false, onChange: (Boolean) -> Unit): MaterialSwitch =
+    MaterialSwitch(this).apply {
+        text = label
+        isChecked = checked
+        minimumHeight = dp(56f)
+        setOnCheckedChangeListener { _, value -> onChange(value) }
+    }
+
+fun Context.radioButton(label: String): MaterialRadioButton = MaterialRadioButton(this).apply {
+    text = label
+    id = View.generateViewId()
+    minimumHeight = dp(56f)
+}
+
+fun Context.radioGroup(horizontal: Boolean): RadioGroup = RadioGroup(this).apply {
+    orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+}
+
+fun Context.spinner(): Spinner = Spinner(this).apply { minimumHeight = dp(56f) }
+
+fun Context.progress(indeterminate: Boolean = true): LinearProgressIndicator =
+    LinearProgressIndicator(this).apply {
+        max = 100
+        setIndeterminate(indeterminate)
+        visibility = View.GONE
+    }
+
+fun Context.input(
+    column: LinearLayout,
+    hint: String,
+    value: String,
+    inputType: Int = InputType.TYPE_CLASS_TEXT,
+    onChange: (String) -> Unit
+): TextInputEditText {
+    val box = TextInputLayout(this).apply { this.hint = hint }
+    val edit = TextInputEditText(this).apply {
+        this.inputType = inputType
+        setText(value)
+        setSingleLine()
+        minimumHeight = dp(56f)
+    }
+    box.addView(
+        edit,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    column.addView(
+        box,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8f) }
+    )
+    edit.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
+            onChange(s?.toString().orEmpty())
+        override fun afterTextChanged(s: Editable) = Unit
+    })
+    return edit
+}
+
+fun Context.icon(@DrawableRes id: Int): ImageView = ImageView(this).apply {
+    setImageResource(id)
+    imageTintList = ContextCompat.getColorStateList(this@icon, R.color.deepal_primary)
+}
+
+fun safeError(error: Throwable): String =
+    DiagnosticRedactor.redact(error.message ?: error.javaClass.simpleName)
+
+fun logAction(
+    module: String,
+    stage: String,
+    detail: String,
+    result: DiagnosticResult = DiagnosticResult.START
+) = ToolboxDiagnostics.event(module, stage, result, detail)
+
+fun logResult(module: String, stage: String, action: String, result: Result<*>) {
+    result.fold(
+        onSuccess = { value ->
+            ToolboxDiagnostics.event(
+                module, stage, DiagnosticResult.SUCCESS,
+                "$action 成功${value?.let { "：$it" }.orEmpty()}".take(512)
+            )
+        },
+        onFailure = { error -> ToolboxDiagnostics.eventChain(module, stage, "$action 失败", error) }
+    )
+}
+
+fun diagnosticMessage(result: Result<*>, successPrefix: String): String = result.fold(
+    onSuccess = { value -> "$successPrefix${value?.let { "：$it" }.orEmpty()}" },
+    onFailure = { error -> safeError(error) }
+)

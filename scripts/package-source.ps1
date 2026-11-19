@@ -13,7 +13,7 @@ foreach ($name in $include) {
 New-Item -ItemType Directory -Force -Path (Join-Path $staging 'outputs') | Out-Null
 Copy-Item -LiteralPath (Join-Path $projectRoot 'outputs\深蓝工具箱-使用说明.md'), (Join-Path $projectRoot 'outputs\SHA256.txt') -Destination (Join-Path $staging 'outputs') -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md'), (Join-Path $projectRoot 'AGENTS.md'), (Join-Path $projectRoot '项目交接.md'), (Join-Path $projectRoot 'CHANGELOG.md'), (Join-Path $projectRoot '构建.ps1'), (Join-Path $projectRoot '.gitignore'), (Join-Path $projectRoot '.gitattributes') -Destination $staging -Force
-foreach ($name in @('app\build', '.gradle', 'build')) {
+foreach ($name in @('app\build', '.gradle', '.kotlin', 'build')) {
     $path = Join-Path $staging "android\$name"
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
 }

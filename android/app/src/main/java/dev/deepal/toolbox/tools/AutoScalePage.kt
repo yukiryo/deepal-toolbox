@@ -1,0 +1,688 @@
+package dev.deepal.toolbox.tools
+
+import android.os.Build
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.slider.Slider
+import com.google.android.material.textview.MaterialTextView
+import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.autoscale.AutoScaleController
+import dev.deepal.toolbox.autoscale.AutoScaleRule
+import dev.deepal.toolbox.autoscale.AutoScaleState
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.shizuku.ShizukuGateway
+import dev.deepal.toolbox.shizuku.ShizukuState
+import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.TextStyles
+import dev.deepal.toolbox.ui.addCard
+import dev.deepal.toolbox.ui.addSpace
+import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.column
+import dev.deepal.toolbox.ui.dp
+import dev.deepal.toolbox.ui.logAction
+import dev.deepal.toolbox.ui.logResult
+import dev.deepal.toolbox.ui.progress
+import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.safeError
+import dev.deepal.toolbox.ui.text
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class AutoScalePage(private val activity: MainActivity) : ToolPage {
+    private companion object {
+        const val MODULE = "autoscale"
+        const val BOOT_DESIRED = "autoScaleDesired"
+        const val POLL_INTERVAL_MS = 1_000L
+    }
+
+    override var isBusy: Boolean = false
+        private set
+    override lateinit var view: View
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var operationJob: Job? = null
+    private var disposed = false
+    private var receivedState = false
+    private var settingsLoaded = false
+    private var savedRules: List<AutoScaleRule> = emptyList()
+    private var state = AutoScaleState(false, false, false, emptyList(), "正在读取状态。", false, false)
+    private var shizukuState = ShizukuState(false, false, false, -1, Build.VERSION.SDK_INT >= 34, "正在读取状态。")
+    private var operationEpoch = 0L
+    private var dialogGeneration = 0L
+    private var activeDialog: AlertDialog? = null
+    private var pollJob: Job? = null
+
+    private val ruleButtons = mutableListOf<MaterialButton>()
+    private val ruleSliders = mutableListOf<ScaleSlider>()
+
+    private lateinit var authorize: MaterialButton
+    private lateinit var addApp: MaterialButton
+    private lateinit var enable: MaterialButton
+    private lateinit var disable: MaterialButton
+    private lateinit var restore: MaterialButton
+    private lateinit var stateText: MaterialTextView
+    private lateinit var listHint: MaterialTextView
+    private lateinit var componentHint: MaterialTextView
+    private lateinit var ruleRows: LinearLayout
+    private lateinit var progress: LinearProgressIndicator
+
+    private val platformSupported: Boolean
+        get() = Build.VERSION.SDK_INT >= 34
+
+    init {
+        refreshLayout()
+        startPolling()
+    }
+
+    override fun refreshLayout() {
+        if (disposed) return
+        closeDialog()
+        val context = activity.uiContext
+        val column = context.column()
+        column.addView(context.text("应用自动缩放", TextStyles.HeadlineMedium))
+        context.addSpace(column, 8)
+        column.addView(
+            context.text(
+                "添加多个应用，直接拖动各自滑块设置 25%–200% 的比例。打开列表内应用时自动缩放，离开后恢复。需要 Shizuku。",
+                TextStyles.BodyLarge
+            )
+        )
+        context.addSpace(column, 20)
+
+        val shizuku = context.column(20)
+        shizuku.addView(context.text("Shizuku", TextStyles.TitleLarge))
+        context.addSpace(shizuku, 12)
+        stateText = context.text("正在读取状态。", TextStyles.BodyLarge).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setTextIsSelectable(true)
+        }
+        shizuku.addView(stateText)
+        context.addSpace(shizuku, 12)
+        authorize = context.button("授权 Shizuku", outlined = true) { authorizeShizuku() }
+        shizuku.addView(
+            authorize,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addCard(column, shizuku)
+
+        context.addSpace(column, 20)
+        val applications = context.column(20)
+        applications.addView(context.text("应用列表", TextStyles.TitleLarge))
+        context.addSpace(applications, 12)
+        listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
+        applications.addView(listHint)
+        context.addSpace(applications, 12)
+        ruleRows = context.column(0)
+        applications.addView(
+            ruleRows,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        addApp = context.button("添加应用", outlined = true) { loadApps() }
+        applications.addView(
+            addApp,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addCard(column, applications)
+
+        context.addSpace(column, 20)
+        val actions = context.column(20)
+        actions.addView(context.text("操作", TextStyles.TitleLarge))
+        context.addSpace(actions, 12)
+        enable = context.button("启用自动缩放") { enableAutoScale() }
+        actions.addView(
+            enable,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(actions, 8)
+        disable = context.button("停用并恢复", outlined = true) { disableAutoScale() }
+        actions.addView(
+            disable,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(actions, 8)
+        restore = context.button("立即恢复", outlined = true) { restoreNow() }
+        actions.addView(
+            restore,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(actions, 12)
+        progress = context.progress(indeterminate = true)
+        actions.addView(
+            progress,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(actions, 12)
+        componentHint = context.text(
+            "停用会恢复窗口并保留应用列表。调整的是应用任务窗口，系统显示密度保持不变。Shizuku 中断时可能需要重新连接后恢复。",
+            TextStyles.BodyMedium
+        )
+        actions.addView(componentHint)
+        context.addCard(column, actions)
+
+        view = context.scroll(column)
+        renderRules()
+        stateText.text = describeState()
+        updateControls()
+    }
+
+    private fun renderRules() {
+        ruleRows.removeAllViews()
+        ruleButtons.clear()
+        ruleSliders.clear()
+        val context = activity.uiContext
+        listHint.text = when {
+            !settingsLoaded -> "正在读取已保存的应用。"
+            savedRules.isEmpty() -> "还没有添加应用。添加后会直接显示滑块，再启用自动缩放。"
+            else -> "已保存 ${savedRules.size} 个应用。拖动后松手即保存；启用后统一生效。"
+        }
+        for (rule in savedRules) {
+            val row = context.column(0)
+            row.addView(context.text(rule.label, TextStyles.TitleMedium))
+            context.addSpace(row, 4)
+            row.addView(context.text(rule.packageName, TextStyles.BodyMedium).apply {
+                setTextIsSelectable(true)
+            })
+            context.addSpace(row, 12)
+
+            val summary = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            summary.addView(
+                context.text("缩放比例", TextStyles.BodyLarge),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            val percentText = context.text("${rule.percent}%", TextStyles.HeadlineSmall).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
+            summary.addView(
+                percentText,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            row.addView(
+                summary,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            context.addSpace(row, 4)
+
+            val slider = ScaleSlider(context).apply {
+                valueFrom = 25f
+                valueTo = 200f
+                stepSize = 1f
+                value = rule.percent.toFloat()
+                isTickVisible = false
+                contentDescription = "${rule.label} 的缩放比例，滑块上的圆点可直接跳转到常用比例"
+                minimumHeight = context.dp(72f)
+                setPadding(0, context.dp(8f), 0, context.dp(8f))
+            }
+            val detent = AutoScaleDetentState(rule.percent.toFloat())
+            var suppressChange = false
+            slider.addOnChangeListener { _, newValue, fromUser ->
+                if (suppressChange || disposed || isBusy) return@addOnChangeListener
+                val rawPercent = AutoScaleDetent.normalize(newValue)
+                if (!fromUser) {
+                    percentText.text = "$rawPercent%"
+                    return@addOnChangeListener
+                }
+                val step = detent.advance(newValue)
+                if (step.click) slider.performHapticFeedback(slider.detentFeedback())
+                if (step.percent != rawPercent) {
+                    suppressChange = true
+                    slider.value = step.percent.toFloat()
+                    suppressChange = false
+                }
+                percentText.text = "${step.percent}%"
+            }
+            slider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) = Unit
+                override fun onStopTrackingTouch(slider: Slider) {
+                    commitSlider(rule, slider as ScaleSlider, percentText)
+                }
+            })
+            slider.setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) return@setOnFocusChangeListener
+                scope.launch {
+                    delay(200)
+                    if (!disposed && !isBusy) commitSlider(rule, slider, percentText)
+                }
+            }
+            slider.onMarkerTapped = { anchor ->
+                if (!disposed && !isBusy) {
+                    logAction(MODULE, "marker", "点击常用比例=$anchor%", DiagnosticResult.START)
+                    slider.value = anchor.toFloat()
+                    detent.reset(anchor.toFloat())
+                    percentText.text = "$anchor%"
+                    slider.performHapticFeedback(slider.detentFeedback())
+                    commitSlider(rule, slider, percentText)
+                }
+            }
+            row.addView(
+                slider,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            context.addSpace(row, 4)
+            row.addView(
+                context.text(
+                    "拖动经过常用比例有段落阻尼；点击滑块上的圆点可直接跳转；松手即保存。",
+                    TextStyles.BodyMedium
+                )
+            )
+            context.addSpace(row, 12)
+
+            val remove = context.button("移除", outlined = true) { removeRule(rule) }.apply {
+                contentDescription = "从自动缩放列表移除 ${rule.label}"
+            }
+            row.addView(
+                remove,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            ruleButtons.add(remove)
+            ruleSliders.add(slider)
+            ruleRows.addView(
+                row,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            context.addSpace(ruleRows, 20)
+        }
+        updateControls()
+    }
+
+    private fun startPolling() {
+        pollJob?.cancel()
+        pollJob = scope.launch {
+            while (!disposed) {
+                val requestedEpoch = operationEpoch
+                if (!isBusy) {
+                    val snapshot = withContext(Dispatchers.IO) {
+                        runCatching {
+                            AutoScaleController.state(activity.applicationContext) to
+                                ShizukuGateway.state(activity.applicationContext)
+                        }
+                    }
+                    snapshot.fold(
+                        onSuccess = { (nextState, nextShizuku) ->
+                            if (!disposed && !isBusy && requestedEpoch == operationEpoch) {
+                                applyState(nextState, nextShizuku)
+                            }
+                        },
+                        onFailure = { error ->
+                            logResult(MODULE, "poll", "读取自动缩放状态", Result.failure<Unit>(error))
+                        }
+                    )
+                }
+                delay(POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun applyState(nextState: AutoScaleState, nextShizuku: ShizukuState) {
+        state = nextState
+        shizukuState = nextShizuku
+        receivedState = true
+        if (nextState.hasSettings && (!settingsLoaded || savedRules != nextState.rules)) {
+            settingsLoaded = true
+            savedRules = nextState.rules
+            renderRules()
+        }
+        stateText.text = describeState()
+        updateControls()
+    }
+
+    private fun authorizeShizuku() {
+        runOperation("授权 Shizuku", "permission") {
+            requirePlatform()
+            AutoScaleController.requestPermission(activity)
+            refreshStateAfterOperation()
+        }
+    }
+
+    private fun loadApps() {
+        runOperation("添加应用", "apps") {
+            requirePlatform()
+            val requestedGeneration = dialogGeneration
+            val found = withContext(Dispatchers.IO) {
+                AutoScaleController.launchableApps(activity.applicationContext)
+            }
+            logAction(MODULE, "apps", "读取可添加应用：共 ${found.size} 个", DiagnosticResult.SUCCESS)
+            if (disposed || requestedGeneration != dialogGeneration) return@runOperation
+            val available = found
+                .filter { app -> savedRules.none { rule -> rule.packageName == app.packageName } }
+                .sortedBy { it.label }
+            if (available.isEmpty()) {
+                throw IllegalStateException("没有找到可添加的应用。已保存的应用可直接拖动滑块设置比例。")
+            }
+            val generation = closeDialog()
+            val context = activity.uiContext
+            val dialog = MaterialAlertDialogBuilder(context)
+                .setTitle("添加应用")
+                .setItems(available.map { "${it.label}\n${it.packageName}" }.toTypedArray()) { _, which ->
+                    if (disposed || which !in available.indices) return@setItems
+                    closeDialog()
+                    addApplication(available[which])
+                }
+                .setNegativeButton("取消", null)
+                .create()
+            showDialog(dialog, generation)
+        }
+    }
+
+    private fun addApplication(app: AutoScaleRule) {
+        logAction(MODULE, "add", "选择应用：${app.label}", DiagnosticResult.START)
+        runOperation("添加应用", "add") {
+            if (savedRules.any { it.packageName == app.packageName }) {
+                throw IllegalStateException("该应用已在列表中，请直接拖动它的滑块。")
+            }
+            val result = withContext(Dispatchers.IO) {
+                AutoScaleController.setRule(activity.applicationContext, app.packageName, app.label, 100)
+            }
+            logResult(MODULE, "add", "添加应用", result)
+            result.getOrThrow()
+            refreshStateAfterOperation()
+            if (savedRules.any { it.packageName == app.packageName }) {
+                Toast.makeText(activity, "已添加 ${app.label}，拖动滑块设置比例", Toast.LENGTH_SHORT).show()
+            }
+            logAction(MODULE, "add", "添加应用：${app.label}", DiagnosticResult.SUCCESS)
+        }
+    }
+
+    private fun commitSlider(rule: AutoScaleRule, slider: ScaleSlider, percentText: MaterialTextView) {
+        if (disposed || isBusy) return
+        val percent = AutoScaleDetent.normalize(slider.value)
+        percentText.text = "$percent%"
+        if (rule.percent == percent) return
+        logAction(MODULE, "save_percent", "保存比例=$percent%", DiagnosticResult.START)
+        runOperation("保存比例", "save_percent") {
+            val current = readCurrentState()
+            if (current.rules.none { it.packageName == rule.packageName }) {
+                throw IllegalStateException("此应用已从列表移除，请重新添加。")
+            }
+            val result = withContext(Dispatchers.IO) {
+                AutoScaleController.setRule(activity.applicationContext, rule.packageName, rule.label, percent)
+            }
+            logResult(MODULE, "save_percent", "保存缩放比例", result)
+            result.getOrThrow()
+            refreshStateAfterOperation()
+            if (savedRules.firstOrNull { it.packageName == rule.packageName }?.percent != percent) {
+                renderRules()
+                throw IllegalStateException("缩放比例未保存，请重试。")
+            }
+            Toast.makeText(activity, "${rule.label}：$percent% 已保存", Toast.LENGTH_SHORT).show()
+            logAction(MODULE, "save_percent", "比例=$percent% 已保存", DiagnosticResult.SUCCESS)
+        }
+    }
+
+    private fun removeRule(rule: AutoScaleRule) {
+        logAction(MODULE, "remove", "移除应用：${rule.label}", DiagnosticResult.START)
+        runOperation("移除应用", "remove") {
+            val result = withContext(Dispatchers.IO) {
+                AutoScaleController.removeRule(activity.applicationContext, rule.packageName)
+            }
+            logResult(MODULE, "remove", "移除应用", result)
+            result.getOrThrow()
+            if (savedRules.isEmpty()) {
+                val intentSaved = setBootDesired(false)
+                if (!intentSaved) {
+                    throw IllegalStateException("应用列表已清空，但开机自启意图未能保存。")
+                }
+            }
+            refreshStateAfterOperation()
+            logAction(MODULE, "remove", "移除应用：${rule.label}", DiagnosticResult.SUCCESS)
+        }
+    }
+
+    private fun enableAutoScale() {
+        logAction(MODULE, "enable", "点击启用自动缩放", DiagnosticResult.START)
+        runOperation("启用自动缩放", "enable") {
+            requirePlatform()
+            val current = readCurrentState()
+            if (current.rules.isEmpty()) {
+                throw IllegalStateException("请先添加应用并保存缩放比例。")
+            }
+            if (!current.supported) {
+                throw IllegalStateException(current.status.ifBlank { "当前系统暂不支持安全调整应用窗口。" })
+            }
+            if (!shizukuState.installed) {
+                throw IllegalStateException("请先安装并启动 Shizuku。")
+            }
+            if (!shizukuState.running) {
+                throw IllegalStateException("Shizuku 服务未启动，请先在 Shizuku 中启动服务。")
+            }
+            if (!shizukuState.granted) {
+                throw IllegalStateException("请先点击“授权 Shizuku”。")
+            }
+            if (!setBootDesired(true)) {
+                throw IllegalStateException("自动缩放已请求启用，但开机恢复意图未能保存。请重试。")
+            }
+            val result = withContext(Dispatchers.IO) {
+                AutoScaleController.setEnabled(activity.applicationContext, true)
+            }
+            logResult(MODULE, "enable", "启用自动缩放", result)
+            result.getOrThrow()
+            refreshStateAfterOperation()
+            if (!state.enabled) {
+                throw IllegalStateException("应用列表已保存，但自动缩放未启用。请查看 Shizuku 状态后重新启用。")
+            }
+            logAction(MODULE, "enable", "启用自动缩放", DiagnosticResult.SUCCESS)
+        }
+    }
+
+    private fun disableAutoScale() {
+        logAction(MODULE, "disable", "点击停用并恢复", DiagnosticResult.START)
+        runOperation("停用并恢复", "disable") {
+            requirePlatform()
+            val intentSaved = setBootDesired(false)
+            val result = withContext(Dispatchers.IO) {
+                AutoScaleController.restore(activity.applicationContext)
+            }
+            logResult(MODULE, "disable", "停用并恢复", result)
+            val error = result.exceptionOrNull()
+            if (error != null) {
+                if (!intentSaved) {
+                    throw IllegalStateException("自动缩放已停止，但开机恢复意图未清除。\n${readableError(error)}")
+                }
+                throw IllegalStateException(readableError(error))
+            }
+            if (!intentSaved) {
+                throw IllegalStateException("自动缩放已停止，但开机恢复意图未清除，请重试。")
+            }
+            refreshStateAfterOperation()
+            logAction(MODULE, "disable", "停用并恢复", DiagnosticResult.SUCCESS)
+        }
+    }
+
+    private fun restoreNow() {
+        logAction(MODULE, "restore", "点击立即恢复", DiagnosticResult.START)
+        runOperation("立即恢复", "restore") {
+            requirePlatform()
+            val result = withContext(Dispatchers.IO) {
+                AutoScaleController.restore(activity.applicationContext)
+            }
+            logResult(MODULE, "restore", "立即恢复", result)
+            result.getOrThrow()
+            refreshStateAfterOperation()
+            logAction(MODULE, "restore", "立即恢复", DiagnosticResult.SUCCESS)
+        }
+    }
+
+    private suspend fun readCurrentState(): AutoScaleState {
+        val next = withContext(Dispatchers.IO) {
+            AutoScaleController.state(activity.applicationContext) to
+                ShizukuGateway.state(activity.applicationContext)
+        }
+        applyState(next.first, next.second)
+        return next.first
+    }
+
+    private suspend fun refreshStateAfterOperation() {
+        if (!disposed) applyState(
+            AutoScaleController.state(activity.applicationContext),
+            ShizukuGateway.state(activity.applicationContext)
+        )
+    }
+
+    private fun setBootDesired(desired: Boolean): Boolean = runCatching {
+        activity.getSharedPreferences("boot-start", android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(BOOT_DESIRED, desired)
+            .commit()
+    }.getOrDefault(false)
+
+    private fun bootDesired(): Boolean = runCatching {
+        activity.getSharedPreferences("boot-start", android.content.Context.MODE_PRIVATE)
+            .getBoolean(BOOT_DESIRED, false)
+    }.getOrDefault(false)
+
+    private fun runOperation(name: String, stage: String, action: suspend () -> Unit) {
+        if (isBusy || disposed || activeDialog != null) return
+        operationEpoch++
+        isBusy = true
+        progress.visibility = View.VISIBLE
+        updateControls()
+        logAction(MODULE, stage, "用户操作：$name", DiagnosticResult.START)
+        operationJob = scope.launch {
+            try {
+                action()
+            } catch (error: Throwable) {
+                if (error is CancellationException) {
+                    logAction(MODULE, stage, "$name 已取消", DiagnosticResult.FAILURE)
+                } else {
+                    logResult(MODULE, stage, name, Result.failure<Unit>(error))
+                    if (!disposed && !activity.isFinishing && !activity.isDestroyed) {
+                        activity.showError(readableError(error))
+                    }
+                }
+            } finally {
+                if (!disposed) {
+                    isBusy = false
+                    progress.visibility = View.GONE
+                    stateText.text = describeState()
+                    updateControls()
+                }
+            }
+        }
+    }
+
+    private fun closeDialog(): Long {
+        dialogGeneration++
+        val previous = activeDialog
+        activeDialog = null
+        previous?.dismiss()
+        return dialogGeneration
+    }
+
+    private fun showDialog(dialog: AlertDialog, generation: Long) {
+        if (disposed || generation != dialogGeneration) return
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) {
+                activeDialog = null
+                dialogGeneration++
+                if (!disposed) updateControls()
+            }
+        }
+        dialog.show()
+        activity.fitDialogWindow(dialog)
+        updateControls()
+    }
+
+    private fun updateControls() {
+        if (disposed || !::authorize.isInitialized) return
+        val available = !isBusy && activeDialog == null
+        authorize.isEnabled = available && platformSupported &&
+            (!shizukuState.granted || !shizukuState.running || !state.capabilityAvailable)
+        addApp.isEnabled = available && platformSupported && settingsLoaded
+        ruleButtons.forEach { it.isEnabled = available && platformSupported && settingsLoaded }
+        ruleSliders.forEach { it.isEnabled = available && platformSupported && settingsLoaded }
+        val desired = bootDesired()
+        val shouldOfferEnable = !desired && !state.enabled
+        val shouldOfferStop = desired || state.enabled
+        enable.isEnabled = available && state.supported && settingsLoaded &&
+            savedRules.isNotEmpty() && shouldOfferEnable
+        enable.visibility = if (shouldOfferEnable) View.VISIBLE else View.GONE
+        disable.isEnabled = available && platformSupported && shouldOfferStop
+        disable.visibility = if (shouldOfferStop) View.VISIBLE else View.GONE
+        disable.text = if (desired && !state.enabled) "停用并清除开机恢复" else "停用并恢复"
+        restore.isEnabled = available && platformSupported
+        restore.visibility = if (state.pendingRestore && !state.active) View.VISIBLE else View.GONE
+        authorize.text = if (shizukuState.granted && shizukuState.running) {
+            if (state.capabilityAvailable) "Shizuku 已连接" else "重新连接监测服务"
+        } else {
+            "授权 Shizuku"
+        }
+        componentHint.visibility = if (platformSupported) View.VISIBLE else View.GONE
+        progress.visibility = if (isBusy) View.VISIBLE else View.GONE
+    }
+
+    private fun describeState(): String {
+        val description = describeStateCore()
+        return if (state.pendingRestore && !state.active &&
+            !description.contains("等待恢复") && !description.contains("正在恢复")
+        ) {
+            "$description\n仍有窗口等待恢复，请保持 Shizuku 可用。"
+        } else {
+            description
+        }
+    }
+
+    private fun describeStateCore(): String {
+        if (!receivedState) return "正在检查 Shizuku 和窗口缩放能力。"
+        if (!platformSupported) return "此功能仅支持 Android 14 及以上系统，当前设备不可用。"
+        if (!shizukuState.installed) return "未检测到 Shizuku。请先安装并启动它。应用列表可先保存。"
+        if (!shizukuState.running) return "Shizuku 已安装，但服务未启动。应用列表可先保存。"
+        if (!shizukuState.granted) return "Shizuku 未授权。点击“授权 Shizuku”后请在系统窗口中允许。"
+        if (!state.capabilityAvailable) return state.status.ifBlank { "正在连接独立监测服务。" }
+        if (!state.supported) return state.status.ifBlank { "此系统暂不支持安全调整应用窗口。" }
+        if (state.active) {
+            return "正在缩放 列表内应用：${savedRules.size} 个规则。离开该应用时会自动恢复。"
+        }
+        if (state.pendingRestore && !state.enabled) {
+            return "正在恢复之前应用的原始窗口配置，请保持 Shizuku 可用。"
+        }
+        if (state.enabled) {
+            return "已启用 ${savedRules.size} 个应用的自动缩放。\n${state.status.ifBlank { "等待列表内应用进入前台。" }}"
+        }
+        if (settingsLoaded && bootDesired()) {
+            return "自动缩放当前未运行，但已保存 ${savedRules.size} 个应用并设为下次开机自动恢复。\n" +
+                "可以连接 Shizuku 后点“立即恢复”，或点“停用并清除开机恢复”取消。"
+        }
+        return if (settingsLoaded && savedRules.isNotEmpty()) {
+            "已保存 ${savedRules.size} 个应用的独立比例。自动缩放未启用。"
+        } else {
+            "Shizuku 已连接。添加应用并保存比例后，再启用自动缩放。"
+        }
+    }
+
+    private fun requirePlatform() {
+        if (!platformSupported) throw IllegalStateException("此功能仅支持 Android 14 及以上系统。")
+    }
+
+    private fun readableError(error: Throwable): String =
+        if (error is IllegalStateException || error is IllegalArgumentException || error is java.text.ParseException) {
+            error.message ?: "操作未完成：${safeError(error)}"
+        } else {
+            "操作未完成：${safeError(error)}"
+        }
+
+    override fun cancel() = dispose()
+
+    override fun dispose() {
+        if (disposed) return
+        disposed = true
+        operationEpoch++
+        closeDialog()
+        operationJob?.cancel(CancellationException("页面已关闭"))
+        pollJob?.cancel()
+        scope.cancel()
+        ruleButtons.clear()
+        ruleSliders.clear()
+    }
+}

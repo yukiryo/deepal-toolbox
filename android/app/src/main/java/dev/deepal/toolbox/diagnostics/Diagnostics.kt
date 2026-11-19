@@ -18,6 +18,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.jvm.JvmStatic
 
 enum class DiagnosticResult { START, SUCCESS, FAILURE }
 
@@ -110,6 +111,17 @@ object ToolboxDiagnostics {
         }.onFailure { Log.w("ToolboxDiagnostics", "logging unavailable", it) }
     }
 
+    @JvmStatic
+    fun init(context: Context) = initialize(context)
+
+    @JvmStatic
+    fun event(module: String, stage: String, detail: String) =
+        event(module, stage, DiagnosticResult.START, detail)
+
+    @JvmStatic
+    fun error(module: String, stage: String, error: Throwable) =
+        eventChain(module, stage, "操作失败", error)
+
     fun eventChain(module: String, stage: String, detail: String, error: Throwable) {
         val causes = generateSequence(error) { it.cause }
             .take(4)
@@ -123,13 +135,7 @@ object ToolboxDiagnostics {
                 val appContext = context.applicationContext
                 if (!initialized) initialize(appContext)
                 val output = File(directory, "深蓝工具箱-诊断-${System.currentTimeMillis()}.txt")
-                val header = buildString {
-                    appendLine("深蓝工具箱诊断日志")
-                    appendLine("版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                    appendLine("环境：Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT} / ${Build.MANUFACTURER} ${Build.MODEL}")
-                    appendLine("说明：事件按时间顺序记录，敏感字段已脱敏。")
-                    appendLine("────────────────────────────────")
-                }
+                val header = reportHeader(appContext)
                 val events = listOf(File(directory, "events.previous.txt"), File(directory, "events.current.txt"))
                     .filter(File::exists)
                     .flatMap { it.readLines(Charsets.UTF_8) }
@@ -163,9 +169,18 @@ object ToolboxDiagnostics {
     }
 
     fun writeTo(context: Context, destination: Uri): Result<Unit> = runCatching {
-        val file = File(directory, "events.current.txt")
+        val appContext = context.applicationContext
+        if (!initialized) initialize(appContext)
+        val output = File(directory, "深蓝工具箱-诊断-${System.currentTimeMillis()}.txt")
+        val eventFiles = listOf(File(directory, "events.previous.txt"), File(directory, "events.current.txt"))
+            .filter(File::exists)
+        val header = reportHeader(appContext)
+        val events = eventFiles.flatMap { it.readLines(Charsets.UTF_8) }.takeLast(MAX_EVENTS)
+        output.writeText(header + events.joinToString("\n") + "\n", Charsets.UTF_8)
+        enforceReportLimit()
+        val report = output
         context.contentResolver.openOutputStream(destination)?.use { output ->
-            if (file.exists()) file.inputStream().use { input -> input.copyTo(output) }
+            report.inputStream().use { input -> input.copyTo(output) }
         } ?: throw IOException("无法打开导出位置")
         event("diagnostics", "save", DiagnosticResult.SUCCESS, "诊断日志已保存到用户选择的位置")
     }.onFailure { error -> eventChain("diagnostics", "save", "保存诊断日志失败", error) }
@@ -178,6 +193,15 @@ object ToolboxDiagnostics {
                 ?.take(3)
                 ?.forEach(File::delete)
         }
+    }
+
+    private fun reportHeader(context: Context): String = buildString {
+        appendLine("深蓝工具箱诊断日志")
+        appendLine("版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        appendLine("环境：Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT} / ${Build.MANUFACTURER} ${Build.MODEL}")
+        appendLine("界面：旧版 Material 3 原生布局")
+        appendLine("说明：事件按时间顺序记录，敏感字段已脱敏。")
+        appendLine("────────────────────────────────")
     }
 
     private fun String.takeBytes(limit: Int): String {

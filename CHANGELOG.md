@@ -2,6 +2,94 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.3] - 2026-11-19
+
+### 修复
+
+- 修复 HUD 歌词只显示歌名、长期停在“正在匹配同步歌词”：媒体元数据首次上报时通常还没有时长，稍后才补上真实时长；旧回调按含时长分桶的歌词键校验，时长变化后把已返回的匹配结果丢弃，`searching` 状态又不会重试。现在按稳定的“歌名+歌手”身份接收结果，时长桶变化时自动重发请求，搜索超过 20 秒自动重试；匹配失败或只有非同步歌词时向 HUD 发送明确提示。
+- 修复开机自动恢复只打开工具箱主页、自动缩放不生效、必须手动“停用并重新启用”：
+  - 自动缩放守护服务在工具箱进程或 Shizuku 死亡后会保留原 revision；旧逻辑重连时认为 revision 相同而忽略配置，服务保持 `enabled=false`。现在停止状态下的同一 revision 会重新应用。
+  - 开机恢复会重新写入已保存规则的启用意图，最多等待 Shizuku 5 分钟，每 3 秒检查并在确认后自动启用；不启动工具箱界面。
+  - 临时失去 Shizuku 不再清除用户的启用偏好；应用启动、后台保护和开机恢复都会重新应用。
+  - `AutoScaleUserService` 版本提升到 38，强制 Shizuku 销毁旧 daemon 并加载新运行库。
+- 诊断日志补充 HUD 歌词提示 `lyricsMessage`，以及开机等待、状态变化、重新写入启用意图、成功和超时记录。
+
+### 验证
+
+- HUD 运行库宿主测试 8/8 通过；新增“时长从 0 变为真实值后曲目身份不变”的回归断言。
+- `:app:compileDebugKotlin`、`:app:compileReleaseKotlin`、`:app:assembleDebug`、`:app:assembleRelease`、`:app:testDebugUnitTest` 成功；release lint vital 通过。
+- APK 静态核对包名、`versionCode=38`、`versionName=0.5.3`、minSdk 26、targetSdk 36、圆形图标、非 .NET、双 ABI、DPI DEX 和 v2/v3 官方签名通过。
+- 最终 APK DEX 核对到 `service_version=38`、`acknowledged`、`HudLyricEngine.hudWindow`、`DeepalToolbox/0.5.3`、`autoscale_wait_state` 和重新写入启用意图路径。
+- 正式包大小 `10,691,045` 字节，SHA256 `9C76C5CA5718D4A211E5862496D826CC99D865B61FE1B20C8663EB47E4D2278E`。
+
+### 尚未验收
+
+- 本轮没有模拟器或 L06 实车运行；HUD 的真实 LRCLIB 联网匹配、车机 TINNOVE/InCall DSI 显示、通知使用权、开机后 Shizuku 实际启动时序和自动缩放真实窗口效果仍需实车验证。
+- 车机系统可能在开机后自动拉起应用主页；该行为属于车机自启动设置，按用户要求未添加界面守卫，需在车机设置中关闭深蓝工具箱的界面自启动。
+- 系统强制停止、Shizuku 被杀、任务管理器停止或厂商深度清理仍可能中断功能。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,691,045 字节 | `9C76C5CA5718D4A211E5862496D826CC99D865B61FE1B20C8663EB47E4D2278E` |
+| `深蓝工具箱-Android-对应源码.zip` | 6,200,856 字节 | `EF796386E8D049C16DBA668BF872D81B7DC01983F7CF1C3D73FF7C6764072CEB` |
+| `深蓝工具箱-使用说明.md` | 5,825 字节 | `D783CEE7EF38F7A0BED295B72FC2DC57DF369CC55E3CD02C0DB5A02DA3FC654E` |
+
+## [0.5.2] - 2026-11-19
+
+### 修复
+
+- 修复点击「修改APK」直接闪退：DPI 输入框不再重复挂载到两个父容器；工具页创建异常会写入诊断并提示，而不是直接退出。
+- 修复自动缩放无法添加应用：选择应用后先关闭添加对话框，再保存规则，避免保存操作被仍打开的对话框拦截。
+- 恢复真正的自动缩放运行库：通过 Shizuku UserService 调整前台任务的 requested density / screen dp，不再只保存启用意图；同时修正开机恢复意图写入错误偏好键的问题。
+- 恢复 HUD 歌词桥运行库：读取标准媒体会话、匹配同步歌词并通过 TINNOVE/InCall DSI 发送到车机；页面显示实际歌名、歌手、歌词和仪表连接状态，不再固定停留在「正在读取正在播放的音乐」。
+- 增加未捕获异常诊断；后台保护服务在 HUD 开启时采样状态并在服务未运行时尝试拉起。
+
+### 验证
+
+- `:app:compileDebugKotlin`、`:app:compileReleaseKotlin`、`:app:assembleDebug`、`:app:assembleRelease`、`:app:testDebugUnitTest` 成功。
+- release lint vital 通过；APK 静态核对包名、`versionCode=37`、`versionName=0.5.2`、minSdk 26、targetSdk 36、圆形图标、非 .NET、双 ABI、DPI DEX 和 v2/v3 官方签名通过。
+- 从最终 APK DEX 核对到自动缩放和 HUD 运行库的关键类。
+
+### 尚未验收
+
+- 本轮没有模拟器或 L06 实车运行；自动缩放、HUD DSI 和修改 APK 的修复尚未在设备上复测。
+- 开机恢复、Shizuku 断线重连、系统强制停止和厂商深度清理仍保留既有边界。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,688,137 字节 | `21A844EF0FA36614EF0643A83941C95AE01DC734E825DA300D57E78022AE4472` |
+| `深蓝工具箱-使用说明.md` | 4,838 字节 | `2D109E35A649E91120CF3FE76EEB2A15C1C57549FA2BEC8B361FE43B1C587646` |
+
+## [0.5.1] - 2026-11-18
+
+### 变更
+
+- 按历史 C# 版本的界面基准，恢复旧版 Material 3 原生界面结构、导航、卡片、按钮、文案、界面大小对话框与作者卡片；底层仍为纯 Kotlin 原生 Android。
+- 六个工具页恢复旧版可见布局和交互入口；远程 ADB、隐藏窗口缩放、车机 HUD DSI 等未接入能力仍明确标记，不伪造成功。
+- 诊断日志导出改为包含版本、环境、界面标识和可读事件的同一份纯文本；导航、界面大小、权限、文件选择和关键操作写入统一日志。
+
+### 验证
+
+- `:app:compileDebugKotlin`、`:app:compileReleaseKotlin`、`:app:assembleDebug`、`:app:assembleRelease`、`:app:testDebugUnitTest` 成功。
+- release APK 静态核对包名、`versionCode=36`、`versionName=0.5.1`、minSdk 26、targetSdk 36、主图标、非 .NET、v2/v3 官方签名通过。
+
+### 尚未验收
+
+- 没有模拟器或 L06 实车运行；旧版界面在车机窄屏、深色、大字体、200% 显示和触摸交互下仍需实车确认。
+- 隐藏窗口自动缩放、Shizuku 直接安装、ADB 远程配对、车机私有 HUD DSI、开机恢复和诊断不可写场景均未完成设备验收。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,643,073 字节 | `E3BE34AA75222BE89DB8376E70E3B5F04E17C22B5F711AC29E582EB6F06A69A1` |
+| `深蓝工具箱-Android-对应源码.zip` | 6,098,214 字节 | `9066F76CA6E088A1B03AFADF61C326FC21F5F0C303FECC5DEB3D7C65C9981206` |
+| `深蓝工具箱-使用说明.md` | 4,628 字节 | `0581D1AD25B401EDF06E53C1CA5CB2B4B46F2816747D51870F5E2E4691FADED9` |
+
 ## [0.5.0] - 2026-11-18
 
 ### 变更

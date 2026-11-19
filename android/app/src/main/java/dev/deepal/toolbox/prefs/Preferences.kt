@@ -149,6 +149,15 @@ object ToolboxPreferences {
     fun setAutoScaleDesired(context: Context, desired: Boolean): Boolean =
         boot(context).edit().putBoolean("autoScaleDesired", desired).commit()
 
+    fun autoScaleBootDesired(context: Context): Boolean = runCatching {
+        val bootPrefs = boot(context)
+        if (bootPrefs.contains("autoScaleDesired")) {
+            bootPrefs.getBoolean("autoScaleDesired", false)
+        } else {
+            autoScale(context).getBoolean("enabled", false)
+        }
+    }.getOrDefault(false)
+
     fun writeAutoScaleRules(context: Context, rules: List<LegacyAutoScaleRule>, enabled: Boolean): Boolean {
         val array = JSONArray()
         rules.forEach { rule ->
