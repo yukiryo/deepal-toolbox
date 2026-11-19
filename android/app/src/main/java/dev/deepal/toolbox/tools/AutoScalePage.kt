@@ -1,9 +1,10 @@
 package dev.deepal.toolbox.tools
 
+import android.graphics.Typeface
 import android.os.Build
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
-import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.progressindicator.LinearProgressIndicator
@@ -14,15 +15,22 @@ import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.autoscale.AutoScaleState
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.shizuku.ShizukuGateway
 import dev.deepal.toolbox.shizuku.ShizukuState
 import dev.deepal.toolbox.ui.AppEntry
 import dev.deepal.toolbox.ui.AppPickerDialog
-import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.BadgeTone
+import dev.deepal.toolbox.ui.ButtonStyle
+import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.addCard
+import dev.deepal.toolbox.ui.TextTone
+import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.addPageHeader
+import dev.deepal.toolbox.ui.addPanel
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.logAction
@@ -30,7 +38,9 @@ import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.safeError
+import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
+import dev.deepal.toolbox.ui.updateBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,8 +54,8 @@ import kotlinx.coroutines.withContext
 class AutoScalePage(private val activity: MainActivity) : ToolPage {
     private companion object {
         const val MODULE = "autoscale"
-        const val BOOT_DESIRED = "autoScaleDesired"
         const val POLL_INTERVAL_MS = 1_000L
+        val QUICK_PRESETS = intArrayOf(50, 100, 125, 150)
     }
 
     override var isBusy: Boolean = false
@@ -64,6 +74,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     private var dialogGeneration = 0L
     private var activeDialog: AlertDialog? = null
     private var pollJob: Job? = null
+    private var activeSliderDrags = 0
 
     private val ruleButtons = mutableListOf<MaterialButton>()
     private val ruleSliders = mutableListOf<ScaleSlider>()
@@ -74,6 +85,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     private lateinit var disable: MaterialButton
     private lateinit var restore: MaterialButton
     private lateinit var stateText: MaterialTextView
+    private lateinit var statusChip: MaterialTextView
     private lateinit var listHint: MaterialTextView
     private lateinit var componentHint: MaterialTextView
     private lateinit var ruleRows: LinearLayout
@@ -92,36 +104,19 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         closeDialog()
         val context = activity.uiContext
         val column = context.column()
-        column.addView(context.text("应用自动缩放", TextStyles.HeadlineMedium))
-        context.addSpace(column, 8)
-        column.addView(
-            context.text(
-                "添加多个应用，直接拖动各自滑块设置 25%–200% 的比例。打开列表内应用时自动缩放，离开后恢复。需要 Shizuku。",
-                TextStyles.BodyLarge
-            )
+        context.addPageHeader(
+            column,
+            "应用自动缩放",
+            "为多个应用分别设置 25%–200% 缩放比例，进入前台时自动生效，离开自动恢复（需 Shizuku）。"
         )
-        context.addSpace(column, 20)
 
-        val shizuku = context.column(20)
-        shizuku.addView(context.text("Shizuku", TextStyles.TitleLarge))
-        context.addSpace(shizuku, 12)
-        stateText = context.text("正在读取状态。", TextStyles.BodyLarge).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            setTextIsSelectable(true)
+        val panels = LinearLayout(context).apply {
+            orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
-        shizuku.addView(stateText)
-        context.addSpace(shizuku, 12)
-        authorize = context.button("授权 Shizuku", outlined = true) { authorizeShizuku() }
-        shizuku.addView(
-            authorize,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addCard(column, shizuku)
 
-        context.addSpace(column, 20)
         val applications = context.column(20)
         applications.addView(context.text("应用列表", TextStyles.TitleLarge))
-        context.addSpace(applications, 12)
+        context.addSpace(applications, 8)
         listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
         applications.addView(listHint)
         context.addSpace(applications, 12)
@@ -130,30 +125,61 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             ruleRows,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        addApp = context.button("添加应用", outlined = true) { loadApps() }
+        addApp = context.button("添加应用", style = ButtonStyle.TONAL) { loadApps() }
         applications.addView(
             addApp,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        context.addCard(column, applications)
+        context.addPanel(panels, applications, activity.wideLayout, first = true)
 
-        context.addSpace(column, 20)
+        val rightCol = context.column(0)
+
+        val shizuku = context.column(20)
+        val shizukuHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        shizukuHeader.addView(
+            context.text("Shizuku 状态", TextStyles.TitleLarge),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        statusChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
+        shizukuHeader.addView(statusChip)
+        shizuku.addView(shizukuHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(shizuku, 12)
+        stateText = context.text("正在读取状态。", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setTextIsSelectable(true)
+        }
+        shizuku.addView(stateText)
+        context.addSpace(shizuku, 12)
+        authorize = context.button("授权 Shizuku", style = ButtonStyle.TONAL) { authorizeShizuku() }
+        shizuku.addView(
+            authorize,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        rightCol.addView(
+            context.card(shizuku, CardStyle.FILLED),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        context.addSpace(rightCol, 16)
         val actions = context.column(20)
         actions.addView(context.text("操作", TextStyles.TitleLarge))
         context.addSpace(actions, 12)
-        enable = context.button("启用自动缩放") { enableAutoScale() }
+        enable = context.button("启用自动缩放", style = ButtonStyle.FILLED) { enableAutoScale() }
         actions.addView(
             enable,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         context.addSpace(actions, 8)
-        disable = context.button("停用并恢复", outlined = true) { disableAutoScale() }
+        disable = context.button("停用并恢复", style = ButtonStyle.OUTLINED) { disableAutoScale() }
         actions.addView(
             disable,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         context.addSpace(actions, 8)
-        restore = context.button("立即恢复", outlined = true) { restoreNow() }
+        restore = context.button("立即恢复", style = ButtonStyle.TONAL) { restoreNow() }
         actions.addView(
             restore,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -164,13 +190,24 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             progress,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        context.addSpace(actions, 12)
+        context.addSpace(actions, 10)
         componentHint = context.text(
             "停用会恢复窗口并保留应用列表。调整的是应用任务窗口，系统显示密度保持不变。Shizuku 中断时可能需要重新连接后恢复。",
             TextStyles.BodyMedium
         )
         actions.addView(componentHint)
-        context.addCard(column, actions)
+        rightCol.addView(
+            context.card(actions, CardStyle.FILLED),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        val rightParams = if (activity.wideLayout) {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        } else {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        panels.addView(rightCol, rightParams)
+        column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         view = context.scroll(column)
         renderRules()
@@ -182,38 +219,40 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         ruleRows.removeAllViews()
         ruleButtons.clear()
         ruleSliders.clear()
+        activeSliderDrags = 0
         val context = activity.uiContext
         listHint.text = when {
             !settingsLoaded -> "正在读取已保存的应用。"
             savedRules.isEmpty() -> "还没有添加应用。添加后会直接显示滑块，再启用自动缩放。"
-            else -> "已保存 ${savedRules.size} 个应用。拖动后松手即保存；启用后统一生效。"
+            else -> "已保存 ${savedRules.size} 个应用。拖动滑块或点击常用比例即可实时保存。"
         }
         for (rule in savedRules) {
-            val row = context.column(0)
-            row.addView(context.text(rule.label, TextStyles.TitleMedium))
-            context.addSpace(row, 4)
-            row.addView(context.text(rule.packageName, TextStyles.BodyMedium).apply {
+            val row = context.column(16)
+            val topRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val titleCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            titleCol.addView(context.text(rule.label, TextStyles.TitleMedium, TextTone.PRIMARY))
+            titleCol.addView(context.text(rule.packageName, TextStyles.BodySmall, TextTone.SECONDARY).apply {
                 setTextIsSelectable(true)
             })
-            context.addSpace(row, 12)
-
-            val summary = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            summary.addView(
-                context.text("缩放比例", TextStyles.BodyLarge),
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            )
-            val percentText = context.text("${rule.percent}%", TextStyles.HeadlineSmall).apply {
+            topRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val percentText = context.text("${rule.percent}%", TextStyles.TitleLarge, TextTone.ACCENT).apply {
+                typeface = Typeface.DEFAULT_BOLD
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             }
-            summary.addView(
+            topRow.addView(
                 percentText,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = context.dp(12f)
+                }
             )
             row.addView(
-                summary,
+                topRow,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             )
-            context.addSpace(row, 4)
+            context.addSpace(row, 6)
 
             val slider = ScaleSlider(context).apply {
                 valueFrom = 25f
@@ -222,8 +261,8 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 value = rule.percent.toFloat()
                 isTickVisible = false
                 contentDescription = "${rule.label} 的缩放比例，滑块上的圆点可直接跳转到常用比例"
-                minimumHeight = context.dp(72f)
-                setPadding(0, context.dp(8f), 0, context.dp(8f))
+                minimumHeight = context.dp(56f)
+                setPadding(0, context.dp(4f), 0, context.dp(4f))
             }
             val detent = AutoScaleDetentState(rule.percent.toFloat())
             var suppressChange = false
@@ -244,8 +283,11 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 percentText.text = "${step.percent}%"
             }
             slider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                override fun onStartTrackingTouch(slider: Slider) = Unit
+                override fun onStartTrackingTouch(slider: Slider) {
+                    activeSliderDrags++
+                }
                 override fun onStopTrackingTouch(slider: Slider) {
+                    activeSliderDrags = (activeSliderDrags - 1).coerceAtLeast(0)
                     commitSlider(rule, slider as ScaleSlider, percentText)
                 }
             })
@@ -270,29 +312,61 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 slider,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             )
-            context.addSpace(row, 4)
-            row.addView(
-                context.text(
-                    "拖动经过常用比例有段落阻尼；点击滑块上的圆点可直接跳转；松手即保存。",
-                    TextStyles.BodyMedium
-                )
-            )
-            context.addSpace(row, 12)
+            context.addSpace(row, 6)
 
-            val remove = context.button("移除", outlined = true) { removeRule(rule) }.apply {
+            val footerRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            QUICK_PRESETS.forEach { preset ->
+                val presetStyle = if (preset == rule.percent) ButtonStyle.TONAL else ButtonStyle.TEXT
+                val presetBtn = context.button("$preset%", style = presetStyle) {
+                    if (!disposed && !isBusy) {
+                        slider.value = preset.toFloat()
+                        detent.reset(preset.toFloat())
+                        percentText.text = "$preset%"
+                        slider.performHapticFeedback(slider.detentFeedback())
+                        commitSlider(rule, slider, percentText)
+                    }
+                }.apply {
+                    minimumHeight = context.dp(48f)
+                    minimumWidth = 0
+                    minWidth = 0
+                    setPadding(context.dp(10f), 0, context.dp(10f), 0)
+                }
+                ruleButtons.add(presetBtn)
+                footerRow.addView(
+                    presetBtn,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = context.dp(4f)
+                    }
+                )
+            }
+            footerRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+
+            val remove = context.button("移除", style = ButtonStyle.TEXT) { removeRule(rule) }.apply {
+                minimumHeight = context.dp(48f)
+                minimumWidth = 0
+                minWidth = 0
+                setPadding(context.dp(12f), 0, context.dp(12f), 0)
+                setTextColor(context.getColor(dev.deepal.toolbox.R.color.deepal_error))
                 contentDescription = "从自动缩放列表移除 ${rule.label}"
             }
-            row.addView(
+            footerRow.addView(
                 remove,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            row.addView(
+                footerRow,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             )
             ruleButtons.add(remove)
             ruleSliders.add(slider)
             ruleRows.addView(
-                row,
+                context.card(row, CardStyle.OUTLINED),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             )
-            context.addSpace(ruleRows, 20)
+            context.addSpace(ruleRows, 12)
         }
         updateControls()
     }
@@ -329,7 +403,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         state = nextState
         shizukuState = nextShizuku
         receivedState = true
-        if (nextState.hasSettings && (!settingsLoaded || savedRules != nextState.rules)) {
+        if (activeSliderDrags == 0 && nextState.hasSettings && (!settingsLoaded || savedRules != nextState.rules)) {
             settingsLoaded = true
             savedRules = nextState.rules
             renderRules()
@@ -393,7 +467,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             result.getOrThrow()
             refreshStateAfterOperation()
             if (savedRules.any { it.packageName == app.packageName }) {
-                Toast.makeText(activity, "已添加 ${app.label}，拖动滑块设置比例", Toast.LENGTH_SHORT).show()
+                activity.showMessage("已添加 ${app.label}，拖动滑块设置比例")
             }
             logAction(MODULE, "add", "添加应用：${app.label}", DiagnosticResult.SUCCESS)
         }
@@ -420,7 +494,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 renderRules()
                 throw IllegalStateException("缩放比例未保存，请重试。")
             }
-            Toast.makeText(activity, "${rule.label}：$percent% 已保存", Toast.LENGTH_SHORT).show()
+            activity.showMessage("${rule.label}：$percent% 已保存")
             logAction(MODULE, "save_percent", "比例=$percent% 已保存", DiagnosticResult.SUCCESS)
         }
     }
@@ -433,13 +507,14 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             }
             logResult(MODULE, "remove", "移除应用", result)
             result.getOrThrow()
+            refreshStateAfterOperation()
             if (savedRules.isEmpty()) {
                 val intentSaved = setBootDesired(false)
                 if (!intentSaved) {
                     throw IllegalStateException("应用列表已清空，但开机自启意图未能保存。")
                 }
             }
-            refreshStateAfterOperation()
+            activity.showMessage("已移除 ${rule.label}")
             logAction(MODULE, "remove", "移除应用：${rule.label}", DiagnosticResult.SUCCESS)
         }
     }
@@ -534,17 +609,11 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         )
     }
 
-    private fun setBootDesired(desired: Boolean): Boolean = runCatching {
-        activity.getSharedPreferences("boot-start", android.content.Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(BOOT_DESIRED, desired)
-            .commit()
-    }.getOrDefault(false)
+    private fun setBootDesired(desired: Boolean): Boolean =
+        ToolboxPreferences.setAutoScaleDesired(activity.applicationContext, desired)
 
-    private fun bootDesired(): Boolean = runCatching {
-        activity.getSharedPreferences("boot-start", android.content.Context.MODE_PRIVATE)
-            .getBoolean(BOOT_DESIRED, false)
-    }.getOrDefault(false)
+    private fun bootDesired(): Boolean =
+        ToolboxPreferences.autoScaleBootDesired(activity.applicationContext)
 
     private fun runOperation(name: String, stage: String, action: suspend () -> Unit) {
         if (isBusy || disposed || activeDialog != null) return
@@ -622,6 +691,16 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             if (state.capabilityAvailable) "Shizuku 已连接" else "重新连接监测服务"
         } else {
             "授权 Shizuku"
+        }
+        when {
+            !receivedState -> statusChip.updateBadge("检查中", BadgeTone.NEUTRAL)
+            !platformSupported -> statusChip.updateBadge("不支持", BadgeTone.ERROR)
+            !shizukuState.running -> statusChip.updateBadge("未启动", BadgeTone.WARNING)
+            !shizukuState.granted -> statusChip.updateBadge("需授权", BadgeTone.WARNING)
+            state.active -> statusChip.updateBadge("缩放中", BadgeTone.SUCCESS)
+            state.enabled -> statusChip.updateBadge("已启用", BadgeTone.SUCCESS)
+            state.capabilityAvailable -> statusChip.updateBadge("已连接", BadgeTone.ACTIVE)
+            else -> statusChip.updateBadge("连接中", BadgeTone.NEUTRAL)
         }
         componentHint.visibility = if (platformSupported) View.VISIBLE else View.GONE
         progress.visibility = if (isBusy) View.VISIBLE else View.GONE

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.prefs.ToolboxPreferences
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 
@@ -18,13 +19,14 @@ data class ShizukuState(
 )
 
 object ShizukuGateway {
-    private const val MANAGER_PACKAGE = "moe.shizuku.privileged.api"
     private const val PERMISSION_REQUEST = 6104
+    @Volatile
+    private var lastSignature = ""
 
     fun state(context: Context): ShizukuState {
         ToolboxDiagnostics.initialize(context.applicationContext)
         val installed = runCatching {
-            context.packageManager.getApplicationInfo(MANAGER_PACKAGE, 0)
+            context.packageManager.getApplicationInfo(ToolboxPreferences.SHIZUKU_PACKAGE, 0)
             true
         }.getOrDefault(false)
         val running = try {
@@ -77,6 +79,9 @@ object ShizukuGateway {
     }.onFailure { error -> ToolboxDiagnostics.eventChain("shizuku", "permission", "申请授权失败", error) }
 
     private fun logState(state: ShizukuState) {
+        val signature = "${state.installed}|${state.running}|${state.granted}|${state.apiVersion}|${state.androidSupported}"
+        if (signature == lastSignature) return
+        lastSignature = signature
         val detail = JSONObject()
             .put("installed", state.installed)
             .put("running", state.running)

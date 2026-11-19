@@ -1,26 +1,32 @@
 package dev.deepal.toolbox.ui
 
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioGroup
 import android.widget.ScrollView
-import android.widget.Spinner
-import androidx.appcompat.widget.PopupMenu
+import androidx.annotation.ColorRes
 import androidx.annotation.DrawableRes
 import androidx.annotation.StyleRes
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
-import com.google.android.material.radiobutton.MaterialRadioButton
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
@@ -44,19 +50,122 @@ object TextStyles {
     val HeadlineSmall = com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall
     val TitleLarge = com.google.android.material.R.style.TextAppearance_Material3_TitleLarge
     val TitleMedium = com.google.android.material.R.style.TextAppearance_Material3_TitleMedium
+    val TitleSmall = com.google.android.material.R.style.TextAppearance_Material3_TitleSmall
     val BodyLarge = com.google.android.material.R.style.TextAppearance_Material3_BodyLarge
     val BodyMedium = com.google.android.material.R.style.TextAppearance_Material3_BodyMedium
     val BodySmall = com.google.android.material.R.style.TextAppearance_Material3_BodySmall
     val LabelLarge = com.google.android.material.R.style.TextAppearance_Material3_LabelLarge
+    val LabelMedium = com.google.android.material.R.style.TextAppearance_Material3_LabelMedium
+}
+
+enum class CardStyle { FILLED, OUTLINED, TONAL, SUBTLE, ERROR }
+
+enum class ButtonStyle { FILLED, TONAL, OUTLINED, TEXT }
+
+enum class TextTone(@ColorRes val colorRes: Int) {
+    PRIMARY(R.color.deepal_on_surface),
+    SECONDARY(R.color.deepal_on_surface_variant),
+    ACCENT(R.color.deepal_primary),
+    ERROR(R.color.deepal_error),
+    ON_PRIMARY_CONTAINER(R.color.deepal_on_primary_container),
+    ON_ERROR_CONTAINER(R.color.deepal_on_error_container)
+}
+
+enum class BadgeTone(@ColorRes val bgRes: Int, @ColorRes val fgRes: Int) {
+    NEUTRAL(R.color.deepal_surface_container_highest, R.color.deepal_on_surface_variant),
+    ACTIVE(R.color.deepal_primary_container, R.color.deepal_on_primary_container),
+    SUCCESS(R.color.deepal_success_container, R.color.deepal_on_success_container),
+    WARNING(R.color.deepal_warning_container, R.color.deepal_on_warning_container),
+    ERROR(R.color.deepal_error_container, R.color.deepal_on_error_container)
 }
 
 fun Context.dp(value: Float): Int = (value * resources.displayMetrics.density + 0.5f).roundToInt()
 
-fun Context.text(value: String, @StyleRes appearance: Int): MaterialTextView =
-    MaterialTextView(this).apply {
-        text = value
-        setTextAppearance(appearance)
+fun Context.colorOf(@ColorRes id: Int): Int = ContextCompat.getColor(this, id)
+
+fun Context.roundedRipple(
+    backgroundColor: Int,
+    cornerDp: Float = 14f,
+    rippleColor: Int = colorOf(R.color.deepal_primary)
+): Drawable {
+    val radiusPx = dp(cornerDp).toFloat()
+    val content = if (backgroundColor == Color.TRANSPARENT) null else GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = radiusPx
+        setColor(backgroundColor)
     }
+    val mask = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = radiusPx
+        setColor(Color.WHITE)
+    }
+    val rippleTint = ColorStateList.valueOf(rippleColor).withAlpha(32)
+    return RippleDrawable(rippleTint, content, mask)
+}
+
+fun Context.text(
+    value: String,
+    @StyleRes appearance: Int,
+    tone: TextTone? = null
+): MaterialTextView = MaterialTextView(this).apply {
+    text = value
+    setTextAppearance(appearance)
+    val resolvedTone = tone ?: when (appearance) {
+        TextStyles.BodyMedium, TextStyles.BodySmall -> TextTone.SECONDARY
+        else -> TextTone.PRIMARY
+    }
+    setTextColor(colorOf(resolvedTone.colorRes))
+}
+
+fun Context.statusBadge(
+    label: String,
+    tone: BadgeTone = BadgeTone.NEUTRAL
+): MaterialTextView = MaterialTextView(this).apply {
+    setTextAppearance(TextStyles.LabelMedium)
+    gravity = Gravity.CENTER
+    setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+    updateBadge(label, tone)
+}
+
+fun MaterialTextView.updateBadge(label: String, tone: BadgeTone) {
+    text = label
+    setTextColor(context.colorOf(tone.fgRes))
+    background = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = context.dp(999f).toFloat()
+        setColor(context.colorOf(tone.bgRes))
+    }
+}
+
+fun Context.iconPlate(
+    @DrawableRes iconRes: Int,
+    boxSizeDp: Float = 48f,
+    iconSizeDp: Float = 24f,
+    cornerDp: Float = 16f,
+    @ColorRes backgroundColor: Int = R.color.deepal_primary_container,
+    @ColorRes iconTint: Int = R.color.deepal_on_primary_container
+): FrameLayout = FrameLayout(this).apply {
+    val size = dp(boxSizeDp)
+    layoutParams = LinearLayout.LayoutParams(size, size)
+    background = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(cornerDp).toFloat()
+        setColor(colorOf(backgroundColor))
+    }
+    val image = ImageView(this@iconPlate).apply {
+        setImageResource(iconRes)
+        imageTintList = ColorStateList.valueOf(colorOf(iconTint))
+    }
+    val iconPx = dp(iconSizeDp)
+    addView(image, FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER))
+}
+
+fun Context.addPageHeader(column: LinearLayout, title: String, subtitle: String) {
+    column.addView(text(title, TextStyles.HeadlineMedium, TextTone.PRIMARY))
+    addSpace(column, 6)
+    column.addView(text(subtitle, TextStyles.BodyLarge, TextTone.SECONDARY))
+    addSpace(column, 20)
+}
 
 fun Context.column(padding: Int = 24): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
@@ -68,7 +177,53 @@ fun Context.addSpace(column: LinearLayout, height: Int) {
     column.addView(View(this), LinearLayout.LayoutParams(1, dp(height.toFloat())))
 }
 
-fun Context.card(child: View): MaterialCardView = MaterialCardView(this).apply {
+fun Context.dividerView(): View = View(this).apply {
+    setBackgroundColor(colorOf(R.color.deepal_outline_variant))
+    alpha = 0.55f
+}
+
+fun Context.addDivider(column: LinearLayout, verticalMarginDp: Int = 12) {
+    column.addView(
+        dividerView(),
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f)).apply {
+            topMargin = dp(verticalMarginDp.toFloat())
+            bottomMargin = dp(verticalMarginDp.toFloat())
+        }
+    )
+}
+
+fun Context.card(child: View, style: CardStyle = CardStyle.FILLED): MaterialCardView = MaterialCardView(this).apply {
+    cardElevation = 0f
+    maxCardElevation = 0f
+    rippleColor = ColorStateList.valueOf(colorOf(R.color.deepal_primary)).withAlpha(24)
+    when (style) {
+        CardStyle.FILLED -> {
+            radius = dp(20f).toFloat()
+            strokeWidth = 0
+            setCardBackgroundColor(colorOf(R.color.deepal_surface_container_low))
+        }
+        CardStyle.OUTLINED -> {
+            radius = dp(16f).toFloat()
+            strokeWidth = dp(1f)
+            strokeColor = colorOf(R.color.deepal_outline_variant)
+            setCardBackgroundColor(colorOf(R.color.deepal_surface_container_lowest))
+        }
+        CardStyle.TONAL -> {
+            radius = dp(20f).toFloat()
+            strokeWidth = 0
+            setCardBackgroundColor(colorOf(R.color.deepal_primary_container))
+        }
+        CardStyle.SUBTLE -> {
+            radius = dp(20f).toFloat()
+            strokeWidth = 0
+            setCardBackgroundColor(colorOf(R.color.deepal_surface_container))
+        }
+        CardStyle.ERROR -> {
+            radius = dp(16f).toFloat()
+            strokeWidth = 0
+            setCardBackgroundColor(colorOf(R.color.deepal_error_container))
+        }
+    }
     child.layoutParams = FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT,
         FrameLayout.LayoutParams.WRAP_CONTENT
@@ -76,18 +231,30 @@ fun Context.card(child: View): MaterialCardView = MaterialCardView(this).apply {
     addView(child)
 }
 
-fun Context.addCard(column: LinearLayout, child: View) {
+fun Context.addCard(
+    column: LinearLayout,
+    child: View,
+    style: CardStyle = CardStyle.FILLED
+): MaterialCardView {
+    val materialCard = card(child, style)
     column.addView(
-        card(child),
+        materialCard,
         LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
     )
+    return materialCard
 }
 
-fun Context.addPanel(panels: LinearLayout, child: View, wide: Boolean, first: Boolean): MaterialCardView {
-    val card = card(child)
+fun Context.addPanel(
+    panels: LinearLayout,
+    child: View,
+    wide: Boolean,
+    first: Boolean,
+    style: CardStyle = CardStyle.FILLED
+): MaterialCardView {
+    val card = card(child, style)
     val params = if (wide) {
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             if (first) marginEnd = dp(16f)
@@ -102,28 +269,155 @@ fun Context.addPanel(panels: LinearLayout, child: View, wide: Boolean, first: Bo
     return card
 }
 
-fun Context.scroll(child: View): ScrollView = ScrollView(this).apply {
+fun Context.twoColumnPanels(wide: Boolean, first: View, second: View): LinearLayout = LinearLayout(this).apply {
+    orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+    val firstParams = if (wide) {
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(16f)
+        }
+    } else {
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(16f)
+        }
+    }
+    val secondParams = if (wide) {
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    } else {
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+    }
+    addView(first, firstParams)
+    addView(second, secondParams)
+}
+
+private class MaxWidthFrameLayout(
+    context: Context,
+    private val maxWidthPx: Int
+) : FrameLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val mode = MeasureSpec.getMode(widthMeasureSpec)
+        val size = MeasureSpec.getSize(widthMeasureSpec)
+        val constrained = if (maxWidthPx > 0 && (mode == MeasureSpec.EXACTLY || mode == MeasureSpec.AT_MOST) && size > maxWidthPx) {
+            MeasureSpec.makeMeasureSpec(maxWidthPx, mode)
+        } else {
+            widthMeasureSpec
+        }
+        super.onMeasure(constrained, heightMeasureSpec)
+    }
+}
+
+fun Context.scroll(child: View, maxWidthDp: Int = 1040): ScrollView = ScrollView(this).apply {
     isFillViewport = true
-    child.layoutParams = FrameLayout.LayoutParams(
+    clipToPadding = false
+    val centerHost = FrameLayout(this@scroll)
+    val bounded = MaxWidthFrameLayout(this@scroll, dp(maxWidthDp.toFloat())).apply {
+        addView(
+            child,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+    }
+    centerHost.addView(
+        bounded,
+        FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER_HORIZONTAL
+        )
+    )
+    centerHost.layoutParams = FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT,
         FrameLayout.LayoutParams.WRAP_CONTENT
     )
-    addView(child)
+    addView(centerHost)
 }
 
-fun Context.button(label: String, outlined: Boolean = false, onClick: () -> Unit): MaterialButton {
-    val button = if (outlined) {
-        MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
-    } else {
-        MaterialButton(this)
+fun Context.button(
+    label: String,
+    style: ButtonStyle = ButtonStyle.FILLED,
+    onClick: () -> Unit
+): MaterialButton {
+    val button = when (style) {
+        ButtonStyle.FILLED -> MaterialButton(this)
+        ButtonStyle.TONAL -> MaterialButton(this, null, R.attr.deepalTonalButtonStyle)
+        ButtonStyle.OUTLINED -> MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
+        ButtonStyle.TEXT -> MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle)
     }
     return button.apply {
         text = label
-        minimumHeight = dp(56f)
+        minimumHeight = dp(52f)
+        cornerRadius = dp(16f)
         setSingleLine(false)
         maxLines = 3
         setOnClickListener { onClick() }
     }
+}
+
+fun Context.segmentedGroup(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+): MaterialButtonToggleGroup {
+    val group = MaterialButtonToggleGroup(this).apply {
+        isSingleSelection = true
+        isSelectionRequired = true
+    }
+    val buttonIds = IntArray(options.size)
+    options.forEachIndexed { index, label ->
+        val id = View.generateViewId()
+        buttonIds[index] = id
+        val btn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            this.id = id
+            text = label
+            minimumHeight = dp(48f)
+            setSingleLine(false)
+            maxLines = 2
+        }
+        group.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    }
+    if (selectedIndex in buttonIds.indices) {
+        group.check(buttonIds[selectedIndex])
+    }
+    group.addOnButtonCheckedListener { _, checkedId, isChecked ->
+        if (!isChecked) return@addOnButtonCheckedListener
+        val idx = buttonIds.indexOf(checkedId)
+        if (idx >= 0) onSelect(idx)
+    }
+    return group
+}
+
+fun Context.keyValueRow(
+    label: String,
+    initialValue: String,
+    initialTone: BadgeTone = BadgeTone.NEUTRAL
+): Pair<LinearLayout, MaterialTextView> {
+    val badge = statusBadge(initialValue, initialTone)
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(44f)
+        setPadding(0, dp(4f), 0, dp(4f))
+        addView(
+            text(label, TextStyles.BodyLarge, TextTone.PRIMARY),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(12f)
+            }
+        )
+        addView(badge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+    return row to badge
+}
+
+fun Context.noticeCard(title: String, lines: List<String>): MaterialCardView {
+    val content = column(20)
+    content.addView(text(title, TextStyles.TitleMedium, TextTone.PRIMARY))
+    addSpace(content, 10)
+    lines.forEachIndexed { index, line ->
+        content.addView(text("• $line", TextStyles.BodyMedium, TextTone.SECONDARY))
+        if (index < lines.lastIndex) addSpace(content, 6)
+    }
+    return card(content, CardStyle.SUBTLE)
 }
 
 fun Context.checkBox(label: String, checked: Boolean = false, onChange: (Boolean) -> Unit): MaterialCheckBox =
@@ -131,6 +425,7 @@ fun Context.checkBox(label: String, checked: Boolean = false, onChange: (Boolean
         text = label
         isChecked = checked
         minimumHeight = dp(56f)
+        setTextColor(colorOf(R.color.deepal_on_surface))
         setOnCheckedChangeListener { _, value -> onChange(value) }
     }
 
@@ -139,34 +434,14 @@ fun Context.materialSwitch(label: String, checked: Boolean = false, onChange: (B
         text = label
         isChecked = checked
         minimumHeight = dp(56f)
+        setTextColor(colorOf(R.color.deepal_on_surface))
         setOnCheckedChangeListener { _, value -> onChange(value) }
     }
-
-fun Context.radioButton(label: String): MaterialRadioButton = MaterialRadioButton(this).apply {
-    text = label
-    id = View.generateViewId()
-    minimumHeight = dp(56f)
-}
-
-fun Context.radioGroup(horizontal: Boolean): RadioGroup = RadioGroup(this).apply {
-    orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-}
-
-fun Context.spinner(): Spinner = Spinner(this).apply { minimumHeight = dp(56f) }
-
-fun Context.expandableOptionView(
-    title: String,
-    items: List<String>,
-    selectedIndex: Int = -1,
-    onSelect: (Int) -> Unit
-): ExpandableOptionView = ExpandableOptionView(this).apply {
-    setHeaderText(title)
-    setItems(items, selectedIndex, onSelect)
-}
 
 fun Context.progress(indeterminate: Boolean = true): LinearProgressIndicator =
     LinearProgressIndicator(this).apply {
         max = 100
+        trackCornerRadius = dp(4f)
         setIndeterminate(indeterminate)
         visibility = View.GONE
     }
@@ -178,12 +453,17 @@ fun Context.input(
     inputType: Int = InputType.TYPE_CLASS_TEXT,
     onChange: (String) -> Unit
 ): TextInputEditText {
-    val box = TextInputLayout(this).apply { this.hint = hint }
-    val edit = TextInputEditText(this).apply {
+    val box = TextInputLayout(this).apply {
+        this.hint = hint
+        boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        val corner = dp(14f).toFloat()
+        setBoxCornerRadii(corner, corner, corner, corner)
+    }
+    val edit = TextInputEditText(box.context).apply {
         this.inputType = inputType
         setText(value)
         setSingleLine()
-        minimumHeight = dp(56f)
+        minimumHeight = dp(52f)
     }
     box.addView(
         edit,
@@ -197,7 +477,7 @@ fun Context.input(
         LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8f) }
+        ).apply { bottomMargin = dp(10f) }
     )
     edit.addTextChangedListener(object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) = Unit
@@ -249,7 +529,8 @@ fun Context.inlineInput(
     val box = TextInputLayout(this).apply {
         this.hint = hint
         boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-        setBoxCornerRadii(dp(12f).toFloat(), dp(12f).toFloat(), dp(12f).toFloat(), dp(12f).toFloat())
+        val corner = dp(14f).toFloat()
+        setBoxCornerRadii(corner, corner, corner, corner)
         if (maxLength > 0) {
             isCounterEnabled = true
             counterMaxLength = maxLength
@@ -291,34 +572,14 @@ fun Context.inlineInput(
     return InlineInputField(box, edit)
 }
 
-fun View.showAnchorMenu(
-    items: List<String>,
-    selectedIndex: Int = -1,
-    onSelect: (Int) -> Unit
-): PopupMenu {
-    val popup = PopupMenu(context, this)
-    val menu = popup.menu
-    val groupId = 1
-    items.forEachIndexed { index, title ->
-        val item = menu.add(groupId, index, index, title)
-        if (index == selectedIndex) {
-            item.isChecked = true
-        }
-    }
-    if (selectedIndex in items.indices) {
-        menu.setGroupCheckable(groupId, true, true)
-    }
-    popup.setOnMenuItemClickListener { menuItem ->
-        onSelect(menuItem.itemId)
-        true
-    }
-    popup.show()
-    return popup
-}
+fun Uri.queryDisplayName(context: Context, fallback: String = "安装包.apk"): String = runCatching {
+    context.contentResolver.query(this, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+}.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
 
-fun Context.icon(@DrawableRes id: Int): ImageView = ImageView(this).apply {
-    setImageResource(id)
-    imageTintList = ContextCompat.getColorStateList(this@icon, R.color.deepal_primary)
+fun View.fadeInShort() {
+    alpha = 0f
+    animate().alpha(1f).setDuration(150L).start()
 }
 
 fun safeError(error: Throwable): String =

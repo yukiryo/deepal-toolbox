@@ -47,37 +47,38 @@ object ApkModifier {
         if (!cache.exists() && !cache.mkdirs()) {
             return@withContext fail("apk", "modify", "无法创建私有工作目录", IOException("cache directory unavailable"))
         }
+        pruneStaleCache(cache)
         val source = File(cache, "input-${System.currentTimeMillis()}.apk")
         val staged = File(cache, "staged-${System.currentTimeMillis()}.apk")
-        runCatching {
-            validateOptions(options)
-            copyInput(appContext, input, source)
-            val inspection = inspect(source)
-            ToolboxDiagnostics.event(
-                "apk", "inspect", DiagnosticResult.SUCCESS,
-                "清单数量=${inspection.manifestCount} 清单大小=${inspection.manifestBytes} 条目=${inspection.entries}"
-            )
-            val runtime = if (options.dpi != null) readRuntime(appContext) else null
-            val manifest = readManifest(source)
-            val rewritten = rewrite(source, staged, manifest, runtime, options)
-            val signed = signWithConfiguredTool(appContext, staged)
-            if (!signed) {
-                staged.delete()
-                throw IOException("已生成未签名中间包，但本机没有可用的签名工具；没有写回成品，原 APK 未改变。")
-            }
-            writeOutput(appContext, staged, output)
-            val digest = staged.inputStream().use { sha256(it.readBytes()) }
-            val message = "已完成结构处理并签名：条目=${rewritten.entries} SHA256=${digest.take(16)}…"
-            ToolboxDiagnostics.event("apk", "modify", DiagnosticResult.SUCCESS, message)
-            message
-        }.onFailure { error ->
-            ToolboxDiagnostics.eventChain("apk", "modify", "处理安装包失败", error)
-            source.delete()
-            staged.delete()
-        }.also { result ->
-            if (result.isFailure) {
+        try {
+            runCatching {
+                validateOptions(options)
+                copyInput(appContext, input, source)
+                val inspection = inspect(source)
+                ToolboxDiagnostics.event(
+                    "apk", "inspect", DiagnosticResult.SUCCESS,
+                    "清单数量=${inspection.manifestCount} 清单大小=${inspection.manifestBytes} 条目=${inspection.entries}"
+                )
+                val runtime = if (options.dpi != null) readRuntime(appContext) else null
+                val manifest = readManifest(source)
+                val rewritten = rewrite(source, staged, manifest, runtime, options)
+                val signed = signWithConfiguredTool(appContext, staged)
+                if (!signed) {
+                    staged.delete()
+                    throw IOException("已生成未签名中间包，但本机没有可用的签名工具；没有写回成品，原 APK 未改变。")
+                }
+                writeOutput(appContext, staged, output)
+                val digest = sha256File(staged)
+                val message = "已完成结构处理并签名：条目=${rewritten.entries} SHA256=${digest.take(16)}…"
+                ToolboxDiagnostics.event("apk", "modify", DiagnosticResult.SUCCESS, message)
+                message
+            }.onFailure { error ->
+                ToolboxDiagnostics.eventChain("apk", "modify", "处理安装包失败", error)
                 runCatching { appContext.contentResolver.delete(output, null, null) }
             }
+        } finally {
+            source.delete()
+            staged.delete()
         }
     }
 
@@ -298,6 +299,28 @@ object ApkModifier {
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun sha256File(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        file.inputStream().use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun pruneStaleCache(cache: File) {
+        val cutoff = System.currentTimeMillis() - 30 * 60_000L
+        cache.listFiles()?.forEach { file ->
+            if (file.isFile && file.lastModified() < cutoff) {
+                file.delete()
+            }
+        }
+    }
 
     private fun fail(module: String, stage: String, message: String, error: Throwable): Result<String> {
         ToolboxDiagnostics.eventChain(module, stage, message, error)

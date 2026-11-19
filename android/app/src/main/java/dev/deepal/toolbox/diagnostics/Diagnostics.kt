@@ -18,6 +18,10 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.jvm.JvmStatic
 
 enum class DiagnosticResult { START, SUCCESS, FAILURE }
@@ -61,16 +65,33 @@ object ToolboxDiagnostics {
     private const val MAX_EVENT_BYTES = 128 * 1024
     private const val MAX_REPORT_BYTES = 192 * 1024
     private const val MAX_EVENTS = 600
+    private const val MAX_QUEUED_EVENTS = 256
     private val mutex = Mutex()
+    private val ioLock = Any()
     private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT).withZone(ZoneOffset.UTC)
+    private val writerExecutor = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(MAX_QUEUED_EVENTS),
+        { runnable ->
+            Thread(runnable, "deepal-diagnostics").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
+    @Volatile
     private var initialized = false
     private lateinit var directory: File
 
     fun initialize(context: Context) {
         if (initialized) return
-        directory = File(context.applicationContext.cacheDir, "diagnostics").apply { mkdirs() }
-        initialized = true
-        event("app", "start", DiagnosticResult.START, "Kotlin 原生版启动")
+        synchronized(ioLock) {
+            if (initialized) return
+            directory = File(context.applicationContext.cacheDir, "diagnostics").apply { mkdirs() }
+            initialized = true
+        }
+        event("app", "start", DiagnosticResult.START, "深蓝工具箱启动")
     }
 
     fun event(
@@ -82,6 +103,44 @@ object ToolboxDiagnostics {
     ) {
         runCatching {
             if (!initialized) return
+            val line = formatEventLine(module, stage, result, detail, error) ?: return
+            writerExecutor.execute {
+                runCatching { writeEventLineLocked(line) }
+                    .onFailure { Log.w("ToolboxDiagnostics", "logging write failed", it) }
+            }
+        }.onFailure { Log.w("ToolboxDiagnostics", "logging unavailable", it) }
+    }
+
+    fun eventSync(
+        module: String,
+        stage: String,
+        result: DiagnosticResult,
+        detail: String,
+        error: Throwable? = null
+    ) {
+        runCatching {
+            if (!initialized) return
+            val line = formatEventLine(module, stage, result, detail, error) ?: return
+            writeEventLineLocked(line)
+        }.onFailure { Log.w("ToolboxDiagnostics", "sync logging unavailable", it) }
+    }
+
+    fun flush(timeoutMs: Long = 1500L) {
+        if (!initialized) return
+        runCatching {
+            val latch = CountDownLatch(1)
+            writerExecutor.execute { latch.countDown() }
+            latch.await(timeoutMs.coerceIn(100L, 5000L), TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun formatEventLine(
+        module: String,
+        stage: String,
+        result: DiagnosticResult,
+        detail: String,
+        error: Throwable?
+    ): String? {
             val event = DiagnosticEvent(
                 time = formatter.format(Instant.now()),
                 module = module.take(40),
@@ -100,16 +159,22 @@ object ToolboxDiagnostics {
                 .put("errorType", event.errorType ?: JSONObject.NULL)
                 .put("cause", event.cause ?: JSONObject.NULL)
                 .toString() + "\n"
-            if (line.toByteArray().size > MAX_EVENT_BYTES) return
+        return if (line.toByteArray(Charsets.UTF_8).size > MAX_EVENT_BYTES) null else line
+    }
+
+    private fun writeEventLineLocked(line: String) {
+        synchronized(ioLock) {
+            if (!initialized) return
+            val byteSize = line.toByteArray(Charsets.UTF_8).size
             val active = File(directory, "events.current.txt")
             val previous = File(directory, "events.previous.txt")
-            if (active.exists() && active.length() + line.toByteArray().size > MAX_EVENT_BYTES) {
+            if (active.exists() && active.length() + byteSize > MAX_EVENT_BYTES) {
                 previous.delete()
                 active.renameTo(previous)
             }
             active.appendText(line, Charsets.UTF_8)
             enforceReportLimit()
-        }.onFailure { Log.w("ToolboxDiagnostics", "logging unavailable", it) }
+        }
     }
 
     @JvmStatic
@@ -130,14 +195,25 @@ object ToolboxDiagnostics {
         event(module, stage, DiagnosticResult.FAILURE, "$detail；原因链：$causes", error)
     }
 
+    fun eventChainSync(module: String, stage: String, detail: String, error: Throwable) {
+        val causes = generateSequence(error) { it.cause }
+            .take(4)
+            .joinToString(" <- ") { it.javaClass.simpleName }
+        eventSync(module, stage, DiagnosticResult.FAILURE, "$detail；原因链：$causes", error)
+    }
+
     suspend fun export(context: Context): Result<File> = withContext(Dispatchers.IO) {
         mutex.withLock {
             runCatching {
                 val appContext = context.applicationContext
                 if (!initialized) initialize(appContext)
+                flush()
                 val output = File(directory, "深蓝工具箱-诊断-${System.currentTimeMillis()}.txt")
-                output.writeText(buildReportContent(appContext), Charsets.UTF_8)
-                enforceReportLimit()
+                val report = buildReportContent(appContext)
+                synchronized(ioLock) {
+                    output.writeText(report, Charsets.UTF_8)
+                    enforceReportLimit()
+                }
                 event("diagnostics", "export", DiagnosticResult.SUCCESS, "诊断日志已生成")
                 output
             }.onFailure { error -> eventChain("diagnostics", "export", "诊断日志生成失败", error) }
@@ -161,15 +237,23 @@ object ToolboxDiagnostics {
         putExtra(Intent.EXTRA_TITLE, "深蓝工具箱-诊断-${System.currentTimeMillis()}.txt")
     }
 
-    fun writeTo(context: Context, destination: Uri): Result<Unit> = runCatching {
-        val appContext = context.applicationContext
-        if (!initialized) initialize(appContext)
-        val content = buildReportContent(appContext)
-        context.contentResolver.openOutputStream(destination)?.use { output ->
-            output.write(content.toByteArray(Charsets.UTF_8))
-        } ?: throw IOException("无法打开导出位置")
-        event("diagnostics", "save", DiagnosticResult.SUCCESS, "诊断日志已保存到用户选择的位置")
-    }.onFailure { error -> eventChain("diagnostics", "save", "保存诊断日志失败", error) }
+    suspend fun writeTo(context: Context, destination: Uri, sourceFile: File? = null): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val appContext = context.applicationContext
+                if (!initialized) initialize(appContext)
+                val contentBytes = if (sourceFile != null && sourceFile.isFile) {
+                    sourceFile.readBytes()
+                } else {
+                    flush()
+                    buildReportContent(appContext).toByteArray(Charsets.UTF_8)
+                }
+                appContext.contentResolver.openOutputStream(destination)?.use { output ->
+                    output.write(contentBytes)
+                } ?: throw IOException("无法打开导出位置")
+                event("diagnostics", "save", DiagnosticResult.SUCCESS, "诊断日志已保存到用户选择的位置")
+            }.onFailure { error -> eventChain("diagnostics", "save", "保存诊断日志失败", error) }
+        }
 
     private fun enforceReportLimit() {
         val reports = directory.listFiles()?.filter { it.name.startsWith("深蓝工具箱-诊断-") }?.sortedBy(File::lastModified) ?: return
@@ -183,10 +267,12 @@ object ToolboxDiagnostics {
         val appContext = context.applicationContext
         if (!initialized) initialize(appContext)
         val header = reportHeader(appContext)
-        val events = listOf(File(directory, "events.previous.txt"), File(directory, "events.current.txt"))
-            .filter(File::exists)
-            .flatMap { it.readLines(Charsets.UTF_8) }
-            .takeLast(MAX_EVENTS)
+        val events = synchronized(ioLock) {
+            listOf(File(directory, "events.previous.txt"), File(directory, "events.current.txt"))
+                .filter(File::exists)
+                .flatMap { it.readLines(Charsets.UTF_8) }
+                .takeLast(MAX_EVENTS)
+        }
         val raw = header + events.joinToString("\n") + "\n"
         return if (raw.toByteArray(Charsets.UTF_8).size > MAX_REPORT_BYTES) {
             raw.takeBytes(MAX_REPORT_BYTES - 128) + "\n[日志已截断]\n"
@@ -199,7 +285,7 @@ object ToolboxDiagnostics {
         appendLine("深蓝工具箱诊断日志")
         appendLine("版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         appendLine("环境：Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT} / ${Build.MANUFACTURER} ${Build.MODEL}")
-        appendLine("界面：旧版 Material 3 原生布局")
+        appendLine("界面：Material 3 原生布局")
         appendLine("说明：事件按时间顺序记录，敏感字段已脱敏。")
         appendLine("────────────────────────────────")
     }

@@ -2,6 +2,38 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.7] - 2026-11-19
+
+### 变更
+
+- **C# 迁移遗留问题与稳定性修复**：
+  - 修复 Direct Boot（设备未解锁收到 `LOCKED_BOOT_COMPLETED`）时 `ToolboxApplication` 与 `BootRestoreService` 访问加密存储导致的崩溃，改为等待解锁后再恢复；补齐开机恢复通知栏“打开 Shizuku”快捷动作及 `BootRestoreService.isRunning` 状态追踪。
+  - 修复 `MainActivity.ensureBackgroundProtection` 每次打开应用都会强制改写并开启「保持后台」的回归，改为仅在用户已开启时恢复；补齐隐藏/恢复最近任务卡片（`setExcludeFromRecents`）与切回前台时自动恢复 HUD 歌词桥和电池优化权限申请链路。
+  - 修复 `ForceLandscapeService` 在息屏或锁屏时未撤销方向覆盖窗口的迁移遗留，抽象可单测的 `LandscapePolicy`；统一通知状态检查为 `NotificationManagerCompat.areNotificationsEnabled()`。
+  - 修复 `ApkModifier` 对成品包全量 `readBytes()` 校验可能引发的大包 OOM 及成功路径不清理临时文件的问题，改为 64 KiB 流式 SHA-256 与 `finally` 自动回收；补充 `ApkInstaller` 与 `UpdateManager` 临时包清理；将诊断日志保存移至后台 IO 线程并补齐文件选择器缺失兜底；对 `ShizukuGateway` 和 `AdbGateway` 诊断事件做状态去重。
+- **MD3 视觉、交互与车机体验全面升级**：
+  - 完善 Material Design 3 浅/深色完整色调令牌（`surfaceContainerLowest`～`Highest`、语义状态容器色）、28dp 圆角对话框主题、Tonal 按钮样式、侧边导航栏 MD3 胶囊选中指示器与顶部/侧栏精致分隔线。
+  - 修复 `ViewKit.scroll` 在固定侧栏场景下宽度测算偏差，改为自适应 `MaxWidthFrameLayout`；修复弹窗宽度适配未按「界面大小」缩放上下文计算的问题。
+  - 首页卡片增加运行状态徽章与双列等高布局；`AppPickerDialog` 升级为 `ViewHolder` 复用并支持异步加载真实应用图标；`ExpandableOptionView` 补齐圆角水波纹与强调缓动动画；`UpdateDialog` 重构分层按钮避免窄屏/200% 缩放挤压；`AutoScalePage` 增加常用比例选中态、48dp 车机触控热区与拖拽防打断保护；`AboutPage` 独立成页，测速后即时刷新节点列表并补充无浏览器兜底。
+- **代码重构与清理**：
+  - 将关于页拆分为独立 `AboutPage.kt`，统一 `AdBInstallPage.kt` 命名为 `AdbInstallPage.kt`，收敛重复的面板/前台服务样板代码，删除未使用的旧版图标资源和 `minSdk 26` 以下死分支；修正 `构建.ps1` 在 Windows 环境变量含孤立引号时的测试执行稳定性。
+
+### 验证
+
+- 工具箱宿主单元测试 8 个测试套件共 28/28 通过（含新增 `LandscapePolicyTest`、`AppPickerTest`、`DiagnosticsTest`、`GitHubProxyTest`、`HudDisplayOptionsTest`、`PreferencesRuleTest`、`ScalePolicyTest`、`UpdateManagerTest`）。
+- `:app:testDebugUnitTest`、`:app:lintVitalRelease`、`:app:assembleRelease` 零报错零告警通过。
+- APK 静态核对通过：包名 `dev.deepal.toolbox`、`versionCode=42`、`versionName=0.5.7`、minSdk 26、targetSdk 36、正圆透明底自适应图标（`ic_launcher_background=#00000000` + `ic_launcher_foreground` + `ic_launcher_round`）、不含 Mono 运行库、双 ABI `libadb.so` + `assets/runtime.dex`、官方 v2/v3 发行签名（`CN=Deepal Toolbox`）。
+- 正式包大小 `10,562,098` 字节，SHA256 `21E7879B0D93C1003FDF58B6FC7AC0F873F035437BAA84D9AC966B991C712A6E`，已同步至 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮仅完成宿主构建、单元测试与 APK 静态核对，未在模拟器或 L06 实车运行验收。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,562,098 字节 | `21E7879B0D93C1003FDF58B6FC7AC0F873F035437BAA84D9AC966B991C712A6E` |
+| `深蓝工具箱-使用说明.md` | 待更新 | 待更新 |
+| `深蓝工具箱-Android-对应源码.zip` | 待更新 | 待更新 |
+
 ## [0.5.6] - 2026-11-19
 
 ### 变更

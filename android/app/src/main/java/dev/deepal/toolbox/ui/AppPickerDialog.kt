@@ -1,16 +1,21 @@
 package dev.deepal.toolbox.ui
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import androidx.appcompat.app.AlertDialog
@@ -20,6 +25,13 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 data class AppEntry(
     val packageName: String,
@@ -27,6 +39,21 @@ data class AppEntry(
 )
 
 object AppPickerDialog {
+    private class RowHolder(
+        val iconView: ImageView,
+        val badgeView: MaterialTextView,
+        val labelView: MaterialTextView,
+        val packageView: MaterialTextView,
+        var boundPackage: String = ""
+    )
+
+    fun filterApps(apps: List<AppEntry>, query: String): List<AppEntry> {
+        val normalized = query.trim().lowercase()
+        if (normalized.isEmpty()) return apps
+        return apps.filter {
+            it.label.lowercase().contains(normalized) || it.packageName.lowercase().contains(normalized)
+        }
+    }
 
     fun create(
         context: Context,
@@ -44,12 +71,8 @@ object AppPickerDialog {
         val searchLayout = TextInputLayout(context).apply {
             hint = "搜索应用名称或包名"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxCornerRadii(
-                context.dp(12f).toFloat(),
-                context.dp(12f).toFloat(),
-                context.dp(12f).toFloat(),
-                context.dp(12f).toFloat()
-            )
+            val corner = context.dp(14f).toFloat()
+            setBoxCornerRadii(corner, corner, corner, corner)
             setStartIconDrawable(R.drawable.ic_search)
             setStartIconTintList(ContextCompat.getColorStateList(context, R.color.deepal_on_surface_variant))
             endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
@@ -106,6 +129,10 @@ object AppPickerDialog {
         )
 
         var dialogRef: AlertDialog? = null
+        val iconScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val iconCache = ConcurrentHashMap<String, Drawable>()
+        val missingIcons = ConcurrentHashMap.newKeySet<String>()
+        val packageManager = context.applicationContext.packageManager
 
         val adapter = object : BaseAdapter() {
             override fun getCount(): Int = filteredApps.size
@@ -115,47 +142,104 @@ object AppPickerDialog {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val item = getItem(position)
                 val row: LinearLayout
-                val labelView: MaterialTextView
-                val packageView: MaterialTextView
+                val holder: RowHolder
 
                 if (convertView != null) {
                     row = convertView as LinearLayout
-                    labelView = row.getChildAt(0) as MaterialTextView
-                    packageView = row.getChildAt(1) as MaterialTextView
+                    holder = row.tag as RowHolder
                 } else {
                     row = LinearLayout(parent.context).apply {
-                        orientation = LinearLayout.VERTICAL
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        minimumHeight = context.dp(60f)
                         setPadding(
-                            context.dp(12f),
+                            context.dp(8f),
                             context.dp(10f),
-                            context.dp(12f),
+                            context.dp(8f),
                             context.dp(10f)
                         )
-                        val typedValue = TypedValue()
-                        if (context.theme.resolveAttribute(android.R.attr.selectableItemBackground, typedValue, true)) {
-                            setBackgroundResource(typedValue.resourceId)
-                        }
+                        background = context.roundedRipple(Color.TRANSPARENT, cornerDp = 14f)
                         isClickable = true
                         isFocusable = true
                     }
-                    labelView = MaterialTextView(parent.context).apply {
+                    val avatarSize = parent.context.dp(40f)
+                    val avatarBox = FrameLayout(parent.context)
+                    val badgeView = MaterialTextView(parent.context).apply {
+                        setTextAppearance(TextStyles.TitleMedium)
+                        typeface = Typeface.DEFAULT_BOLD
+                        gravity = Gravity.CENTER
+                        setTextColor(ContextCompat.getColor(context, R.color.deepal_on_primary_container))
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(ContextCompat.getColor(context, R.color.deepal_primary_container))
+                        }
+                    }
+                    val iconView = ImageView(parent.context).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        visibility = View.GONE
+                    }
+                    avatarBox.addView(badgeView, FrameLayout.LayoutParams(avatarSize, avatarSize))
+                    avatarBox.addView(iconView, FrameLayout.LayoutParams(avatarSize, avatarSize))
+                    val textCol = LinearLayout(parent.context).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                    val labelView = MaterialTextView(parent.context).apply {
                         setTextAppearance(TextStyles.TitleMedium)
                         setTextColor(ContextCompat.getColor(context, R.color.deepal_on_surface))
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
                     }
-                    packageView = MaterialTextView(parent.context).apply {
+                    val packageView = MaterialTextView(parent.context).apply {
                         setTextAppearance(TextStyles.BodySmall)
                         setTextColor(ContextCompat.getColor(context, R.color.deepal_on_surface_variant))
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
                     }
-                    row.addView(labelView)
-                    row.addView(packageView)
+                    textCol.addView(labelView)
+                    textCol.addView(packageView)
+                    row.addView(
+                        avatarBox,
+                        LinearLayout.LayoutParams(avatarSize, avatarSize).apply {
+                            marginEnd = parent.context.dp(14f)
+                        }
+                    )
+                    row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    holder = RowHolder(iconView, badgeView, labelView, packageView)
+                    row.tag = holder
                 }
 
-                labelView.text = item.label
-                packageView.text = item.packageName
+                holder.boundPackage = item.packageName
+                holder.badgeView.text = item.label.trim().firstOrNull()?.uppercase() ?: "?"
+                holder.labelView.text = item.label
+                holder.packageView.text = item.packageName
+                val cachedIcon = iconCache[item.packageName]
+                if (cachedIcon != null) {
+                    holder.iconView.setImageDrawable(cachedIcon)
+                    holder.iconView.visibility = View.VISIBLE
+                    holder.badgeView.visibility = View.GONE
+                } else {
+                    holder.iconView.setImageDrawable(null)
+                    holder.iconView.visibility = View.GONE
+                    holder.badgeView.visibility = View.VISIBLE
+                    if (!missingIcons.contains(item.packageName)) {
+                        val targetPkg = item.packageName
+                        iconScope.launch {
+                            val loaded = withContext(Dispatchers.IO) {
+                                runCatching { packageManager.getApplicationIcon(targetPkg) }.getOrNull()
+                            }
+                            if (loaded != null) {
+                                iconCache[targetPkg] = loaded
+                                if (holder.boundPackage == targetPkg) {
+                                    holder.iconView.setImageDrawable(loaded)
+                                    holder.iconView.visibility = View.VISIBLE
+                                    holder.badgeView.visibility = View.GONE
+                                }
+                            } else {
+                                missingIcons.add(targetPkg)
+                            }
+                        }
+                    }
+                }
                 row.setOnClickListener {
                     dialogRef?.dismiss()
                     onSelected(item)
@@ -168,14 +252,8 @@ object AppPickerDialog {
         searchEdit.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val query = s?.toString()?.trim().orEmpty().lowercase()
-                filteredApps = if (query.isEmpty()) {
-                    apps
-                } else {
-                    apps.filter {
-                        it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query)
-                    }
-                }
+                val query = s?.toString()?.trim().orEmpty()
+                filteredApps = filterApps(apps, query)
                 adapter.notifyDataSetChanged()
                 if (filteredApps.isEmpty()) {
                     emptyText.visibility = View.VISIBLE
@@ -194,6 +272,7 @@ object AppPickerDialog {
             .setTitle(title)
             .setView(root)
             .setNegativeButton("取消", null)
+            .setOnDismissListener { iconScope.cancel() }
             .create()
 
         dialogRef = dialog

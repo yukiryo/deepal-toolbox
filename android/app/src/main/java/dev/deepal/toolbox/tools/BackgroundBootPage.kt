@@ -2,10 +2,7 @@ package dev.deepal.toolbox.tools
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.os.PowerManager
-import android.provider.Settings
 import android.view.View
 import android.widget.LinearLayout
 import androidx.core.app.NotificationManagerCompat
@@ -16,16 +13,26 @@ import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.background.BootRestoreService
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.BadgeTone
+import dev.deepal.toolbox.ui.ButtonStyle
+import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.addCard
+import dev.deepal.toolbox.ui.TextTone
+import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.column
+import dev.deepal.toolbox.ui.dp
+import dev.deepal.toolbox.ui.keyValueRow
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
+import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.text
+import dev.deepal.toolbox.ui.twoColumnPanels
+import dev.deepal.toolbox.ui.updateBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,8 +51,12 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     private var backgroundEnabled = ToolboxPreferences.background(activity).getBoolean("enabled", false)
     private var bootEnabled = ToolboxPreferences.boot(activity).getBoolean("enabled", false)
     private var backgroundStatus: MaterialTextView? = null
-    private var permissions: MaterialTextView? = null
-    private var recovery: MaterialTextView? = null
+    private var bgRestoreBadge: MaterialTextView? = null
+    private var landscapeRestoreBadge: MaterialTextView? = null
+    private var autoScaleRestoreBadge: MaterialTextView? = null
+    private var hudRestoreBadge: MaterialTextView? = null
+    private var batteryBadge: MaterialTextView? = null
+    private var notifBadge: MaterialTextView? = null
     private var shizuku: MaterialTextView? = null
     private var history: MaterialTextView? = null
     private var backgroundToggle: MaterialSwitch? = null
@@ -65,14 +76,13 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         val context = activity.uiContext
         updating = false
         val column = context.column()
-        column.addView(context.text("后台与开机", TextStyles.HeadlineMedium))
-        context.addSpace(column, 8)
-        column.addView(context.text("保持工具箱后台运行，并在车机启动或快速唤醒后恢复已开启的功能。", TextStyles.BodyLarge))
-        context.addSpace(column, 20)
+        context.addPageHeader(column, "后台与开机", "保持工具箱在后台稳定运行，并在车机启动或快速唤醒后自动恢复已开启的功能。")
+
+        val leftCol = context.column(0)
 
         val main = context.column(20)
         main.addView(context.text("后台保护", TextStyles.TitleLarge))
-        context.addSpace(main, 12)
+        context.addSpace(main, 8)
         backgroundToggle = context.materialSwitch("保持后台", backgroundEnabled) { value ->
             if (updating || disposed) return@materialSwitch
             backgroundEnabled = value
@@ -85,12 +95,13 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             update()
         }.apply { contentDescription = "保持后台并隐藏后台卡片" }
         main.addView(backgroundToggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(main, 8)
-        backgroundStatus = context.text("", TextStyles.BodyLarge).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        backgroundStatus = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
         main.addView(backgroundStatus)
-        context.addSpace(main, 20)
+        context.addSpace(main, 16)
         main.addView(context.text("开机恢复", TextStyles.TitleLarge))
-        context.addSpace(main, 12)
+        context.addSpace(main, 8)
         bootToggle = context.materialSwitch("开机自动恢复", bootEnabled) { value ->
             if (updating || disposed) return@materialSwitch
             bootEnabled = value
@@ -100,70 +111,104 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             if (value) activity.requestBackgroundPermissions()
         }.apply { contentDescription = "开机后恢复已开启功能并重连 Shizuku" }
         main.addView(bootToggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addCard(column, main)
+        leftCol.addView(context.card(main, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        context.addSpace(column, 20)
+        context.addSpace(leftCol, 16)
         val recoveryCard = context.column(20)
         recoveryCard.addView(context.text("将恢复的功能", TextStyles.TitleLarge))
         context.addSpace(recoveryCard, 12)
-        recovery = context.text("", TextStyles.BodyLarge).apply { setTextIsSelectable(true) }
-        recoveryCard.addView(recovery)
-        context.addCard(column, recoveryCard)
+        val (bgRow, bgBadge) = context.keyValueRow("保持后台", "未开启")
+        bgRestoreBadge = bgBadge
+        recoveryCard.addView(bgRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val (lsRow, lsBadge) = context.keyValueRow("强制锁定横屏", "未开启")
+        landscapeRestoreBadge = lsBadge
+        recoveryCard.addView(lsRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val (asRow, asBadge) = context.keyValueRow("应用自动缩放", "未开启")
+        autoScaleRestoreBadge = asBadge
+        recoveryCard.addView(asRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val (hudRow, hudBadge) = context.keyValueRow("HUD 歌词桥", "未开启")
+        hudRestoreBadge = hudBadge
+        recoveryCard.addView(hudRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        leftCol.addView(context.card(recoveryCard, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        context.addSpace(column, 20)
+        context.addSpace(leftCol, 16)
+        val historyCard = context.column(20)
+        historyCard.addView(context.text("最近恢复记录", TextStyles.TitleMedium))
+        context.addSpace(historyCard, 8)
+        history = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
+        historyCard.addView(history)
+        leftCol.addView(context.card(historyCard, CardStyle.SUBTLE), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val rightCol = context.column(0)
+
         val shizukuCard = context.column(20)
         shizukuCard.addView(context.text("Shizuku 自动重连", TextStyles.TitleLarge))
         context.addSpace(shizukuCard, 12)
-        shizuku = context.text("", TextStyles.BodyLarge).apply {
+        shizuku = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setTextIsSelectable(true)
         }
         shizukuCard.addView(shizuku)
         context.addSpace(shizukuCard, 12)
-        openShizuku = context.button("打开 Shizuku", outlined = true) { openShizukuApp() }
+        openShizuku = context.button("打开 Shizuku", style = ButtonStyle.TONAL) { openShizukuApp() }
         shizukuCard.addView(openShizuku, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(shizukuCard, 8)
-        stopHost = context.button("停止本次开机等待", outlined = true) {
+        stopHost = context.button("停止本次开机等待", style = ButtonStyle.OUTLINED) {
             BootRestoreService.stop(activity)
             logAction("boot", "stop", "用户停止本次开机等待", DiagnosticResult.SUCCESS)
             update()
         }
         shizukuCard.addView(stopHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addCard(column, shizukuCard)
+        rightCol.addView(context.card(shizukuCard, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        context.addSpace(column, 20)
+        context.addSpace(rightCol, 16)
         val authorization = context.column(20)
         authorization.addView(context.text("后台权限", TextStyles.TitleLarge))
         context.addSpace(authorization, 12)
-        permissions = context.text("", TextStyles.BodyLarge)
-        authorization.addView(permissions)
+        val (batRow, batBadge) = context.keyValueRow("电池优化白名单", "检查中")
+        batteryBadge = batBadge
+        authorization.addView(batRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val (notRow, nBadge) = context.keyValueRow("运行状态通知", "检查中")
+        notifBadge = nBadge
+        authorization.addView(notRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(authorization, 12)
-        requestPermissions = context.button("申请后台权限") {
+        requestPermissions = context.button("前往关闭电池优化", style = ButtonStyle.FILLED) {
             logAction("background", "permission", "申请后台权限")
             activity.requestBackgroundPermissions()
         }
         authorization.addView(requestPermissions, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(authorization, 8)
-        notificationSettings = context.button("通知设置", outlined = true) {
+        notificationSettings = context.button("打开通知设置", style = ButtonStyle.TONAL) {
             logAction("background", "notification_settings", "打开通知设置")
             activity.openBackgroundNotificationSettings()
         }
         authorization.addView(notificationSettings, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(authorization, 8)
-        val appSettings = context.button("打开系统应用设置", outlined = true) {
+        val appSettings = context.button("打开系统应用设置", style = ButtonStyle.OUTLINED) {
             logAction("background", "app_settings", "打开系统应用设置")
             activity.openAppSettings()
         }
         authorization.addView(appSettings, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(authorization, 12)
         authorization.addView(context.text("请允许通知和电池优化；车机另有“自启动/后台运行”开关时，也请允许深蓝工具箱。", TextStyles.BodyMedium))
-        context.addCard(column, authorization)
+        rightCol.addView(context.card(authorization, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        column.addView(
+            context.twoColumnPanels(activity.wideLayout, leftCol, rightCol),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
 
         context.addSpace(column, 20)
-        history = context.text("", TextStyles.BodyMedium).apply { setTextIsSelectable(true) }
-        column.addView(history)
-        context.addSpace(column, 12)
-        column.addView(context.text("工具箱会连接已经启动的 Shizuku，但不能代替它启动服务或重新授权。系统强制停止、厂商深度清理和车机自启动限制仍可能阻止恢复。", TextStyles.BodyMedium))
+        column.addView(
+            context.noticeCard(
+                "运行边界说明",
+                listOf(
+                    "工具箱会自动连接已启动的 Shizuku，但无法代替它启动服务或重新授权。",
+                    "系统强制停止、厂商深度清理或车机自启动限制仍可能中断后台与恢复流程。"
+                )
+            ),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
         view = context.scroll(column)
         update()
     }
@@ -182,27 +227,34 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         updating = true
         try {
-            val snapshot = ToolboxPreferences.readLegacySnapshot(activity)
+            val snapshot = ToolboxPreferences.readSnapshot(activity)
             backgroundEnabled = ToolboxPreferences.background(activity).getBoolean("enabled", false)
             bootEnabled = ToolboxPreferences.boot(activity).getBoolean("enabled", false)
             backgroundToggle?.isChecked = backgroundEnabled
             bootToggle?.isChecked = bootEnabled
-            backgroundStatus?.text = if (backgroundEnabled) "正在保持后台，后台卡片已隐藏。" else "保持后台已关闭。"
-            recovery?.text = buildString {
-                appendLine("保持后台：${featureText(bootEnabled, backgroundEnabled, "将恢复")}")
-                appendLine("强制锁定横屏：${featureText(bootEnabled, snapshot.landscapeEnabled, "将恢复")}")
-                appendLine("应用自动缩放：${featureText(bootEnabled, snapshot.autoScaleEnabled, "将恢复并连接 Shizuku")}")
-                append("HUD 歌词桥：${featureText(bootEnabled, snapshot.hudLyricsEnabled, "将恢复")}")
+            backgroundStatus?.text = when {
+                !backgroundEnabled -> "保持后台已关闭。"
+                BackgroundProtectionService.isRunning && BackgroundProtectionService.isTaskHidden == true ->
+                    "正在保持后台，后台卡片已隐藏。"
+                BackgroundProtectionService.isRunning ->
+                    "正在保持后台运行中。"
+                else ->
+                    "已开启保持后台，正在等待系统启动前台会话。"
             }
+            updateFeatureBadge(bgRestoreBadge, bootEnabled, backgroundEnabled, "将恢复")
+            updateFeatureBadge(landscapeRestoreBadge, bootEnabled, snapshot.landscapeEnabled, "将恢复")
+            updateFeatureBadge(autoScaleRestoreBadge, bootEnabled, snapshot.autoScaleEnabled || snapshot.bootAutoScaleDesired, "将恢复并连 Shizuku")
+            updateFeatureBadge(hudRestoreBadge, bootEnabled, snapshot.hudLyricsEnabled, "将恢复")
             shizuku?.text = snapshot.bootLiveStatus ?: if (snapshot.bootAutoScaleDesired) {
                 "开机后会等待 Shizuku 并自动重连。Shizuku 必须先运行。"
             } else "开启自动缩放后，这里会显示开机自动重连状态。"
             openShizuku?.visibility = if (snapshot.bootAutoScaleDesired) View.VISIBLE else View.GONE
-            stopHost?.visibility = if (snapshot.bootLiveStatus != null) View.VISIBLE else View.GONE
+            stopHost?.visibility = if (BootRestoreService.isRunning) View.VISIBLE else View.GONE
             val batteryExempt = isIgnoringBatteryOptimizations(activity)
             val notificationsGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
-            permissions?.text = "电池优化：${if (batteryExempt) "已允许不受限制" else "尚未允许"}\n运行通知：${if (notificationsGranted) "已允许" else "尚未允许"}"
-            requestPermissions?.isEnabled = !batteryExempt || !notificationsGranted
+            batteryBadge?.updateBadge(if (batteryExempt) "不受限制" else "尚未允许", if (batteryExempt) BadgeTone.SUCCESS else BadgeTone.WARNING)
+            notifBadge?.updateBadge(if (notificationsGranted) "已允许" else "尚未允许", if (notificationsGranted) BadgeTone.SUCCESS else BadgeTone.WARNING)
+            requestPermissions?.visibility = if (batteryExempt) View.GONE else View.VISIBLE
             notificationSettings?.visibility = if (notificationsGranted) View.GONE else View.VISIBLE
             history?.text = buildList {
                 snapshot.bootLastReport?.takeIf { it.isNotBlank() }?.let { add("最近开机恢复：$it") }
@@ -213,11 +265,16 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         }
     }
 
-    private fun featureText(startOnBoot: Boolean, requested: Boolean, restoreText: String): String =
-        if (!requested) "未开启" else if (startOnBoot) restoreText else "已开启，开机自启关闭"
+    private fun updateFeatureBadge(badge: MaterialTextView?, startOnBoot: Boolean, requested: Boolean, restoreText: String) {
+        when {
+            !requested -> badge?.updateBadge("未开启", BadgeTone.NEUTRAL)
+            startOnBoot -> badge?.updateBadge(restoreText, BadgeTone.SUCCESS)
+            else -> badge?.updateBadge("已开 · 未自启", BadgeTone.WARNING)
+        }
+    }
 
     private fun openShizukuApp() {
-        val intent = activity.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+        val intent = activity.packageManager.getLaunchIntentForPackage(ToolboxPreferences.SHIZUKU_PACKAGE)
         if (intent == null) {
             activity.showError("未找到 Shizuku，请先安装 Shizuku。")
             return
@@ -230,7 +287,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
 
     private fun isIgnoringBatteryOptimizations(context: Context): Boolean = runCatching {
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || power.isIgnoringBatteryOptimizations(context.packageName)
+        power.isIgnoringBatteryOptimizations(context.packageName)
     }.getOrDefault(false)
 
     override fun cancel() = dispose()
@@ -239,9 +296,5 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         disposed = true
         scope.cancel(CancellationException("页面已关闭"))
-    }
-
-    private companion object {
-        const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
     }
 }

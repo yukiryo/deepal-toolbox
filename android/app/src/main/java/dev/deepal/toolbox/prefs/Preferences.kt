@@ -7,8 +7,12 @@ import android.os.UserManager
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-data class LegacySnapshot(
+data class ToolboxSettingsSnapshot(
     val displayScalePercent: Int,
     val backgroundEnabled: Boolean,
     val bootStartEnabled: Boolean,
@@ -26,7 +30,40 @@ data class LegacySnapshot(
     val hudLyricsEnabled: Boolean
 )
 
+object BootPolicy {
+    private val signalTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
+
+    fun shouldStart(
+        bootEnabled: Boolean,
+        currentBootCount: Int,
+        stoppedBootCounts: List<Int>,
+        currentElapsedRealtimeMs: Long,
+        stoppedElapsedRealtimesMs: List<Long>
+    ): Boolean {
+        if (!bootEnabled) return false
+        return if (currentBootCount >= 0) {
+            stoppedBootCounts.none { it == currentBootCount }
+        } else {
+            stoppedElapsedRealtimesMs.none { it > 0L && currentElapsedRealtimeMs >= it }
+        }
+    }
+
+    fun formatSignal(action: String?, timestampMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String? {
+        val cleaned = action?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        val shortAction = cleaned.substringAfterLast('.')
+        return if (timestampMs > 0L) {
+            val formatted = signalTimeFormatter.format(Instant.ofEpochMilli(timestampMs).atZone(zoneId))
+            "$shortAction ($formatted)"
+        } else {
+            shortAction
+        }
+    }
+}
+
 object ToolboxPreferences {
+    const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
     const val DISPLAY = "display"
     const val BACKGROUND_PROTECTION = "background-protection"
     const val BOOT_START = "boot-start"
@@ -48,7 +85,15 @@ object ToolboxPreferences {
         manager?.isUserUnlocked == true || Build.VERSION.SDK_INT < 24
     }.getOrDefault(false)
 
-    fun readLegacySnapshot(context: Context): LegacySnapshot = runCatching {
+    fun getDisplayScalePercent(context: Context): Int = runCatching {
+        display(context).getInt("scalePercent", 0)
+    }.getOrDefault(0)
+
+    fun setDisplayScalePercent(context: Context, scalePercent: Int) {
+        display(context).edit().putInt("scalePercent", scalePercent).apply()
+    }
+
+    fun readSnapshot(context: Context): ToolboxSettingsSnapshot = runCatching {
         val displayPrefs = display(context)
         val backgroundPrefs = background(context)
         val bootPrefs = boot(context)
@@ -59,13 +104,13 @@ object ToolboxPreferences {
         val signal = devicePrefs.getString("lastSignalAction", null)
         val stage = devicePrefs.getString("lastStage", null)
         val signalAt = devicePrefs.getLong("lastSignalAt", 0)
-        LegacySnapshot(
+        ToolboxSettingsSnapshot(
             displayScalePercent = displayPrefs.getInt("scalePercent", 0),
             backgroundEnabled = backgroundPrefs.getBoolean("enabled", false),
             bootStartEnabled = bootPrefs.getBoolean("enabled", devicePrefs.getBoolean("enabled", false)),
             bootLastReport = bootPrefs.getString("lastReport", null),
             bootLiveStatus = bootPrefs.getString("liveStatus", null),
-            bootLastSignal = signal?.let { "$signal @ $signalAt" },
+            bootLastSignal = BootPolicy.formatSignal(signal, signalAt),
             bootLastStage = stage,
             bootAutoScaleDesired = if (bootPrefs.contains("autoScaleDesired")) {
                 bootPrefs.getBoolean("autoScaleDesired", false)
@@ -81,7 +126,7 @@ object ToolboxPreferences {
             hudLyricsEnabled = hudPrefs.getBoolean("enabled", false)
         )
     }.getOrElse {
-        LegacySnapshot(
+        ToolboxSettingsSnapshot(
             displayScalePercent = 0,
             backgroundEnabled = false,
             bootStartEnabled = false,
@@ -159,6 +204,13 @@ object ToolboxPreferences {
     fun setLandscapeEnabled(context: Context, enabled: Boolean): Boolean =
         landscape(context).edit().putBoolean("desiredEnabled", enabled).commit()
 
+    fun setLandscapeSelection(context: Context, scope: Int, packageName: String, label: String): Boolean =
+        landscape(context).edit()
+            .putInt("scope", scope)
+            .putString("package", packageName)
+            .putString("label", label)
+            .commit()
+
     fun setHudLyricsEnabled(context: Context, enabled: Boolean): Boolean =
         hudLyrics(context).edit().putBoolean("enabled", enabled).commit()
 
@@ -217,30 +269,38 @@ object ToolboxPreferences {
             "boot_count",
             -1
         )
-        val editor = bootDevice(context).edit()
-        if (bootCount >= 0) editor.putInt("stoppedBootCount", bootCount)
-        else editor.putLong("stoppedElapsedRealtime", android.os.SystemClock.elapsedRealtime())
-        editor.commit()
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        val writeMarker: (SharedPreferences) -> Boolean = { prefs ->
+            val editor = prefs.edit()
+            if (bootCount >= 0) editor.putInt("stoppedBootCount", bootCount)
+            else editor.putLong("stoppedElapsedRealtime", elapsed)
+            editor.commit()
+        }
+        val deviceSaved = writeMarker(bootDevice(context))
+        val userSaved = if (isUserUnlocked(context)) writeMarker(boot(context)) else true
+        deviceSaved && userSaved
     }.getOrDefault(false)
 
     fun shouldStartThisBoot(context: Context): Boolean = runCatching {
-        val enabled = if (isUserUnlocked(context)) {
+        val unlocked = isUserUnlocked(context)
+        val enabled = if (unlocked) {
             boot(context).getBoolean("enabled", bootDevice(context).getBoolean("enabled", false))
         } else {
             bootDevice(context).getBoolean("enabled", false)
         }
-        if (!enabled) return false
         val bootCount = android.provider.Settings.Global.getInt(
             context.contentResolver,
             "boot_count",
             -1
         )
-        val prefs = if (isUserUnlocked(context)) boot(context) else bootDevice(context)
-        if (bootCount >= 0) prefs.getInt("stoppedBootCount", -1) != bootCount
-        else {
-            val stopped = prefs.getLong("stoppedElapsedRealtime", 0)
-            stopped <= 0 || android.os.SystemClock.elapsedRealtime() < stopped
-        }
+        val sources = if (unlocked) listOf(boot(context), bootDevice(context)) else listOf(bootDevice(context))
+        BootPolicy.shouldStart(
+            bootEnabled = enabled,
+            currentBootCount = bootCount,
+            stoppedBootCounts = sources.map { it.getInt("stoppedBootCount", -1) },
+            currentElapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(),
+            stoppedElapsedRealtimesMs = sources.map { it.getLong("stoppedElapsedRealtime", 0L) }
+        )
     }.getOrDefault(false)
 
     private fun Context.preferences(name: String): SharedPreferences =

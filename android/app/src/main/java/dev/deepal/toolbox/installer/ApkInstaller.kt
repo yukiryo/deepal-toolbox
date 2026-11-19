@@ -24,6 +24,7 @@ object ApkInstaller {
         ToolboxDiagnostics.event("installer", "install", DiagnosticResult.START, "开始安装；优先Shizuku=$preferShizuku")
         val cache = File(context.cacheDir, "installer")
         if (!cache.exists() && !cache.mkdirs()) throw IllegalStateException("无法创建安装缓存")
+        pruneOldCache(cache)
         val staged = File(cache, "install-${System.currentTimeMillis()}.apk")
         val resolver = context.contentResolver
         resolver.openInputStream(apk)?.use { input -> staged.outputStream().use { output -> input.copyTo(output) } }
@@ -48,6 +49,12 @@ object ApkInstaller {
         ToolboxDiagnostics.event("installer", "install", DiagnosticResult.SUCCESS, "已交给系统安装界面，等待用户确认")
         "已打开系统安装界面；安装结果由系统回调决定，工具箱不提前宣称成功"
     }.onFailure { error -> ToolboxDiagnostics.eventChain("installer", "install", "安装流程失败", error) }
+
+    private fun pruneOldCache(cache: File) {
+        val files = cache.listFiles()?.filter { it.isFile && it.name.endsWith(".apk") }
+            ?.sortedByDescending(File::lastModified) ?: return
+        files.drop(1).forEach { runCatching { it.delete() } }
+    }
 
     private fun tryDirectInstall(context: Context, staged: File): Result<String> = runCatching {
         val shizuku = ShizukuGateway.state(context)

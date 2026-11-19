@@ -1,20 +1,22 @@
 package dev.deepal.toolbox
 
 import dev.deepal.toolbox.autoscale.AutoScaleRule
-import dev.deepal.toolbox.autoscale.LegacyAutoScaleRule
+import dev.deepal.toolbox.prefs.BootPolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneOffset
 
 class PreferencesRuleTest {
     @Test
-    fun ruleModelPropertiesAndAlias() {
+    fun ruleModelProperties() {
         val rule = AutoScaleRule("com.example.app", "示例应用", 120)
         assertEquals(120, rule.percent)
-        assertEquals(120, rule.scalePercent)
-        val legacyRule: LegacyAutoScaleRule = rule
-        assertEquals("com.example.app", legacyRule.packageName)
+        assertEquals("com.example.app", rule.packageName)
+        assertEquals("示例应用", rule.label)
     }
 
     @Test
@@ -30,5 +32,47 @@ class PreferencesRuleTest {
         val serialized = ToolboxPreferences.rulesToJson(parsed)
         assertTrue(serialized.contains("com.app.one"))
         assertTrue(serialized.contains("com.app.two"))
+    }
+
+    @Test
+    fun bootPolicyRespectsSkipAcrossEitherPreferenceStore() {
+        assertFalse(
+            BootPolicy.shouldStart(
+                bootEnabled = true,
+                currentBootCount = 12,
+                stoppedBootCounts = listOf(-1, 12),
+                currentElapsedRealtimeMs = 10_000L,
+                stoppedElapsedRealtimesMs = listOf(0L, 0L)
+            )
+        )
+        assertTrue(
+            BootPolicy.shouldStart(
+                bootEnabled = true,
+                currentBootCount = 13,
+                stoppedBootCounts = listOf(12, 12),
+                currentElapsedRealtimeMs = 10_000L,
+                stoppedElapsedRealtimesMs = listOf(0L, 0L)
+            )
+        )
+        assertFalse(
+            BootPolicy.shouldStart(
+                bootEnabled = false,
+                currentBootCount = 13,
+                stoppedBootCounts = listOf(-1),
+                currentElapsedRealtimeMs = 10_000L,
+                stoppedElapsedRealtimesMs = listOf(0L)
+            )
+        )
+    }
+
+    @Test
+    fun bootPolicyFormatsSignalHumanReadably() {
+        val formatted = BootPolicy.formatSignal(
+            action = "android.intent.action.BOOT_COMPLETED",
+            timestampMs = 1_700_000_000_000L,
+            zoneId = ZoneOffset.UTC
+        )
+        assertEquals("BOOT_COMPLETED (2023-11-14 22:13:20)", formatted)
+        assertNull(BootPolicy.formatSignal("   ", 1_700_000_000_000L))
     }
 }

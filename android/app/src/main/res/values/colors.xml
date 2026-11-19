@@ -1,9 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- MD3 Light Tonal Palette (Seed: Deepal Blue #315DA8) -->
     <color name="deepal_primary">#315DA8</color>
     <color name="deepal_on_primary">#FFFFFF</color>
+    <color name="deepal_primary_container">#D8E2FF</color>
+    <color name="deepal_on_primary_container">#001A42</color>
+
+    <color name="deepal_secondary">#565E71</color>
+    <color name="deepal_on_secondary">#FFFFFF</color>
+    <color name="deepal_secondary_container">#DAE2F9</color>
+    <color name="deepal_on_secondary_container">#131C2B</color>
+
+    <color name="deepal_tertiary">#705575</color>
+    <color name="deepal_on_tertiary">#FFFFFF</color>
+    <color name="deepal_tertiary_container">#FAD8FD</color>
+    <color name="deepal_on_tertiary_container">#29132E</color>
+
     <color name="deepal_surface">#F8F9FF</color>
     <color name="deepal_on_surface">#191C20</color>
-    <color name="deepal_surface_container">#EBEEF7</color>
+    <color name="deepal_surface_variant">#E1E2EC</color>
     <color name="deepal_on_surface_variant">#44474F</color>
+    <color name="deepal_surface_container_lowest">#FFFFFF</color>
+    <color name="deepal_surface_container_low">#F2F3FA</color>
+    <color name="deepal_surface_container">#ECEEF5</color>
+    <color name="deepal_surface_container_high">#E6E8EF</color>
+    <color name="deepal_surface_container_highest">#E0E2E9</color>
+
+    <color name="deepal_outline">#74777F</color>
+    <color name="deepal_outline_variant">#C4C6D0</color>
+
+    <color name="deepal_error">#BA1A1A</color>
+    <color name="deepal_on_error">#FFFFFF</color>
+    <color name="deepal_error_container">#FFDAD6</color>
+    <color name="deepal_on_error_container">#410002</color>
+
+    <!-- Harmonized Semantic Status Tokens -->
+    <color name="deepal_success_container">#D4F3DF</color>
+    <color name="deepal_on_success_container">#0A381F</color>
+    <color name="deepal_warning_container">#FFECC8</color>
+    <color name="deepal_on_warning_container">#402800</color>
 </resources>

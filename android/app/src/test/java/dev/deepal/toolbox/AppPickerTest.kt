@@ -1,6 +1,7 @@
 package dev.deepal.toolbox
 
 import dev.deepal.toolbox.ui.AppEntry
+import dev.deepal.toolbox.ui.AppPickerDialog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,49 +17,34 @@ class AppPickerTest {
 
     @Test
     fun filterByAppName() {
-        val query = "网易"
-        val matched = sampleApps.filter {
-            it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query)
-        }
+        val matched = AppPickerDialog.filterApps(sampleApps, "网易")
         assertEquals(1, matched.size)
         assertEquals("网易云音乐", matched[0].label)
     }
 
     @Test
     fun filterByPackageName() {
-        val query = "tencent"
-        val matched = sampleApps.filter {
-            it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query)
-        }
+        val matched = AppPickerDialog.filterApps(sampleApps, "tencent")
         assertEquals(1, matched.size)
         assertEquals("com.tencent.qqmusic", matched[0].packageName)
     }
 
     @Test
     fun filterCaseInsensitive() {
-        val query = "QQ"
-        val matched = sampleApps.filter {
-            it.label.lowercase().contains(query.lowercase()) || it.packageName.lowercase().contains(query.lowercase())
-        }
+        val matched = AppPickerDialog.filterApps(sampleApps, "  QQ  ")
         assertEquals(1, matched.size)
         assertEquals("QQ音乐", matched[0].label)
     }
 
     @Test
     fun filterEmptyReturnsAll() {
-        val query = ""
-        val matched = if (query.isEmpty()) sampleApps else sampleApps.filter {
-            it.label.contains(query)
-        }
+        val matched = AppPickerDialog.filterApps(sampleApps, "   ")
         assertEquals(5, matched.size)
     }
 
     @Test
     fun filterNoMatchReturnsEmpty() {
-        val query = "notfoundxyz"
-        val matched = sampleApps.filter {
-            it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query)
-        }
+        val matched = AppPickerDialog.filterApps(sampleApps, "notfoundxyz")
         assertTrue(matched.isEmpty())
     }
 }

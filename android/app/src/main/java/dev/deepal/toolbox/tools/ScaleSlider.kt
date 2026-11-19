@@ -5,7 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import androidx.core.content.ContextCompat
 import com.google.android.material.slider.Slider
+import dev.deepal.toolbox.R
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -88,8 +90,8 @@ class ScaleSlider(context: Context) : Slider(context) {
     private var markerGesture = false
 
     init {
-        markerPaint.setARGB(255, 49, 93, 168)
-        outlinePaint.setARGB(255, 248, 249, 255)
+        markerPaint.color = ContextCompat.getColor(context, R.color.deepal_primary)
+        outlinePaint.color = ContextCompat.getColor(context, R.color.deepal_surface_container_lowest)
         markerPaint.style = Paint.Style.FILL
         outlinePaint.style = Paint.Style.FILL
     }

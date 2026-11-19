@@ -6,7 +6,10 @@ import androidx.core.content.FileProvider
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -14,6 +17,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
 data class ReleaseInfo(
@@ -37,6 +41,25 @@ sealed class UpdateCheckResult {
 object UpdateManager {
     const val GITHUB_REPO_OWNER = "yukiryo"
     const val GITHUB_REPO_NAME = "deepal-toolbox"
+    const val PERIODIC_CHECK_INTERVAL_MS = 6L * 3600L * 1000L
+
+    private val checkingInFlight = AtomicBoolean(false)
+
+    fun shouldCheckPeriodic(
+        nowMs: Long,
+        lastCheckMs: Long,
+        intervalMs: Long = PERIODIC_CHECK_INTERVAL_MS
+    ): Boolean = lastCheckMs <= 0L || (nowMs - lastCheckMs >= intervalMs)
+
+    fun isVersionIgnored(ignoredVersion: String, remoteTagOrVersion: String): Boolean {
+        val normalizedIgnored = ignoredVersion.trim().removePrefix("v").removePrefix("V")
+        if (normalizedIgnored.isEmpty()) return false
+        val normalizedRemote = remoteTagOrVersion.trim().removePrefix("v").removePrefix("V")
+        return normalizedIgnored.equals(normalizedRemote, ignoreCase = true)
+    }
+
+    fun buildDownloadUrl(targetUrl: String, node: ProxyNode): String =
+        if (node.isRaw) targetUrl else "${node.prefix}$targetUrl"
 
     fun isNewerVersion(remoteVersion: String, currentVersion: String): Boolean {
         val remoteClean = remoteVersion.trim().removePrefix("v").removePrefix("V")
@@ -58,11 +81,15 @@ object UpdateManager {
 
     suspend fun checkUpdate(context: Context, forceManual: Boolean = false): UpdateCheckResult =
         withContext(Dispatchers.IO) {
+            if (!checkingInFlight.compareAndSet(false, true)) {
+                return@withContext UpdateCheckResult.NoUpdate
+            }
             ToolboxDiagnostics.event("update", "check", DiagnosticResult.START, "开始检测 GitHub Release 更新；手动=$forceManual")
             val token = UpdatePreferences.getToken(context)
             val apiUrl = "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/latest"
             var conn: HttpsURLConnection? = null
             try {
+                currentCoroutineContext().ensureActive()
                 conn = (URL(apiUrl).openConnection() as HttpsURLConnection).apply {
                     requestMethod = "GET"
                     setRequestProperty("Accept", "application/vnd.github.v3+json")
@@ -115,6 +142,7 @@ object UpdateManager {
                     }
 
                     val cleanVersion = tagName.removePrefix("v").removePrefix("V").trim()
+                    UpdatePreferences.setLastCheckTime(context, System.currentTimeMillis())
                     val releaseInfo = ReleaseInfo(
                         tagName = tagName,
                         versionName = cleanVersion,
@@ -135,7 +163,7 @@ object UpdateManager {
 
                     if (!forceManual) {
                         val ignored = UpdatePreferences.getIgnoredVersion(context)
-                        if (ignored.isNotEmpty() && (ignored == cleanVersion || ignored == tagName)) {
+                        if (isVersionIgnored(ignored, tagName)) {
                             ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "发现新版本 $cleanVersion，但已被用户忽略")
                             return@withContext UpdateCheckResult.NoUpdate
                         }
@@ -156,10 +184,13 @@ object UpdateManager {
                     ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
                     return@withContext UpdateCheckResult.Error(msg)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 ToolboxDiagnostics.eventChain("update", "check", "检查更新异常", e)
                 return@withContext UpdateCheckResult.Error("无法连接到 GitHub: ${e.message ?: "网络超时"}", e)
             } finally {
+                checkingInFlight.set(false)
                 try { conn?.disconnect() } catch (_: Throwable) {}
             }
         }
@@ -185,6 +216,8 @@ object UpdateManager {
                     ToolboxDiagnostics.event("update", "resolve_asset", DiagnosticResult.SUCCESS, "成功获取 S3 预签名下载链接")
                     return@withContext location
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 ToolboxDiagnostics.eventChain("update", "resolve_asset", "获取 S3 直链异常，回退使用原始链接", e)
             } finally {
@@ -204,9 +237,8 @@ object UpdateManager {
         val candidateNodes = GitHubProxyManager.getCandidateNodesToTry(context)
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean older update files
         updatesDir.listFiles()?.forEach { file ->
-            if (file.name.startsWith("深蓝工具箱-") && file.name.endsWith(".apk")) {
+            if (file.name.startsWith("深蓝工具箱-") && (file.name.endsWith(".apk") || file.name.endsWith(".tmp"))) {
                 file.delete()
             }
         }
@@ -215,7 +247,8 @@ object UpdateManager {
         val tempFile = File(updatesDir, "深蓝工具箱-v${release.versionName}.apk.tmp")
 
         for (node in candidateNodes) {
-            val downloadUrl = if (node.isRaw) baseTargetUrl else "${node.prefix}$baseTargetUrl"
+            currentCoroutineContext().ensureActive()
+            val downloadUrl = buildDownloadUrl(baseTargetUrl, node)
             ToolboxDiagnostics.event("update", "download_try", DiagnosticResult.START, "尝试通过节点 [${node.name}] 下载")
             var conn: HttpURLConnection? = null
             var fos: FileOutputStream? = null
@@ -244,6 +277,7 @@ object UpdateManager {
                 var currentSpeed = 0L
 
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val count = input.read(buffer)
                     if (count == -1) break
                     fos.write(buffer, 0, count)
@@ -273,6 +307,10 @@ object UpdateManager {
                     }
                 }
                 throw IOException("下载文件写入失败")
+            } catch (e: CancellationException) {
+                try { tempFile.delete() } catch (_: Throwable) {}
+                ToolboxDiagnostics.event("update", "download", DiagnosticResult.FAILURE, "用户取消下载")
+                throw e
             } catch (e: Throwable) {
                 ToolboxDiagnostics.eventChain("update", "download_try", "节点 [${node.name}] 下载失败，准备切换", e)
                 try { tempFile.delete() } catch (_: Throwable) {}

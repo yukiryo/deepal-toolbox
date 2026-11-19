@@ -8,7 +8,6 @@ import android.text.TextUtils
 import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.util.AttributeSet
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.R
@@ -45,11 +45,10 @@ class ExpandableOptionView @JvmOverloads constructor(
     init {
         cardElevation = 0f
         maxCardElevation = 0f
-        radius = context.dp(14f).toFloat()
+        radius = context.dp(16f).toFloat()
         strokeWidth = context.dp(1f)
-        val strokeColorVal = ContextCompat.getColor(context, R.color.deepal_on_surface_variant)
-        setStrokeColor(ColorStateList.valueOf(Color.argb(0x38, Color.red(strokeColorVal), Color.green(strokeColorVal), Color.blue(strokeColorVal))))
-        setCardBackgroundColor(ContextCompat.getColor(context, R.color.deepal_surface))
+        setStrokeColor(ColorStateList.valueOf(ContextCompat.getColor(context, R.color.deepal_outline_variant)))
+        setCardBackgroundColor(ContextCompat.getColor(context, R.color.deepal_surface_container_lowest))
 
         rootLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -61,10 +60,7 @@ class ExpandableOptionView @JvmOverloads constructor(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = context.dp(52f)
             setPadding(context.dp(16f), context.dp(12f), context.dp(16f), context.dp(12f))
-            val typedValue = TypedValue()
-            if (context.theme.resolveAttribute(android.R.attr.selectableItemBackground, typedValue, true)) {
-                setBackgroundResource(typedValue.resourceId)
-            }
+            background = context.roundedRipple(Color.TRANSPARENT, cornerDp = 16f)
             isClickable = true
             isFocusable = true
             setOnClickListener { toggleExpand() }
@@ -97,8 +93,8 @@ class ExpandableOptionView @JvmOverloads constructor(
         )
 
         divider = View(context).apply {
-            val divColor = ContextCompat.getColor(context, R.color.deepal_on_surface_variant)
-            setBackgroundColor(Color.argb(0x1F, Color.red(divColor), Color.green(divColor), Color.blue(divColor)))
+            setBackgroundColor(ContextCompat.getColor(context, R.color.deepal_outline_variant))
+            alpha = 0.55f
             visibility = View.GONE
         }
         rootLayout.addView(
@@ -108,7 +104,7 @@ class ExpandableOptionView @JvmOverloads constructor(
 
         optionsContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, context.dp(4f), 0, context.dp(6f))
+            setPadding(context.dp(8f), context.dp(6f), context.dp(8f), context.dp(8f))
             visibility = View.GONE
         }
         rootLayout.addView(
@@ -135,7 +131,7 @@ class ExpandableOptionView @JvmOverloads constructor(
 
     private fun rebuildOptionViews() {
         optionsContainer.removeAllViews()
-        val primaryColor = ContextCompat.getColor(context, R.color.deepal_primary)
+        val selectedFgColor = ContextCompat.getColor(context, R.color.deepal_on_secondary_container)
         val onSurfaceColor = ContextCompat.getColor(context, R.color.deepal_on_surface)
 
         items.forEachIndexed { index, label ->
@@ -143,11 +139,7 @@ class ExpandableOptionView @JvmOverloads constructor(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = context.dp(48f)
-                setPadding(context.dp(16f), context.dp(10f), context.dp(16f), context.dp(10f))
-                val typedValue = TypedValue()
-                if (context.theme.resolveAttribute(android.R.attr.selectableItemBackground, typedValue, true)) {
-                    setBackgroundResource(typedValue.resourceId)
-                }
+                setPadding(context.dp(12f), context.dp(10f), context.dp(12f), context.dp(10f))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
@@ -156,30 +148,33 @@ class ExpandableOptionView @JvmOverloads constructor(
             }
 
             val isSelected = (index == selectedIndex)
+            applyRowBackground(row, isSelected)
             val labelView = MaterialTextView(context).apply {
                 text = label
                 setTextAppearance(TextStyles.BodyLarge)
-                setTextColor(if (isSelected) primaryColor else onSurfaceColor)
+                setTextColor(if (isSelected) selectedFgColor else onSurfaceColor)
                 typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             }
             row.addView(labelView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
             val checkIcon = ImageView(context).apply {
                 setImageResource(R.drawable.ic_check)
-                imageTintList = ContextCompat.getColorStateList(context, R.color.deepal_primary)
+                imageTintList = ContextCompat.getColorStateList(context, R.color.deepal_on_secondary_container)
                 visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
             }
             row.addView(checkIcon, LinearLayout.LayoutParams(context.dp(20f), context.dp(20f)))
 
             optionsContainer.addView(
                 row,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(2f)
+                }
             )
         }
     }
 
     private fun updateItemSelectionVisuals() {
-        val primaryColor = ContextCompat.getColor(context, R.color.deepal_primary)
+        val selectedFgColor = ContextCompat.getColor(context, R.color.deepal_on_secondary_container)
         val onSurfaceColor = ContextCompat.getColor(context, R.color.deepal_on_surface)
 
         for (i in 0 until optionsContainer.childCount) {
@@ -187,10 +182,20 @@ class ExpandableOptionView @JvmOverloads constructor(
             val labelView = row.getChildAt(0) as? MaterialTextView ?: continue
             val checkIcon = row.getChildAt(1) as? ImageView ?: continue
             val isSelected = (i == selectedIndex)
-            labelView.setTextColor(if (isSelected) primaryColor else onSurfaceColor)
+            applyRowBackground(row, isSelected)
+            labelView.setTextColor(if (isSelected) selectedFgColor else onSurfaceColor)
             labelView.typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             checkIcon.visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
         }
+    }
+
+    private fun applyRowBackground(row: View, selected: Boolean) {
+        val bgColor = if (selected) {
+            ContextCompat.getColor(context, R.color.deepal_secondary_container)
+        } else {
+            Color.TRANSPARENT
+        }
+        row.background = context.roundedRipple(bgColor, cornerDp = 12f)
     }
 
     private fun selectIndex(index: Int) {
@@ -205,7 +210,7 @@ class ExpandableOptionView @JvmOverloads constructor(
         isExpanded = true
         onExpandListener?.invoke()
         beginLayoutTransition()
-        chevron.animate().rotation(180f).setDuration(200).start()
+        chevron.animate().rotation(180f).setDuration(220).setInterpolator(FastOutSlowInInterpolator()).start()
         divider.visibility = View.VISIBLE
         optionsContainer.visibility = View.VISIBLE
     }
@@ -214,7 +219,7 @@ class ExpandableOptionView @JvmOverloads constructor(
         if (!isExpanded) return
         isExpanded = false
         beginLayoutTransition()
-        chevron.animate().rotation(0f).setDuration(200).start()
+        chevron.animate().rotation(0f).setDuration(220).setInterpolator(FastOutSlowInInterpolator()).start()
         divider.visibility = View.GONE
         optionsContainer.visibility = View.GONE
     }
@@ -226,7 +231,8 @@ class ExpandableOptionView @JvmOverloads constructor(
     private fun beginLayoutTransition() {
         val parentGroup = parent as? ViewGroup ?: this
         val transition = AutoTransition().apply {
-            duration = 200
+            duration = 220
+            interpolator = FastOutSlowInInterpolator()
         }
         TransitionManager.beginDelayedTransition(parentGroup, transition)
     }

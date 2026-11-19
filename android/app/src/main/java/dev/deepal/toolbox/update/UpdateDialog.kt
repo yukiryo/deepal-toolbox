@@ -6,7 +6,6 @@ import android.net.Uri
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
@@ -17,20 +16,37 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textview.MaterialTextView
+import dev.deepal.toolbox.BuildConfig
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.ui.BadgeTone
+import dev.deepal.toolbox.ui.ButtonStyle
+import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.TextStyles
+import dev.deepal.toolbox.ui.TextTone
+import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.dp
+import dev.deepal.toolbox.ui.statusBadge
+import dev.deepal.toolbox.ui.text
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.DecimalFormat
 import kotlin.math.min
 
 object UpdateDialog {
+    private var activeDialog: AlertDialog? = null
+
     fun show(
         activity: AppCompatActivity,
         release: ReleaseInfo,
+        uiContext: Context = activity,
         onDismiss: () -> Unit = {}
     ) {
-        val context = activity
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (activeDialog?.isShowing == true) return
+        val context = uiContext
         var downloadJob: Job? = null
         var dialog: AlertDialog? = null
 
@@ -40,56 +56,67 @@ object UpdateDialog {
             setPadding(padding, padding, padding, padding)
         }
 
-        val titleView = MaterialTextView(context).apply {
-            setTextAppearance(TextStyles.TitleLarge)
-            text = "发现新版本 v${release.versionName}"
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        root.addView(titleView)
+        headerRow.addView(
+            context.text("发现新版本", TextStyles.HeadlineSmall, TextTone.PRIMARY),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        headerRow.addView(
+            context.statusBadge("v${BuildConfig.VERSION_NAME} → v${release.versionName}", BadgeTone.ACTIVE),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        root.addView(headerRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val releaseSubtitle = MaterialTextView(context).apply {
-            setTextAppearance(TextStyles.BodySmall)
-            text = release.title.ifEmpty { "深蓝工具箱新版本发布" }
-            alpha = 0.8f
-        }
+        val sizeSuffix = if (release.assetSize > 0L) " · ${formatSize(release.assetSize)}" else ""
+        val releaseSubtitle = context.text(
+            "${release.title.ifEmpty { "深蓝工具箱新版本发布" }}$sizeSuffix",
+            TextStyles.BodyMedium,
+            TextTone.SECONDARY
+        )
         root.addView(
             releaseSubtitle,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(4f)
+                topMargin = context.dp(6f)
             }
         )
 
         val scrollContainer = ScrollView(context).apply {
             isFillViewport = true
+            val pad = context.dp(16f)
+            setPadding(pad, pad, pad, pad)
+            clipToPadding = false
         }
-        val bodyView = MaterialTextView(context).apply {
-            setTextAppearance(TextStyles.BodyMedium)
-            text = release.body.ifBlank { "暂无更新说明" }
+        val bodyView = context.text(
+            release.body.ifBlank { "暂无更新说明" },
+            TextStyles.BodyMedium,
+            TextTone.PRIMARY
+        ).apply {
             setTextIsSelectable(true)
         }
         scrollContainer.addView(bodyView)
+        val notesCard = context.card(scrollContainer, CardStyle.FILLED)
+        val dm = context.resources.displayMetrics
+        val maxHeight = min(context.dp(240f), (dm.heightPixels * 0.42f).toInt())
         root.addView(
-            scrollContainer,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            notesCard,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxHeight).apply {
                 topMargin = context.dp(16f)
                 bottomMargin = context.dp(16f)
-                val dm = context.resources.displayMetrics
-                val maxHeight = min(context.dp(240f), (dm.heightPixels * 0.45f).toInt())
-                height = maxHeight
             }
         )
 
-        // Progress section (hidden by default)
         val progressLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
         val progressBar = LinearProgressIndicator(context).apply {
+            trackCornerRadius = context.dp(4f)
             isIndeterminate = true
         }
-        val progressText = MaterialTextView(context).apply {
-            setTextAppearance(TextStyles.BodySmall)
-            text = "准备连接下载节点…"
-        }
+        val progressText = context.text("准备连接下载节点…", TextStyles.BodySmall, TextTone.SECONDARY)
         progressLayout.addView(progressBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         progressLayout.addView(
             progressText,
@@ -104,49 +131,53 @@ object UpdateDialog {
             }
         )
 
-        // Action Buttons
-        val topButtonRow = LinearLayout(context).apply {
+        val secondaryRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.START
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val ignoreButton = MaterialButton(context, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
-            text = "不再显示"
-            setOnClickListener {
-                UpdatePreferences.setIgnoredVersion(context, release.versionName)
-                Toast.makeText(context, "已忽略版本 v${release.versionName}", Toast.LENGTH_SHORT).show()
-                dialog?.dismiss()
+        val ignoreButton = context.button("不再提示", style = ButtonStyle.TEXT) {
+            UpdatePreferences.setIgnoredVersion(activity, release.versionName)
+            ToolboxDiagnostics.event("update", "ignore", DiagnosticResult.SUCCESS, "用户忽略版本 v${release.versionName}")
+            Toast.makeText(activity, "已忽略版本 v${release.versionName}", Toast.LENGTH_SHORT).show()
+            dialog?.dismiss()
+        }.apply {
+            minimumHeight = context.dp(48f)
+            setPadding(context.dp(12f), 0, context.dp(12f), 0)
+        }
+        val githubButton = context.button("在 GitHub 查看", style = ButtonStyle.TEXT) {
+            runCatching {
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
+            }.onFailure {
+                Toast.makeText(activity, "此设备未安装可用浏览器", Toast.LENGTH_SHORT).show()
             }
+        }.apply {
+            minimumHeight = context.dp(48f)
+            setPadding(context.dp(12f), 0, context.dp(12f), 0)
         }
-        val githubButton = MaterialButton(context, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
-            text = "GitHub"
-            setOnClickListener {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
-                }
-            }
-        }
-        topButtonRow.addView(ignoreButton)
-        topButtonRow.addView(
+        secondaryRow.addView(ignoreButton)
+        secondaryRow.addView(
             githubButton,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = context.dp(8f)
+                marginStart = context.dp(4f)
             }
         )
-        root.addView(topButtonRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        val bottomButtonRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
-        val cancelButton = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "取消"
-            setOnClickListener {
-                downloadJob?.cancel()
-                dialog?.dismiss()
+        root.addView(
+            secondaryRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(8f)
             }
+        )
+
+        val primaryRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        val updateButton = MaterialButton(context).apply {
-            text = "更新"
+        val cancelButton = context.button("稍后再说", style = ButtonStyle.OUTLINED) {
+            downloadJob?.cancel()
+            dialog?.dismiss()
+        }.apply { minimumHeight = context.dp(48f) }
+        val updateButton = context.button("立即更新", style = ButtonStyle.FILLED) {}.apply {
+            minimumHeight = context.dp(48f)
         }
 
         updateButton.setOnClickListener {
@@ -158,31 +189,36 @@ object UpdateDialog {
             githubButton.isEnabled = false
 
             downloadJob = activity.lifecycleScope.launch {
-                val result = UpdateManager.downloadUpdate(context, release) { bytesRead, totalBytes, speedBps ->
-                    activity.runOnUiThread {
-                        if (totalBytes > 0) {
-                            progressBar.isIndeterminate = false
-                            val percent = ((bytesRead * 100) / totalBytes).toInt().coerceIn(0, 100)
-                            progressBar.progress = percent
-                            val speedStr = formatSpeed(speedBps)
-                            val downloadedStr = formatSize(bytesRead)
-                            val totalStr = formatSize(totalBytes)
-                            progressText.text = "正在下载 $percent% · $speedStr ($downloadedStr / $totalStr)"
-                        } else {
-                            progressBar.isIndeterminate = true
-                            val downloadedStr = formatSize(bytesRead)
-                            val speedStr = formatSpeed(speedBps)
-                            progressText.text = "正在下载 $downloadedStr · $speedStr"
+                val result = try {
+                    UpdateManager.downloadUpdate(activity, release) { bytesRead, totalBytes, speedBps ->
+                        activity.runOnUiThread {
+                            if (activity.isFinishing || activity.isDestroyed || dialog?.isShowing != true) return@runOnUiThread
+                            if (totalBytes > 0) {
+                                progressBar.isIndeterminate = false
+                                val percent = ((bytesRead * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                progressBar.progress = percent
+                                val speedStr = formatSpeed(speedBps)
+                                val downloadedStr = formatSize(bytesRead)
+                                val totalStr = formatSize(totalBytes)
+                                progressText.text = "正在下载 $percent% · $speedStr ($downloadedStr / $totalStr)"
+                            } else {
+                                progressBar.isIndeterminate = true
+                                val downloadedStr = formatSize(bytesRead)
+                                val speedStr = formatSpeed(speedBps)
+                                progressText.text = "正在下载 $downloadedStr · $speedStr"
+                            }
                         }
                     }
+                } catch (_: CancellationException) {
+                    return@launch
                 }
 
                 result.fold(
                     onSuccess = { apkFile ->
                         progressText.text = "下载完成，正在调起安装器…"
-                        val installResult = UpdateManager.installApk(context, apkFile)
+                        val installResult = UpdateManager.installApk(activity, apkFile)
                         installResult.onFailure { err ->
-                            Toast.makeText(context, "调起安装器失败: ${err.message}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(activity, "调起安装器失败: ${err.message}", Toast.LENGTH_LONG).show()
                         }
                         dialog?.dismiss()
                     },
@@ -199,35 +235,33 @@ object UpdateDialog {
             }
         }
 
-        bottomButtonRow.addView(cancelButton)
-        bottomButtonRow.addView(
+        primaryRow.addView(cancelButton)
+        primaryRow.addView(
             updateButton,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = context.dp(12f)
+                marginStart = context.dp(10f)
             }
         )
         root.addView(
-            bottomButtonRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(12f)
-            }
+            primaryRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
         val builtDialog = MaterialAlertDialogBuilder(context)
             .setView(root)
             .setOnDismissListener {
+                if (activeDialog === dialog) activeDialog = null
                 downloadJob?.cancel()
                 onDismiss()
             }
             .create()
 
         dialog = builtDialog
+        activeDialog = builtDialog
         builtDialog.show()
 
-        // Fit dialog width to reasonable size for vehicle / landscape screens
         builtDialog.window?.let { window ->
-            val dm = context.resources.displayMetrics
-            val width = min(context.dp(560f), (dm.widthPixels * 0.9f).toInt())
+            val width = min(context.dp(560f), (dm.widthPixels * 0.92f).toInt())
             window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }

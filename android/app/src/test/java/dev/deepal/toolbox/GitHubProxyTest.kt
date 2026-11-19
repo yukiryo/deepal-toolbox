@@ -3,6 +3,7 @@ package dev.deepal.toolbox
 import dev.deepal.toolbox.update.GitHubProxyManager
 import dev.deepal.toolbox.update.ProxyNode
 import dev.deepal.toolbox.update.ProxySpeedResult
+import dev.deepal.toolbox.update.UpdateManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,13 +14,10 @@ class GitHubProxyTest {
     fun testProxyNodeUrlGeneration() {
         val targetUrl = "https://github-production-release-asset.s3.amazonaws.com/123/file.apk?token=xyz"
 
-        val rawNode = ProxyNode.RAW
-        val rawDownloadUrl = if (rawNode.isRaw) targetUrl else "${rawNode.prefix}$targetUrl"
-        assertEquals(targetUrl, rawDownloadUrl)
+        assertEquals(targetUrl, UpdateManager.buildDownloadUrl(targetUrl, ProxyNode.RAW))
 
         val proxyNode = ProxyNode("ghproxy_net", "ghproxy.net", "https://ghproxy.net/")
-        val proxyDownloadUrl = if (proxyNode.isRaw) targetUrl else "${proxyNode.prefix}$targetUrl"
-        assertEquals("https://ghproxy.net/$targetUrl", proxyDownloadUrl)
+        assertEquals("https://ghproxy.net/$targetUrl", UpdateManager.buildDownloadUrl(targetUrl, proxyNode))
     }
 
     @Test
@@ -36,7 +34,7 @@ class GitHubProxyTest {
             ProxySpeedResult(proxy2, 190L, isAvailable = true)
         )
 
-        val sorted = results.sortedWith(compareBy({ !it.isAvailable }, { it.latencyMs }))
+        val sorted = GitHubProxyManager.sortSpeedResults(results)
 
         assertEquals("ghproxy_net", sorted[0].node.id)
         assertEquals(115L, sorted[0].latencyMs)
@@ -63,7 +61,7 @@ class GitHubProxyTest {
             ProxySpeedResult(rawNode, 320L, isAvailable = true)
         )
 
-        val sorted = results.sortedWith(compareBy({ !it.isAvailable }, { it.latencyMs }))
+        val sorted = GitHubProxyManager.sortSpeedResults(results)
         val best = sorted.firstOrNull { it.isAvailable } ?: results.first { it.node.isRaw }
 
         assertEquals("raw", best.node.id)

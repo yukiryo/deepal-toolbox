@@ -10,14 +10,18 @@ import dev.deepal.toolbox.prefs.ToolboxPreferences
 class ToolboxApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        ToolboxDiagnostics.initialize(applicationContext)
         installCrashDiagnostics()
-        val legacy = ToolboxPreferences.readLegacySnapshot(applicationContext)
+        if (!ToolboxPreferences.isUserUnlocked(applicationContext)) {
+            ToolboxPreferences.recordBootStage(applicationContext, "app_locked_boot")
+            return
+        }
+        ToolboxDiagnostics.initialize(applicationContext)
+        val snapshot = ToolboxPreferences.readSnapshot(applicationContext)
         ToolboxDiagnostics.event(
             module = "app",
             stage = "environment",
             result = DiagnosticResult.SUCCESS,
-            detail = "版本=${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}；Android=${Build.VERSION.SDK_INT}；旧设置已读取：界面=${legacy.displayScalePercent}、后台=${legacy.backgroundEnabled}、开机=${legacy.bootStartEnabled}、横屏=${legacy.landscapeEnabled}、自动缩放=${legacy.autoScaleEnabled}、HUD=${legacy.hudLyricsEnabled}"
+            detail = "版本=${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}；Android=${Build.VERSION.SDK_INT}；配置已读取：界面=${snapshot.displayScalePercent}、后台=${snapshot.backgroundEnabled}、开机=${snapshot.bootStartEnabled}、横屏=${snapshot.landscapeEnabled}、自动缩放=${snapshot.autoScaleEnabled}、HUD=${snapshot.hudLyricsEnabled}"
         )
         ToolboxPreferences.recordBootStage(applicationContext, "app_unlocked")
         val autoScaleRules = ToolboxPreferences.readAutoScaleRules(
@@ -41,12 +45,15 @@ class ToolboxApplication : Application() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
-                ToolboxDiagnostics.eventChain(
-                    "app",
-                    "fatal",
-                    "未捕获异常；线程=${thread.name.take(48)}",
-                    error
-                )
+                if (ToolboxPreferences.isUserUnlocked(applicationContext)) {
+                    ToolboxDiagnostics.flush(500L)
+                    ToolboxDiagnostics.eventChainSync(
+                        "app",
+                        "fatal",
+                        "未捕获异常；线程=${thread.name.take(48)}",
+                        error
+                    )
+                }
             }
             previous?.uncaughtException(thread, error)
         }

@@ -15,6 +15,8 @@ data class AdbState(
 
 object AdbGateway {
     private const val LIBRARY = "libadb.so"
+    @Volatile
+    private var lastSignature = ""
 
     fun state(context: Context): AdbState {
         ToolboxDiagnostics.initialize(context.applicationContext)
@@ -29,10 +31,14 @@ object AdbGateway {
             else -> "内置 ADB 原生程序已就绪；未连接默认 5037 或真实设备"
         }
         val state = AdbState(available, listOf("arm64-v8a", "x86_64"), active, message)
-        ToolboxDiagnostics.event(
-            "adb", "state", DiagnosticResult.SUCCESS,
-            "ABI=$active 原生程序可用=$available；仅做静态检查，不启动设备命令"
-        )
+        val signature = "$active|$available"
+        if (signature != lastSignature) {
+            lastSignature = signature
+            ToolboxDiagnostics.event(
+                "adb", "state", DiagnosticResult.SUCCESS,
+                "ABI=$active 原生程序可用=$available；仅做静态检查，不启动设备命令"
+            )
+        }
         return state
     }
 }

@@ -1,5 +1,6 @@
 package dev.deepal.toolbox.tools
 
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import com.google.android.material.button.MaterialButton
@@ -13,24 +14,32 @@ import dev.deepal.toolbox.apk.ApkModifier
 import dev.deepal.toolbox.apk.ApkOptions
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.ui.BadgeTone
+import dev.deepal.toolbox.ui.ButtonStyle
+import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.addCard
+import dev.deepal.toolbox.ui.TextTone
+import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addPanel
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.checkBox
 import dev.deepal.toolbox.ui.column
-import dev.deepal.toolbox.ui.diagnosticMessage
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
+import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.progress
+import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
+import dev.deepal.toolbox.ui.updateBadge
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +75,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
     private var selectionHint: MaterialTextView? = null
     private var fileInfo: MaterialTextView? = null
     private var status: MaterialTextView? = null
+    private var statusChip: MaterialTextView? = null
     private var progress: LinearProgressIndicator? = null
 
     override lateinit var view: View
@@ -78,37 +88,34 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         val context = activity.uiContext
         val column = context.column()
-        column.addView(context.text("修改APK", TextStyles.HeadlineMedium))
-        context.addSpace(column, 8)
-        column.addView(context.text("选择完整 APK，勾选要修改的项目，再保存或继续安装。", TextStyles.BodyLarge))
-        context.addSpace(column, 24)
+        context.addPageHeader(column, "修改 APK", "选择完整 APK，勾选需要的修改项，再保存或直接跳转安装。")
         val panels = LinearLayout(context).apply {
             orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
 
         val inputColumn = context.column(20)
         inputColumn.addView(context.text("安装包", TextStyles.TitleLarge))
-        context.addSpace(inputColumn, 16)
-        choose = context.button(if (inputUri == null) "选择 APK" else "更换 APK", outlined = true) { chooseApk() }
+        context.addSpace(inputColumn, 14)
+        choose = context.button(if (inputUri == null) "选择 APK" else "更换 APK", style = ButtonStyle.TONAL) { chooseApk() }
         inputColumn.addView(choose, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(inputColumn, 16)
-        fileInfo = context.text(fileText, TextStyles.BodyLarge).apply { setTextIsSelectable(true) }
+        context.addSpace(inputColumn, 12)
+        fileInfo = context.text(fileText, TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
         inputColumn.addView(fileInfo)
-        val inputCard = context.card(inputColumn)
+        val inputCard = context.card(inputColumn, CardStyle.FILLED)
         val inputPanel = context.column(0)
         inputPanel.addView(inputCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(inputPanel, 16)
 
         val modificationColumn = context.column(20)
         modificationColumn.addView(context.text("修改项目", TextStyles.TitleLarge))
-        context.addSpace(modificationColumn, 12)
+        context.addSpace(modificationColumn, 8)
         splitOption = context.checkBox("分屏兼容", enableSplit) { value ->
             if (disposed || isBusy || enableSplit == value) return@checkBox
             enableSplit = value
             optionsChanged()
         }
         modificationColumn.addView(splitOption, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        dpiOption = context.checkBox("加入应用内DPI工具", includeDpi) { value ->
+        dpiOption = context.checkBox("加入应用内 DPI 工具", includeDpi) { value ->
             if (disposed || isBusy || includeDpi == value) return@checkBox
             includeDpi = value
             optionsChanged()
@@ -127,23 +134,22 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
                 dpiText = value
                 optionsChanged()
             }
-            dpiInputBox = dpiInput?.parent as? TextInputLayout
-            context.addSpace(options, 8)
+            dpiInputBox = dpiInput?.parent?.parent as? TextInputLayout ?: dpiInput?.parent as? TextInputLayout
             options.addView(
                 context.text(
-                    "填写 0（跟随系统）或 80–1280 的整数。安装后可在目标应用的 DPI 入口随时调整，仅影响该应用，不改变系统 DPI。",
+                    "填写 0（跟随系统）或 80–1280 的整数。安装后可在目标应用内随时调节，不影响系统 DPI。",
                     TextStyles.BodyMedium
                 )
             )
         }
         modificationColumn.addView(dpiOptions!!, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(modificationColumn, 12)
-        modificationColumn.addView(context.text("未勾选的项目本次不改动，原 APK 已有配置会保留。", TextStyles.BodyMedium))
-        selectionHint = context.text("至少选择一个修改项目。", TextStyles.BodyMedium).apply {
+        modificationColumn.addView(context.text("未勾选项目保持原样，原 APK 已有配置不会改动。", TextStyles.BodyMedium))
+        selectionHint = context.text("请至少勾选一个修改项目。", TextStyles.BodyMedium, TextTone.ERROR).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         modificationColumn.addView(selectionHint)
-        inputPanel.addView(context.card(modificationColumn), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        inputPanel.addView(context.card(modificationColumn, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         val inputPanelParams = if (activity.wideLayout) {
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = context.dp(16f)
@@ -159,30 +165,47 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         panels.addView(inputPanel, inputPanelParams)
 
         val outputColumn = context.column(20)
-        outputColumn.addView(context.text("修改与安装", TextStyles.TitleLarge))
-        context.addSpace(outputColumn, 16)
-        install = context.button("") { buildAndInstall() }
+        val outputHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        outputHeader.addView(
+            context.text("修改与安装", TextStyles.TitleLarge),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        statusChip = context.statusBadge("待选择", BadgeTone.NEUTRAL)
+        outputHeader.addView(statusChip)
+        outputColumn.addView(outputHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(outputColumn, 14)
+        install = context.button("", style = ButtonStyle.FILLED) { buildAndInstall() }
         outputColumn.addView(install, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(outputColumn, 12)
-        build = context.button("", outlined = true) { buildAndSave() }
+        context.addSpace(outputColumn, 10)
+        build = context.button("", style = ButtonStyle.TONAL) { buildAndSave() }
         outputColumn.addView(build, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(outputColumn, 16)
-        status = context.text(statusText, TextStyles.BodyLarge).apply {
+        status = context.text(statusText, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         outputColumn.addView(status)
         context.addSpace(outputColumn, 12)
         progress = context.progress(indeterminate = true)
         outputColumn.addView(progress, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        cancel = context.button("取消操作", outlined = true) { cancel() }.apply { visibility = View.GONE }
+        cancel = context.button("取消操作", style = ButtonStyle.OUTLINED) { cancel() }.apply { visibility = View.GONE }
         context.addSpace(outputColumn, 12)
         outputColumn.addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addPanel(panels, outputColumn, activity.wideLayout, false)
         column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(column, 24)
-        column.addView(context.text("安装前须知", TextStyles.TitleMedium))
-        context.addSpace(column, 8)
-        column.addView(context.text("新包会重新签名。若已安装不同签名的版本，可能需要先备份数据、卸载旧版。分屏效果取决于车机系统和应用本身。", TextStyles.BodyLarge))
+        context.addSpace(column, 20)
+        column.addView(
+            context.noticeCard(
+                "安装前须知",
+                listOf(
+                    "新包会重新签名；若设备上已安装不同签名的版本，需先备份数据并卸载旧版。",
+                    "分屏兼容效果仍取决于车机系统策略及目标应用自身实现。"
+                )
+            ),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
         view = context.scroll(column)
         updateControls()
     }
@@ -197,12 +220,12 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
                 return@chooseApk
             }
             runOperation("读取 APK") {
-                val inspection = ApkModifier.inspect(activity, uri)
+                val inspection = withContext(Dispatchers.IO) { ApkModifier.inspect(activity, uri) }
                 logResult("apk", "inspect", "读取安装包", inspection)
                 val info = inspection.getOrThrow()
                 inputUri = uri
-                inputName = displayName(uri)
-                fileText = "$inputName\n\n${info.entries} 个条目\n清单 ${info.manifestBytes} 字节"
+                inputName = uri.queryDisplayName(activity)
+                fileText = "$inputName\n${info.entries} 个条目 · 清单 ${info.manifestBytes} 字节"
                 statusText = if (info.hasRuntimeDex) {
                     "这个 APK 已包含应用内 DPI 组件，可继续修改所选项目。"
                 } else {
@@ -214,17 +237,13 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         }
     }
 
-    private fun displayName(uri: android.net.Uri): String = runCatching {
-        activity.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "安装包.apk"
-
     private fun buildAndSave() {
         val source = inputUri
         if (source == null || isBusy || disposed || !hasValidOptions()) return
         runOperation("修改并保存") {
             val result = ensureResult(source)
             statusText = "APK 已保存，也可继续安装。"
+            activity.showMessage("修改后的 APK 已保存")
             result
         }
     }
@@ -235,7 +254,8 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         runOperation("修改并安装") {
             val result = ensureResult(source)
             statusText = "修改后的 APK 已准备好。请在安装页确认安装目标。"
-            activity.openInstallFromSplit(result, inputName.removeSuffix(".apk").removeSuffix(".APK") + "-修改.apk")
+            val outputName = inputName.removeSuffix(".apk").removeSuffix(".APK") + "-修改.apk"
+            activity.openInstallFromSplit(result, outputName)
             result
         }
     }
@@ -245,22 +265,26 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         outputUri?.let { return it }
         val name = inputName.removeSuffix(".apk").removeSuffix(".APK") + "-修改.apk"
         statusText = "正在处理并核对安装包…"
+        updateControls()
         return suspendCancellableCoroutine { continuation ->
             activity.saveApk(name) { uri ->
                 if (uri == null) {
-                    continuation.cancel(IllegalStateException("已取消选择输出位置"))
+                    continuation.cancel(CancellationException("已取消选择输出位置"))
                     return@saveApk
                 }
                 val dpi = if (includeDpi) dpiText.toIntOrNull() ?: 0 else null
                 val options = ApkOptions(enableSplit = enableSplit, dpi = dpi)
-                val modifyJob = scope.launch(Dispatchers.IO) {
-                    val result = ApkModifier.modify(activity, source, uri, options)
+                val modifyJob = scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        ApkModifier.modify(activity, source, uri, options)
+                    }
                     logResult("apk", "modify", "制作修改版安装包", result)
+                    if (!continuation.isActive) return@launch
                     if (result.isSuccess) {
                         outputUri = uri
                         continuation.resume(uri)
                     } else {
-                        continuation.cancel(result.exceptionOrNull() ?: IllegalStateException("制作失败"))
+                        continuation.resumeWithException(result.exceptionOrNull() ?: IllegalStateException("制作失败"))
                     }
                 }
                 continuation.invokeOnCancellation {
@@ -277,7 +301,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         updateControls()
         runningJob = scope.launch {
             try {
-                withContext(Dispatchers.IO) { block() }
+                block()
             } catch (error: Throwable) {
                 if (error is CancellationException) {
                     statusText = if (outputUri == null) "已取消，当前 APK 可继续处理。" else "已取消本次操作，修改结果仍可保存或安装。"
@@ -320,10 +344,16 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         build?.isEnabled = !isBusy && inputUri != null && hasValidOptions()
         install?.isEnabled = !isBusy && inputUri != null && hasValidOptions()
         choose?.text = if (inputUri == null) "选择 APK" else "更换 APK"
-        build?.text = if (outputUri == null) "修改并保存APK" else "保存APK"
-        install?.text = if (outputUri == null) "修改并安装" else "安装此APK"
+        build?.text = if (outputUri == null) "修改并保存 APK" else "保存 APK"
+        install?.text = if (outputUri == null) "修改并安装" else "安装此 APK"
         fileInfo?.text = fileText
         status?.text = statusText
+        when {
+            isBusy -> statusChip?.updateBadge("处理中", BadgeTone.ACTIVE)
+            outputUri != null -> statusChip?.updateBadge("已生成", BadgeTone.SUCCESS)
+            inputUri != null -> statusChip?.updateBadge("已就绪", BadgeTone.ACTIVE)
+            else -> statusChip?.updateBadge("待选择", BadgeTone.NEUTRAL)
+        }
         progress?.visibility = if (isBusy) View.VISIBLE else View.GONE
         cancel?.visibility = if (isBusy) View.VISIBLE else View.GONE
     }

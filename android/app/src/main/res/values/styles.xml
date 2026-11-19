@@ -3,16 +3,61 @@
     <style name="Theme.Deepal" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/deepal_primary</item>
         <item name="colorOnPrimary">@color/deepal_on_primary</item>
-        <item name="colorSecondary">@color/deepal_primary</item>
+        <item name="colorPrimaryContainer">@color/deepal_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/deepal_on_primary_container</item>
+        <item name="colorSecondary">@color/deepal_secondary</item>
+        <item name="colorOnSecondary">@color/deepal_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/deepal_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/deepal_on_secondary_container</item>
+        <item name="colorTertiary">@color/deepal_tertiary</item>
+        <item name="colorOnTertiary">@color/deepal_on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/deepal_tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/deepal_on_tertiary_container</item>
         <item name="colorSurface">@color/deepal_surface</item>
         <item name="colorOnSurface">@color/deepal_on_surface</item>
-        <item name="colorSurfaceContainer">@color/deepal_surface_container</item>
+        <item name="colorSurfaceVariant">@color/deepal_surface_variant</item>
         <item name="colorOnSurfaceVariant">@color/deepal_on_surface_variant</item>
+        <item name="colorSurfaceContainerLowest">@color/deepal_surface_container_lowest</item>
+        <item name="colorSurfaceContainerLow">@color/deepal_surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/deepal_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/deepal_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/deepal_surface_container_highest</item>
+        <item name="colorOutline">@color/deepal_outline</item>
+        <item name="colorOutlineVariant">@color/deepal_outline_variant</item>
+        <item name="colorError">@color/deepal_error</item>
+        <item name="colorOnError">@color/deepal_on_error</item>
+        <item name="colorErrorContainer">@color/deepal_error_container</item>
+        <item name="colorOnErrorContainer">@color/deepal_on_error_container</item>
+        <item name="deepalTonalButtonStyle">@style/Widget.Material3.Button.TonalButton</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Deepal.MaterialAlertDialog</item>
+        <item name="navigationViewStyle">@style/Widget.Deepal.NavigationView</item>
         <item name="android:windowBackground">@color/deepal_surface</item>
         <item name="android:statusBarColor">@color/deepal_surface</item>
         <item name="android:navigationBarColor">@color/deepal_surface</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:fontFamily">sans</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+
+    <style name="ThemeOverlay.Deepal.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/deepal_surface_container_high</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.Deepal.Dialog</item>
+    </style>
+
+    <style name="ShapeAppearanceOverlay.Deepal.Dialog" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">28dp</item>
+    </style>
+
+    <style name="ShapeAppearanceOverlay.Deepal.NavIndicator" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">50%</item>
+    </style>
+
+    <style name="Widget.Deepal.NavigationView" parent="Widget.Material3.NavigationView">
+        <item name="itemShapeAppearanceOverlay">@style/ShapeAppearanceOverlay.Deepal.NavIndicator</item>
+        <item name="itemShapeInsetStart">12dp</item>
+        <item name="itemShapeInsetEnd">12dp</item>
+        <item name="itemHorizontalPadding">16dp</item>
     </style>
 </resources>

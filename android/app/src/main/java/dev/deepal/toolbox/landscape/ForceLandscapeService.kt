@@ -1,16 +1,15 @@
 package dev.deepal.toolbox.landscape
 
+import android.app.KeyguardManager
 import android.app.Service
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
@@ -18,6 +17,32 @@ import dev.deepal.toolbox.background.ServiceNotifications
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal object LandscapePolicy {
+    fun shouldApplyOverlay(
+        scope: Int,
+        overlayGranted: Boolean,
+        usageGranted: Boolean,
+        screenUsable: Boolean,
+        targetPackage: String?,
+        foregroundPackage: String?
+    ): Boolean {
+        if (!overlayGranted || !screenUsable) return false
+        if (scope == 0) return true
+        if (!usageGranted || targetPackage.isNullOrBlank()) return false
+        return foregroundPackage == targetPackage
+    }
+}
 
 class ForceLandscapeService : Service() {
     companion object {
@@ -73,8 +98,7 @@ class ForceLandscapeService : Service() {
                     .putExtra(EXTRA_SCOPE, scope)
                     .putExtra(EXTRA_PACKAGE, packageName)
                     .putExtra(EXTRA_LABEL, label)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-                else context.startService(intent)
+                context.startForegroundService(intent)
                 ToolboxDiagnostics.event(
                     "landscape",
                     "start_requested",
@@ -89,21 +113,30 @@ class ForceLandscapeService : Service() {
 
         fun stop(context: Context): Boolean = runCatching {
             ToolboxPreferences.setLandscapeEnabled(context, false)
-            context.startService(Intent(context, ForceLandscapeService::class.java).setAction(ACTION_STOP))
+            context.stopService(Intent(context, ForceLandscapeService::class.java))
             ToolboxDiagnostics.event("landscape", "stop_requested", DiagnosticResult.START, "用户停止横屏监测")
             true
         }.onFailure { error ->
             ToolboxDiagnostics.eventChain("landscape", "stop_requested", "停止横屏服务失败", error)
-            false
         }.getOrDefault(false)
 
         fun usageGranted(context: Context): Boolean = runCatching {
             val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
-            val mode = appOps.checkOpNoThrow(
-                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
-                android.os.Process.myUid(),
-                context.packageName
-            )
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                appOps.unsafeCheckOpNoThrow(
+                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    android.os.Process.myUid(),
+                    context.packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    android.os.Process.myUid(),
+                    context.packageName
+                )
+            }
             mode == android.app.AppOpsManager.MODE_ALLOWED
         }.getOrDefault(false)
 
@@ -123,17 +156,19 @@ class ForceLandscapeService : Service() {
         }.getOrDefault(emptyList())
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var tick: Runnable? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var monitorJob: Job? = null
     private var overlay: View? = null
     private var scope = 0
     private var targetPackage: String? = null
     private var targetLabel: String? = null
     private var lastApplied = false
     private var lastFailure = ""
+    private var lastKnownForeground: String? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            ToolboxPreferences.setLandscapeEnabled(this, false)
             ToolboxDiagnostics.event("landscape", "foreground_stopped", DiagnosticResult.SUCCESS, "收到停止动作")
             finish(startId)
             return START_NOT_STICKY
@@ -161,20 +196,17 @@ class ForceLandscapeService : Service() {
                 target = ForceLandscapeService::class.java,
                 notificationId = NOTIFICATION_ID
             )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
+            ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
             running = true
+            lastKnownForeground = null
             ToolboxDiagnostics.event(
                 "landscape",
                 "foreground_started",
                 DiagnosticResult.SUCCESS,
                 "范围=${if (scope == 1) "指定应用" else "全局"}；权限=已确认"
             )
-            tick?.let(handler::removeCallbacks)
-            tick = Runnable { monitor(startId) }.also { handler.post(it) }
+            monitorJob?.cancel()
+            monitorJob = serviceScope.launch { monitorLoop(startId) }
             START_NOT_STICKY
         } catch (error: Throwable) {
             running = false
@@ -184,38 +216,58 @@ class ForceLandscapeService : Service() {
         }
     }
 
-    private fun monitor(startId: Int) {
-        try {
-            val overlayGranted = Settings.canDrawOverlays(this)
-            val usage = usageGranted(this)
-            val usable = overlayGranted && (scope == 0 || usage)
-            val foreground = if (scope == 1 && usable) foregroundPackage() else null
-            val matches = scope == 0 || (!targetPackage.isNullOrBlank() && foreground == targetPackage)
-            val shouldApply = usable && matches
-            if (shouldApply && !lastApplied) attachOverlay()
-            if (!shouldApply && lastApplied) detachOverlay()
-            val failure = when {
-                !overlayGranted -> "悬浮窗权限已关闭"
-                scope == 1 && !usage -> "使用情况访问已关闭"
-                scope == 1 && targetPackage.isNullOrBlank() -> "未选择目标应用"
-                scope == 1 && foreground == null -> "暂时无法识别前台应用"
-                else -> ""
+    private suspend fun monitorLoop(startId: Int) {
+        while (serviceScope.isActive && running) {
+            try {
+                val overlayGranted = Settings.canDrawOverlays(this)
+                val usage = usageGranted(this)
+                val usable = overlayGranted && (scope == 0 || usage)
+                val screenUsable = isScreenUsable()
+                val foreground = if (scope == 1 && usable && screenUsable) {
+                    withContext(Dispatchers.IO) { foregroundPackage() }
+                } else null
+                val shouldApply = LandscapePolicy.shouldApplyOverlay(
+                    scope = scope,
+                    overlayGranted = overlayGranted,
+                    usageGranted = usage,
+                    screenUsable = screenUsable,
+                    targetPackage = targetPackage,
+                    foregroundPackage = foreground
+                )
+                if (shouldApply && !lastApplied) attachOverlay()
+                if (!shouldApply && lastApplied) detachOverlay()
+                val failure = when {
+                    !overlayGranted -> "悬浮窗权限已关闭"
+                    scope == 1 && !usage -> "使用情况访问已关闭"
+                    scope == 1 && targetPackage.isNullOrBlank() -> "未选择目标应用"
+                    scope == 1 && screenUsable && foreground == null -> "暂时无法识别前台应用"
+                    else -> ""
+                }
+                if (failure != lastFailure && failure.isNotBlank()) {
+                    ToolboxDiagnostics.event("landscape", "permission_state", DiagnosticResult.FAILURE, failure)
+                }
+                lastFailure = failure
+                if (!usable) {
+                    finish(startId)
+                    return
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                ToolboxDiagnostics.eventChain("landscape", "monitor_tick", "横屏轮询异常", error)
+                runCatching { detachOverlay() }
             }
-            if (failure != lastFailure && failure.isNotBlank()) {
-                ToolboxDiagnostics.event("landscape", "permission_state", DiagnosticResult.FAILURE, failure)
-            }
-            lastFailure = failure
-            if (usable) {
-                tick?.let { handler.postDelayed(it, TICK_MS) }
-            } else {
-                finish(startId)
-            }
-        } catch (error: Throwable) {
-            ToolboxDiagnostics.eventChain("landscape", "monitor_tick", "横屏轮询异常", error)
-            runCatching { detachOverlay() }
-            tick?.let { handler.postDelayed(it, TICK_MS) }
+            delay(TICK_MS)
         }
     }
+
+    private fun isScreenUsable(): Boolean = runCatching {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val interactive = power?.isInteractive ?: true
+        val locked = keyguard?.isKeyguardLocked ?: false
+        interactive && !locked
+    }.getOrDefault(true)
 
     private fun attachOverlay() {
         if (overlay != null) return
@@ -258,16 +310,36 @@ class ForceLandscapeService : Service() {
     private fun foregroundPackage(): String? = runCatching {
         val manager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val end = System.currentTimeMillis()
-        val begin = end - 10_000L
-        manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, begin, end)
-            .maxByOrNull { it.lastTimeUsed }
+        val eventBegin = end - 60_000L
+        val events = manager.queryEvents(eventBegin, end)
+        val event = UsageEvents.Event()
+        var latestResumed: String? = null
+        var latestTimestamp = -1L
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            @Suppress("DEPRECATION")
+            val isForeground = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+            if (isForeground && event.timeStamp >= latestTimestamp && !event.packageName.isNullOrBlank()) {
+                latestTimestamp = event.timeStamp
+                latestResumed = event.packageName
+            }
+        }
+        val detected = latestResumed ?: manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, end - 30_000L, end)
+            ?.filter { it.lastTimeUsed > 0L }
+            ?.maxByOrNull { it.lastTimeUsed }
             ?.packageName
+        if (!detected.isNullOrBlank()) {
+            lastKnownForeground = detected
+        }
+        lastKnownForeground
     }.onFailure { error ->
         ToolboxDiagnostics.eventChain("landscape", "foreground_query", "读取前台应用失败", error)
-    }.getOrNull()
+    }.getOrElse { lastKnownForeground }
 
     override fun onDestroy() {
-        tick?.let(handler::removeCallbacks)
+        monitorJob?.cancel()
+        serviceScope.cancel()
         detachOverlay()
         running = false
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -278,7 +350,7 @@ class ForceLandscapeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun finish(startId: Int) {
-        tick?.let(handler::removeCallbacks)
+        monitorJob?.cancel()
         detachOverlay()
         running = false
         stopForeground(STOP_FOREGROUND_REMOVE)

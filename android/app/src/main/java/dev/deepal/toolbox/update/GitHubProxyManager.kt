@@ -3,9 +3,12 @@ package dev.deepal.toolbox.update
 import android.content.Context
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -52,27 +55,33 @@ object GitHubProxyManager {
     fun findNodeById(context: Context, id: String): ProxyNode? =
         getAllConfiguredNodes(context).find { it.id == id }
 
+    fun sortSpeedResults(results: List<ProxySpeedResult>): List<ProxySpeedResult> =
+        results.sortedWith(compareBy({ !it.isAvailable }, { it.latencyMs }))
+
     suspend fun testNodeSpeed(node: ProxyNode, timeoutMs: Int = 2500): ProxySpeedResult =
         withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
             val testUrl = if (node.isRaw) "https://api.github.com" else node.prefix
-            val startTime = System.currentTimeMillis()
+            val startNanos = System.nanoTime()
             var isAvailable = false
             var latency = -1L
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(testUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
+                    requestMethod = if (node.isRaw) "HEAD" else "GET"
                     connectTimeout = timeoutMs
                     readTimeout = timeoutMs
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "DeepalToolbox-Updater")
                 }
                 val code = conn.responseCode
-                val elapsed = System.currentTimeMillis() - startTime
+                val elapsed = (System.nanoTime() - startNanos) / 1_000_000L
                 if (code in 200..399 && elapsed <= timeoutMs) {
                     isAvailable = true
-                    latency = elapsed
+                    latency = elapsed.coerceAtLeast(1L)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 isAvailable = false
                 latency = -1L
@@ -88,10 +97,12 @@ object GitHubProxyManager {
                 val cached = UpdatePreferences.getCachedSpeedTest(context)
                 if (cached != null) {
                     val nodes = getAllConfiguredNodes(context)
-                    return@withContext nodes.map { node ->
-                        val latency = cached.latencies[node.id] ?: -1L
-                        ProxySpeedResult(node, latency, latency > 0)
-                    }.sortedWith(compareBy({ !it.isAvailable }, { it.latencyMs }))
+                    return@withContext sortSpeedResults(
+                        nodes.map { node ->
+                            val latency = cached.latencies[node.id] ?: -1L
+                            ProxySpeedResult(node, latency, latency > 0)
+                        }
+                    )
                 }
             }
 
@@ -101,7 +112,7 @@ object GitHubProxyManager {
                 async { testNodeSpeed(node) }
             }
             val results = deferred.awaitAll()
-            val sorted = results.sortedWith(compareBy({ !it.isAvailable }, { it.latencyMs }))
+            val sorted = sortSpeedResults(results)
 
             val latenciesMap = results.associate { it.node.id to it.latencyMs }
             val best = sorted.firstOrNull { it.isAvailable } ?: results.firstOrNull { it.node.isRaw } ?: results.first()

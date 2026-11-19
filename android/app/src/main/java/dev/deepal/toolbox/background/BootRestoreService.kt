@@ -1,11 +1,10 @@
 package dev.deepal.toolbox.background
 
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -23,20 +22,33 @@ class BootRestoreService : Service() {
         const val ACTION_STOP = "dev.deepal.toolbox.boot.STOP"
         private const val NOTIFICATION_ID = 4301
         private const val RESTORE_DELAY_MS = 1_500L
+        private const val UNLOCK_POLL_MS = 1_500L
         private const val AUTOSCALE_RETRY_MS = 3_000L
         private const val AUTOSCALE_WAIT_LIMIT_MS = 5 * 60_000L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         fun request(context: Context, action: String) {
             val intent = Intent(context, BootRestoreService::class.java).setAction(ACTION_START)
             intent.putExtra("signal", action)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-            else context.startService(intent)
+            context.startForegroundService(intent)
         }
 
         fun stop(context: Context) {
-            ToolboxPreferences.markCurrentBootSkipped(context)
-            ToolboxPreferences.recordLiveStatus(context, "本次开机自动恢复已手动停止。")
-            context.startService(Intent(context, BootRestoreService::class.java).setAction(ACTION_STOP))
+            runCatching {
+                ToolboxPreferences.markCurrentBootSkipped(context)
+                if (ToolboxPreferences.isUserUnlocked(context)) {
+                    ToolboxPreferences.recordLiveStatus(context, "本次开机自动恢复已手动停止。")
+                    ToolboxDiagnostics.event("boot-start", "stop_requested", DiagnosticResult.START, "用户停止本次开机恢复")
+                }
+                context.stopService(Intent(context, BootRestoreService::class.java))
+            }.onFailure { error ->
+                if (ToolboxPreferences.isUserUnlocked(context)) {
+                    ToolboxDiagnostics.eventChain("boot-start", "stop_requested", "停止开机恢复服务失败", error)
+                }
+            }
         }
     }
 
@@ -49,12 +61,23 @@ class BootRestoreService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            ToolboxDiagnostics.event("boot-start", "manual_stop", DiagnosticResult.SUCCESS, "用户停止本次开机恢复")
+            ToolboxPreferences.markCurrentBootSkipped(this)
+            if (ToolboxPreferences.isUserUnlocked(this)) {
+                ToolboxPreferences.recordLiveStatus(this, "本次开机自动恢复已手动停止。")
+                ToolboxDiagnostics.event("boot-start", "manual_stop", DiagnosticResult.SUCCESS, "用户停止本次开机恢复")
+            }
+            finish(startId)
+            return START_NOT_STICKY
+        }
+        if (!ToolboxPreferences.shouldStartThisBoot(this)) {
             finish(startId)
             return START_NOT_STICKY
         }
         return try {
-            ToolboxDiagnostics.initialize(applicationContext)
+            val unlocked = ToolboxPreferences.isUserUnlocked(this)
+            if (unlocked) {
+                ToolboxDiagnostics.initialize(applicationContext)
+            }
             ServiceNotifications.ensureChannel(
                 this,
                 ServiceNotifications.BOOT_CHANNEL,
@@ -65,30 +88,50 @@ class BootRestoreService : Service() {
                 context = this,
                 channel = ServiceNotifications.BOOT_CHANNEL,
                 title = "正在恢复工具箱设置",
-                text = "按上次开启状态恢复后台、横屏和自动缩放",
+                text = if (unlocked) "按上次开启状态恢复后台、横屏和自动缩放" else "等待设备解锁后恢复已开启的功能",
                 stopAction = ACTION_STOP,
                 target = BootRestoreService::class.java,
-                notificationId = NOTIFICATION_ID
+                notificationId = NOTIFICATION_ID,
+                stopLabel = "停止本次等待",
+                extraAction = if (unlocked) buildShizukuAction() else null
             )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            ToolboxPreferences.recordBootStage(this, "service_foreground")
+            ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
+            isRunning = true
+            ToolboxPreferences.recordBootStage(this, if (unlocked) "service_foreground" else "foreground_waiting_unlock")
             val signal = intent?.getStringExtra("signal").orEmpty()
-            ToolboxDiagnostics.event("boot-start", "restore_requested", DiagnosticResult.START, "启动信号=$signal")
+            if (unlocked) {
+                ToolboxDiagnostics.event("boot-start", "restore_requested", DiagnosticResult.START, "启动信号=$signal")
+            }
             restoreRunnable?.let(handler::removeCallbacks)
-            restoreRunnable = Runnable { restore(signal, startId) }.also {
+            restoreRunnable = Runnable { awaitUnlockAndRestore(signal, startId) }.also {
                 handler.postDelayed(it, RESTORE_DELAY_MS)
             }
             START_STICKY
         } catch (error: Throwable) {
-            ToolboxDiagnostics.eventChain("boot-start", "foreground_started", "开机恢复前台服务失败", error)
+            if (ToolboxPreferences.isUserUnlocked(this)) {
+                ToolboxDiagnostics.eventChain("boot-start", "foreground_started", "开机恢复前台服务失败", error)
+            }
             ToolboxPreferences.recordBootStage(this, "service_foreground_failed")
             finish(startId)
             START_NOT_STICKY
         }
+    }
+
+    private fun awaitUnlockAndRestore(signal: String, startId: Int) {
+        if (!ToolboxPreferences.shouldStartThisBoot(this)) {
+            finish(startId)
+            return
+        }
+        if (!ToolboxPreferences.isUserUnlocked(this)) {
+            ToolboxPreferences.recordBootStage(this, "foreground_waiting_unlock")
+            restoreRunnable?.let(handler::removeCallbacks)
+            restoreRunnable = Runnable { awaitUnlockAndRestore(signal, startId) }.also {
+                handler.postDelayed(it, UNLOCK_POLL_MS)
+            }
+            return
+        }
+        ToolboxDiagnostics.initialize(applicationContext)
+        restore(signal, startId)
     }
 
     private fun restore(signal: String, startId: Int) {
@@ -96,7 +139,7 @@ class BootRestoreService : Service() {
         val results = mutableListOf<String>()
         var waitForAutoScale = false
         try {
-            val legacy = ToolboxPreferences.readLegacySnapshot(this)
+            val snapshot = ToolboxPreferences.readSnapshot(this)
             if (!ToolboxPreferences.shouldStartThisBoot(this)) {
                 ToolboxPreferences.recordLiveStatus(this, "开机自动恢复已关闭或本次已手动停止。")
                 results += "恢复被用户设置阻止"
@@ -104,22 +147,22 @@ class BootRestoreService : Service() {
                 finish(startId)
                 return
             }
-            if (legacy.backgroundEnabled) {
+            if (snapshot.backgroundEnabled) {
                 BackgroundProtectionService.start(this)
                 results += "保持后台=已请求"
             }
-            if (legacy.landscapeEnabled) {
+            if (snapshot.landscapeEnabled) {
                 ForceLandscapeService.start(
                     this,
-                    legacy.landscapeScope,
-                    legacy.landscapePackage,
-                    legacy.landscapeLabel,
+                    snapshot.landscapeScope,
+                    snapshot.landscapePackage,
+                    snapshot.landscapeLabel,
                     persist = false
                 )
                 results += "横屏=已请求"
             }
-            if (legacy.bootAutoScaleDesired) {
-                val rules = legacy.autoScaleRules
+            if (snapshot.bootAutoScaleDesired) {
+                val rules = snapshot.autoScaleRules
                 if (rules.isEmpty()) {
                     results += "自动缩放=无已保存应用，跳过"
                 } else {
@@ -134,7 +177,7 @@ class BootRestoreService : Service() {
                     }
                 }
             }
-            if (legacy.hudLyricsEnabled) {
+            if (snapshot.hudLyricsEnabled) {
                 val restored = HudGateway.restore(this)
                 results += if (restored) "HUD 歌词桥=已请求" else "HUD 歌词桥=等待权限或未启用"
             }
@@ -143,6 +186,7 @@ class BootRestoreService : Service() {
                 this,
                 if (waitForAutoScale) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
             )
+            ToolboxPreferences.boot(this).edit().putString("lastReport", summary).apply()
             ToolboxPreferences.recordBootStage(this, if (waitForAutoScale) "autoscale_waiting" else "restore_completed")
             ToolboxDiagnostics.event(
                 "boot-start",
@@ -268,12 +312,27 @@ class BootRestoreService : Service() {
             text = text,
             stopAction = ACTION_STOP,
             target = BootRestoreService::class.java,
-            notificationId = NOTIFICATION_ID
+            notificationId = NOTIFICATION_ID,
+            stopLabel = "停止本次等待",
+            extraAction = buildShizukuAction()
         )
         runCatching {
             getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
         }
     }
+
+    private fun buildShizukuAction(): Pair<String, PendingIntent>? = runCatching {
+        val shizukuIntent = packageManager?.getLaunchIntentForPackage(ToolboxPreferences.SHIZUKU_PACKAGE)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            ?: return@runCatching null
+        val pending = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID + 2,
+            shizukuIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        "打开 Shizuku" to pending
+    }.getOrNull()
 
     private fun cancelAutoScaleWait() {
         autoScaleWaitRunnable?.let(handler::removeCallbacks)
@@ -281,16 +340,20 @@ class BootRestoreService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
         cancelAutoScaleWait()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        ToolboxDiagnostics.event("boot-start", "service_stopped", DiagnosticResult.SUCCESS, "开机恢复服务结束")
+        if (ToolboxPreferences.isUserUnlocked(this)) {
+            ToolboxDiagnostics.event("boot-start", "service_stopped", DiagnosticResult.SUCCESS, "开机恢复服务结束")
+        }
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun finish(startId: Int) {
+        isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
         restoreRunnable = null
         cancelAutoScaleWait()

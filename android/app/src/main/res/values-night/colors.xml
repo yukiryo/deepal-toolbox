@@ -1,9 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- MD3 Dark Tonal Palette (Seed: Deepal Blue #315DA8) -->
     <color name="deepal_primary">#AAC7FF</color>
     <color name="deepal_on_primary">#003064</color>
+    <color name="deepal_primary_container">#0E458E</color>
+    <color name="deepal_on_primary_container">#D8E2FF</color>
+
+    <color name="deepal_secondary">#BEC6DC</color>
+    <color name="deepal_on_secondary">#283041</color>
+    <color name="deepal_secondary_container">#3E4759</color>
+    <color name="deepal_on_secondary_container">#DAE2F9</color>
+
+    <color name="deepal_tertiary">#DDBCE0</color>
+    <color name="deepal_on_tertiary">#3F2844</color>
+    <color name="deepal_tertiary_container">#573E5C</color>
+    <color name="deepal_on_tertiary_container">#FAD8FD</color>
+
     <color name="deepal_surface">#111318</color>
     <color name="deepal_on_surface">#E2E2E9</color>
-    <color name="deepal_surface_container">#1D2026</color>
+    <color name="deepal_surface_variant">#44474F</color>
     <color name="deepal_on_surface_variant">#C4C6D0</color>
+    <color name="deepal_surface_container_lowest">#0C0E13</color>
+    <color name="deepal_surface_container_low">#191C22</color>
+    <color name="deepal_surface_container">#1D2026</color>
+    <color name="deepal_surface_container_high">#282A30</color>
+    <color name="deepal_surface_container_highest">#32353B</color>
+
+    <color name="deepal_outline">#8E9099</color>
+    <color name="deepal_outline_variant">#44474F</color>
+
+    <color name="deepal_error">#FFB4AB</color>
+    <color name="deepal_on_error">#690005</color>
+    <color name="deepal_error_container">#93000A</color>
+    <color name="deepal_on_error_container">#FFDAD6</color>
+
+    <!-- Harmonized Semantic Status Tokens -->
+    <color name="deepal_success_container">#183D28</color>
+    <color name="deepal_on_success_container">#B8F0CB</color>
+    <color name="deepal_warning_container">#4D3500</color>
+    <color name="deepal_on_warning_container">#FFDEA0</color>
 </resources>

@@ -1,32 +1,61 @@
 package dev.deepal.toolbox.background
 
+import android.app.ActivityManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.SystemClock
 import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 class BackgroundProtectionService : Service() {
     companion object {
         const val ACTION_START = "dev.deepal.toolbox.background.START"
         const val ACTION_STOP = "dev.deepal.toolbox.background.STOP"
         private const val NOTIFICATION_ID = 4201
+        private const val MAINTENANCE_INTERVAL_MS = 5_000L
+        private const val AUTOSCALE_REAPPLY_COOLDOWN_MS = 60_000L
+        private const val AUTOSCALE_BOOT_RETRY_COOLDOWN_MS = 30_000L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var isTaskHidden: Boolean? = null
+            private set
+
+        fun ensureStarted(context: Context) {
+            val enabled = ToolboxPreferences.background(context).getBoolean("enabled", false)
+            if (!enabled) {
+                reconcileTaskVisibility(context)
+                return
+            }
+            if (!isRunning) {
+                start(context)
+            } else {
+                reconcileTaskVisibility(context)
+            }
+        }
 
         fun start(context: Context) {
             runCatching {
                 ToolboxPreferences.setBackgroundEnabled(context, true)
                 val intent = Intent(context, BackgroundProtectionService::class.java).setAction(ACTION_START)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-                else context.startService(intent)
+                context.startForegroundService(intent)
                 ToolboxDiagnostics.event("background", "start_requested", DiagnosticResult.START, "用户开启保持后台")
             }.onFailure { error ->
                 ToolboxDiagnostics.eventChain("background", "start_requested", "无法请求保持后台", error)
@@ -34,50 +63,107 @@ class BackgroundProtectionService : Service() {
         }
 
         fun stop(context: Context) {
-            ToolboxPreferences.setBackgroundEnabled(context, false)
-            context.startService(
-                Intent(context, BackgroundProtectionService::class.java).setAction(ACTION_STOP)
-            )
-            ToolboxDiagnostics.event("background", "stop_requested", DiagnosticResult.START, "用户停止保持后台")
+            runCatching {
+                ToolboxPreferences.setBackgroundEnabled(context, false)
+                setTaskHidden(context, false)
+                context.stopService(Intent(context, BackgroundProtectionService::class.java))
+                ToolboxDiagnostics.event("background", "stop_requested", DiagnosticResult.START, "用户停止保持后台")
+            }.onFailure { error ->
+                ToolboxDiagnostics.eventChain("background", "stop_requested", "停止保持后台失败", error)
+            }
+        }
+
+        fun reconcileTaskVisibility(context: Context) {
+            val shouldHide = ToolboxPreferences.background(context).getBoolean("enabled", false) && isRunning
+            setTaskHidden(context, shouldHide)
+        }
+
+        internal fun setTaskHidden(context: Context, hidden: Boolean) {
+            runCatching {
+                val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    ?: return@runCatching
+                val tasks = manager.appTasks
+                var updated = 0
+                tasks?.forEach { task ->
+                    runCatching {
+                        task.setExcludeFromRecents(hidden)
+                        updated++
+                    }
+                }
+                if (updated > 0 && isTaskHidden != hidden) {
+                    isTaskHidden = hidden
+                    ToolboxDiagnostics.event(
+                        "background",
+                        "task_visibility",
+                        DiagnosticResult.SUCCESS,
+                        if (hidden) "后台卡片已隐藏（任务数=$updated）" else "后台卡片已恢复显示（任务数=$updated）"
+                    )
+                }
+            }.onFailure { error ->
+                ToolboxDiagnostics.eventChain("background", "task_visibility", "更新后台卡片状态失败", error)
+            }
         }
     }
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var maintenanceJob: Job? = null
     @Volatile
     private var running = false
     private var lastAutoScaleReapplyAt = 0L
-    private val diagnosticsHandler = Handler(Looper.getMainLooper())
-    private val maintenancePump = object : Runnable {
-        override fun run() {
-            if (!running) return
-            if (ToolboxPreferences.autoScaleBootDesired(this@BackgroundProtectionService)) {
-                val rules = ToolboxPreferences.readAutoScaleRules(
-                    ToolboxPreferences.autoScale(this@BackgroundProtectionService)
-                )
-                if (rules.isNotEmpty()) {
-                    val state = AutoScaleController.state(this@BackgroundProtectionService)
-                    val now = SystemClock.elapsedRealtime()
-                    if (state.capabilityAvailable && !state.enabled &&
-                        now - lastAutoScaleReapplyAt >= 60_000L
-                    ) {
-                        lastAutoScaleReapplyAt = now
-                        AutoScaleController.setEnabled(this@BackgroundProtectionService, true)
-                    } else if (!state.capabilityAvailable) {
-                        AutoScaleController.bootRetry(this@BackgroundProtectionService)
+    private var lastBootRetryAt = 0L
+
+    private fun startMaintenanceLoop() {
+        maintenanceJob?.cancel()
+        maintenanceJob = serviceScope.launch {
+            while (isActive && running) {
+                delay(MAINTENANCE_INTERVAL_MS)
+                if (!running) break
+                runCatching { runMaintenanceTick() }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        ToolboxDiagnostics.eventChain("background", "maintenance", "后台维护巡检异常", error)
                     }
+            }
+        }
+    }
+
+    private fun runMaintenanceTick() {
+        if (ToolboxPreferences.autoScaleBootDesired(this)) {
+            val rules = ToolboxPreferences.readAutoScaleRules(ToolboxPreferences.autoScale(this))
+            if (rules.isNotEmpty()) {
+                val state = AutoScaleController.state(this)
+                val now = SystemClock.elapsedRealtime()
+                if (state.capabilityAvailable && !state.enabled &&
+                    now - lastAutoScaleReapplyAt >= AUTOSCALE_REAPPLY_COOLDOWN_MS
+                ) {
+                    lastAutoScaleReapplyAt = now
+                    AutoScaleController.setEnabled(this, true)
+                } else if (!state.capabilityAvailable &&
+                    now - lastBootRetryAt >= AUTOSCALE_BOOT_RETRY_COOLDOWN_MS
+                ) {
+                    lastBootRetryAt = now
+                    AutoScaleController.bootRetry(this)
                 }
             }
-            if (ToolboxPreferences.hudLyrics(this@BackgroundProtectionService).getBoolean("enabled", false)) {
-                val state = HudGateway.state(this@BackgroundProtectionService)
-                if (state.enabled && state.notificationAccess && !state.running) {
-                    HudGateway.ensure(this@BackgroundProtectionService)
-                }
+        }
+        if (ToolboxPreferences.hudLyrics(this).getBoolean("enabled", false)) {
+            val state = HudGateway.state(this)
+            if (state.enabled && state.notificationAccess && !state.running) {
+                HudGateway.ensure(this)
             }
-            diagnosticsHandler.postDelayed(this, 5_000L)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP || !ToolboxPreferences.background(this).getBoolean("enabled", false)) {
+        if (intent?.action == ACTION_STOP) {
+            ToolboxPreferences.setBackgroundEnabled(this, false)
+            setTaskHidden(this, false)
+            ToolboxDiagnostics.event("background", "stop_action", DiagnosticResult.SUCCESS, "从通知栏停止保持后台")
+            finish(startId)
+            return START_NOT_STICKY
+        }
+        if (!ToolboxPreferences.background(this).getBoolean("enabled", false)) {
+            setTaskHidden(this, false)
             finish(startId)
             return START_NOT_STICKY
         }
@@ -97,14 +183,11 @@ class BackgroundProtectionService : Service() {
                 target = BackgroundProtectionService::class.java,
                 notificationId = NOTIFICATION_ID
             )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
+            ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
             running = true
-            diagnosticsHandler.removeCallbacks(maintenancePump)
-            diagnosticsHandler.postDelayed(maintenancePump, 5_000L)
+            isRunning = true
+            setTaskHidden(this, true)
+            startMaintenanceLoop()
             ToolboxDiagnostics.event(
                 "background",
                 "foreground_started",
@@ -114,6 +197,8 @@ class BackgroundProtectionService : Service() {
             START_STICKY
         } catch (error: Throwable) {
             running = false
+            isRunning = false
+            setTaskHidden(this, false)
             ToolboxDiagnostics.eventChain("background", "foreground_started", "前台服务启动失败", error)
             finish(startId)
             START_NOT_STICKY
@@ -128,7 +213,10 @@ class BackgroundProtectionService : Service() {
     override fun onDestroy() {
         val wasRunning = running
         running = false
-        diagnosticsHandler.removeCallbacks(maintenancePump)
+        isRunning = false
+        setTaskHidden(this, false)
+        maintenanceJob?.cancel()
+        serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         ToolboxDiagnostics.event(
             "background",
@@ -142,6 +230,9 @@ class BackgroundProtectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun finish(startId: Int) {
+        running = false
+        isRunning = false
+        maintenanceJob?.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
     }

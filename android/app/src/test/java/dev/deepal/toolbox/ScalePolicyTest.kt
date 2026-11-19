@@ -1,25 +1,40 @@
 package dev.deepal.toolbox
 
+import dev.deepal.toolbox.tools.AutoScaleDetent
+import dev.deepal.toolbox.tools.AutoScaleDetentState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScalePolicyTest {
-    private fun snap(value: Float, previous: Int): Int {
-        val markers = intArrayOf(25, 50, 100, 150, 200)
-        val nearest = markers.minByOrNull { kotlin.math.abs(value - it) } ?: value.toInt()
-        val damped = if (nearest != previous && kotlin.math.abs(value - nearest) <= 2f) nearest else value.toInt()
-        return damped.coerceIn(25, 200)
-    }
-
     @Test
     fun scaleStaysWithinRange() {
-        assertEquals(25, snap(10f, 25))
-        assertEquals(200, snap(240f, 200))
+        assertEquals(25, AutoScaleDetent.normalize(10f))
+        assertEquals(200, AutoScaleDetent.normalize(240f))
+        assertEquals(125, AutoScaleDetent.normalize(124.6f))
     }
 
     @Test
     fun commonRatiosAreDamped() {
-        assertEquals(100, snap(101f, 75))
-        assertEquals(123, snap(123f, 100))
+        val state = AutoScaleDetentState(75f)
+        val captured = state.advance(99f)
+        assertEquals(100, captured.percent)
+        assertTrue(captured.click)
+
+        val held = state.advance(102f)
+        assertEquals(100, held.percent)
+        assertFalse(held.click)
+
+        val released = state.advance(103f)
+        assertEquals(103, released.percent)
+        assertFalse(released.click)
+    }
+
+    @Test
+    fun detectsCrossingCommonMarkers() {
+        assertTrue(AutoScaleDetent.crossesCommon(95, 105))
+        assertTrue(AutoScaleDetent.crossesCommon(155, 145))
+        assertFalse(AutoScaleDetent.crossesCommon(105, 120))
     }
 }

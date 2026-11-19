@@ -4,10 +4,16 @@ plugins {
 }
 
 val signingFile = rootProject.file("../work/tools/android-app-signing/signing.json")
-val signingValues = signingFile.readText()
-val releaseStoreFile = file(Regex("\"KeyStore\"\\s*:\\s*\"([^\"]+)\"").find(signingValues)!!.groupValues[1].replace("\\\\", "\\"))
-val releaseStorePassword = Regex("\"Password\"\\s*:\\s*\"([^\"]+)\"").find(signingValues)!!.groupValues[1]
-val releaseKeyAlias = Regex("\"Alias\"\\s*:\\s*\"([^\"]+)\"").find(signingValues)!!.groupValues[1]
+val signingValues = if (signingFile.isFile) signingFile.readText() else null
+val releaseStoreFile = signingValues?.let {
+    file(Regex("\"KeyStore\"\\s*:\\s*\"([^\"]+)\"").find(it)!!.groupValues[1].replace("\\\\", "\\"))
+}
+val releaseStorePassword = signingValues?.let {
+    Regex("\"Password\"\\s*:\\s*\"([^\"]+)\"").find(it)!!.groupValues[1]
+}
+val releaseKeyAlias = signingValues?.let {
+    Regex("\"Alias\"\\s*:\\s*\"([^\"]+)\"").find(it)!!.groupValues[1]
+}
 
 android {
     namespace = "dev.deepal.toolbox"
@@ -17,23 +23,25 @@ android {
         applicationId = "dev.deepal.toolbox"
         minSdk = 26
         targetSdk = 36
-        versionCode = 41
-        versionName = "0.5.6"
+        versionCode = 42
+        versionName = "0.5.7"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = releaseStoreFile
-            storePassword = releaseStorePassword
-            keyAlias = releaseKeyAlias
-            keyPassword = releaseStorePassword
-            storeType = "PKCS12"
-            enableV1Signing = false
-            enableV2Signing = true
-            enableV3Signing = true
+        if (releaseStoreFile != null && releaseStorePassword != null && releaseKeyAlias != null) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseStorePassword
+                storeType = "PKCS12"
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
@@ -43,7 +51,7 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
@@ -72,10 +80,8 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.drawerlayout:drawerlayout:1.2.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.2.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     implementation(files("../deps/shizuku/api-13.1.5.aar"))

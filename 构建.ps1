@@ -19,6 +19,7 @@ $env:JAVA_HOME = $javaSdk
 $env:ANDROID_HOME = $androidSdk
 $env:ANDROID_SDK_ROOT = $androidSdk
 $env:GRADLE_USER_HOME = $gradleHome
+$env:PATH = (($env:PATH -split ';') | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ }) -join ';'
 Push-Location -LiteralPath (Join-Path $projectRoot 'android')
 try {
     switch ($Target) {

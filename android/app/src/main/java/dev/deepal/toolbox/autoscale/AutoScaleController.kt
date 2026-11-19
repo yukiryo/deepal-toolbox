@@ -13,11 +13,7 @@ data class AutoScaleRule(
     val packageName: String,
     val label: String,
     val percent: Int
-) {
-    val scalePercent: Int get() = percent
-}
-
-typealias LegacyAutoScaleRule = AutoScaleRule
+)
 
 data class AutoScaleState(
     val supported: Boolean,
@@ -34,7 +30,6 @@ data class AutoScaleState(
 
 object AutoScaleController {
     private const val MODULE = "autoscale"
-    private const val PREFS = "shizuku-auto-scale-v1"
 
     fun state(context: Context): AutoScaleState {
         ToolboxDiagnostics.initialize(context.applicationContext)
@@ -179,5 +174,5 @@ object AutoScaleController {
         ToolboxPreferences.rulesToJson(rules)
 
     private fun readSavedRules(context: Context): List<AutoScaleRule> =
-        ToolboxPreferences.readAutoScaleRules(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
+        ToolboxPreferences.readAutoScaleRules(ToolboxPreferences.autoScale(context))
 }

@@ -27,31 +27,19 @@ class UpdateManagerTest {
 
     @Test
     fun testPeriodicCheckInterval() {
-        val intervalMillis = 6 * 3600 * 1000L
         val now = 1700000000000L
 
-        val recentCheck = now - (3 * 3600 * 1000L) // 3 hours ago
-        assertFalse(now - recentCheck >= intervalMillis)
-
-        val pastCheck = now - (6 * 3600 * 1000L) // exactly 6 hours ago
-        assertTrue(now - pastCheck >= intervalMillis)
-
-        val oldCheck = now - (10 * 3600 * 1000L) // 10 hours ago
-        assertTrue(now - oldCheck >= intervalMillis)
-
-        val zeroCheck = 0L // Never checked
-        assertTrue(now - zeroCheck >= intervalMillis)
+        assertFalse(UpdateManager.shouldCheckPeriodic(now, now - (3 * 3600 * 1000L)))
+        assertTrue(UpdateManager.shouldCheckPeriodic(now, now - (6 * 3600 * 1000L)))
+        assertTrue(UpdateManager.shouldCheckPeriodic(now, now - (10 * 3600 * 1000L)))
+        assertTrue(UpdateManager.shouldCheckPeriodic(now, 0L))
     }
 
     @Test
     fun testIgnoredVersionMatching() {
-        val ignored = "0.5.6"
-        val remoteTag1 = "v0.5.6"
-        val remoteClean1 = remoteTag1.removePrefix("v").removePrefix("V").trim()
-        assertTrue(ignored == remoteClean1 || ignored == remoteTag1)
-
-        val remoteTag2 = "v0.5.7"
-        val remoteClean2 = remoteTag2.removePrefix("v").removePrefix("V").trim()
-        assertFalse(ignored == remoteClean2 || ignored == remoteTag2)
+        assertTrue(UpdateManager.isVersionIgnored("0.5.6", "v0.5.6"))
+        assertTrue(UpdateManager.isVersionIgnored("v0.5.6", "0.5.6"))
+        assertFalse(UpdateManager.isVersionIgnored("0.5.6", "v0.5.7"))
+        assertFalse(UpdateManager.isVersionIgnored("", "v0.5.7"))
     }
 }
