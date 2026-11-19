@@ -1,6 +1,7 @@
 package dev.deepal.toolbox.hud;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 
@@ -18,6 +19,7 @@ public final class LyricCatalogTests {
         parsesNeteaseSearchAndLyrics();
         parsesQqSearchAndDecodesLyrics();
         parsesKugouSearchAndLyrics();
+        prioritizesDomesticProvidersBeforeLrclib();
         System.out.println("HUD lyric catalog tests passed: " + passed);
     }
 
@@ -93,6 +95,12 @@ public final class LyricCatalogTests {
         String lyric = "{\"status\":200,\"content\":\"" + encoded + "\"}";
         String raw = CatalogLyrics.parseKugouLyric(lyric);
         check(raw != null && LrcLyrics.parse(raw) != null, "Kugou base64 lyric was not parsed");
+    }
+
+    private static void prioritizesDomesticProvidersBeforeLrclib() {
+        check(Arrays.asList("netease", "qq", "kugou", "lrclib")
+                        .equals(LyricProvider.providerOrder()),
+                "LRCLIB is not the final fallback");
     }
 
     private static boolean contains(List<LyricSearch.Query> queries, String title, String artist) {

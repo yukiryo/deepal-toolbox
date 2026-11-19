@@ -39,8 +39,10 @@ final class LyricProvider {
     }
 
     private static final String USER_AGENT =
-            "DeepalToolbox/0.5.4 (https://github.com/yukiryo/deepal-toolbox)";
+            "DeepalToolbox/0.5.5 (https://github.com/yukiryo/deepal-toolbox)";
     private static final String[] CATALOGS = {"netease", "qq", "kugou"};
+    private static final long CATALOG_WAIT_SECONDS = 8L;
+    private static final long LRCLIB_WAIT_SECONDS = 16L;
     private static final int CONNECT_TIMEOUT_MS = 6_000;
     private static final int READ_TIMEOUT_MS = 7_000;
     private static final int MAX_RESPONSE_BYTES = 1024 * 1024;
@@ -108,34 +110,32 @@ final class LyricProvider {
     static FetchResult fetch(HudTrack track) {
         int durationSeconds = track.durationMs > 0L
                 ? (int) Math.round(track.durationMs / 1000.0) : 0;
-        FetchResult lrclib = fetchLrclib(track, durationSeconds);
-        if (lrclib.lyrics != null || "instrumental".equals(lrclib.state)) return lrclib;
-
         List<String> misses = new ArrayList<>();
         List<String> errors = new ArrayList<>();
-        if ("error".equals(lrclib.state)) errors.add("LRCLIB：" + lrclib.message);
-        else misses.add("LRCLIB");
-
-        ExecutorService catalogWorker = Executors.newFixedThreadPool(CATALOGS.length, runnable -> {
-            Thread thread = new Thread(runnable, "hud-lyrics-catalog");
+        ExecutorService providerWorker = Executors.newFixedThreadPool(
+                CATALOGS.length + 1, runnable -> {
+            Thread thread = new Thread(runnable, "hud-lyrics-provider");
             thread.setDaemon(true);
             return thread;
         });
-        List<Future<CatalogLyrics.Hit>> futures = new ArrayList<>();
+        List<Future<CatalogLyrics.Hit>> catalogFutures = new ArrayList<>();
+        Future<FetchResult> lrclibFuture = null;
         try {
             for (String catalog : CATALOGS) {
                 Callable<CatalogLyrics.Hit> task = () ->
                         CatalogLyrics.load(catalog, track.title, track.artist, track.durationMs);
-                futures.add(catalogWorker.submit(task));
+                catalogFutures.add(providerWorker.submit(task));
             }
+            lrclibFuture = providerWorker.submit(() -> fetchLrclib(track, durationSeconds));
             for (int index = 0; index < CATALOGS.length; index++) {
                 String catalog = CATALOGS[index];
                 String label = CatalogLyrics.label(catalog);
                 CatalogLyrics.Hit hit;
                 try {
-                    hit = futures.get(index).get(8L, TimeUnit.SECONDS);
+                    hit = catalogFutures.get(index).get(
+                            CATALOG_WAIT_SECONDS, TimeUnit.SECONDS);
                 } catch (TimeoutException timeout) {
-                    futures.get(index).cancel(true);
+                    catalogFutures.get(index).cancel(true);
                     errors.add(label + "：连接超时");
                     continue;
                 } catch (Throwable error) {
@@ -156,15 +156,45 @@ final class LyricProvider {
                     misses.add(label);
                 }
             }
+
+            FetchResult lrclib;
+            try {
+                lrclib = lrclibFuture.get(LRCLIB_WAIT_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException timeout) {
+                lrclibFuture.cancel(true);
+                errors.add("LRCLIB：连接超时");
+                lrclib = null;
+            } catch (Throwable error) {
+                errors.add("LRCLIB：请求失败");
+                lrclib = null;
+            }
+            if (lrclib != null) {
+                if (lrclib.lyrics != null || "instrumental".equals(lrclib.state)) {
+                    return lrclib;
+                }
+                if ("error".equals(lrclib.state)) {
+                    errors.add("LRCLIB：" + lrclib.message);
+                } else {
+                    misses.add("LRCLIB");
+                }
+            }
         } finally {
-            for (Future<CatalogLyrics.Hit> future : futures) future.cancel(true);
-            catalogWorker.shutdownNow();
+            for (Future<CatalogLyrics.Hit> future : catalogFutures) future.cancel(true);
+            if (lrclibFuture != null) lrclibFuture.cancel(true);
+            providerWorker.shutdownNow();
         }
 
         if (misses.isEmpty() && !errors.isEmpty()) {
             return FetchResult.error("歌词服务暂时不可用：" + errors.get(0));
         }
         return FetchResult.missing("没有可用的同步歌词（已尝试 4 个歌词来源）");
+    }
+
+    static List<String> providerOrder() {
+        List<String> order = new ArrayList<>();
+        Collections.addAll(order, CATALOGS);
+        order.add("lrclib");
+        return order;
     }
 
     private static FetchResult fetchLrclib(HudTrack track, int durationSeconds) {

@@ -144,7 +144,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         error = context.text("", TextStyles.BodyMedium).apply { setTextIsSelectable(true) }
         column.addView(error)
         context.addSpace(column, 16)
-        column.addView(context.text("支持使用系统媒体控制、并公开歌名、歌手和播放进度的大多数播放器。纯音乐、歌曲没有同步歌词或无法联网匹配时，HUD 会显示上方选择的替代内容。歌词会按歌名、歌手和时长依次尝试 LRCLIB、网易云音乐、QQ 音乐和酷狗音乐，并缓存在本机。车机定制 QQ 音乐已有原生 HUD 歌词，工具箱不会重复接管。", TextStyles.BodyMedium))
+        column.addView(context.text("支持使用系统媒体控制、并公开歌名、歌手和播放进度的大多数播放器。纯音乐、歌曲没有同步歌词或无法联网匹配时，HUD 会显示上方选择的替代内容。歌词会按歌名、歌手和时长依次尝试网易云音乐、QQ 音乐、酷狗音乐，最后使用 LRCLIB 兜底，并缓存在本机。车机定制 QQ 音乐已有原生 HUD 歌词，工具箱不会重复接管。", TextStyles.BodyMedium))
         view = context.scroll(column)
         applyState(state)
     }
