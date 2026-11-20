@@ -34,6 +34,8 @@ import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.updateBadge
@@ -347,7 +349,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private fun updateControls() {
         if (disposed) return
         val selectedApp = selectedPackage.isNotBlank()
-        stateText?.text = describeState() + (actionError?.let { "\n$it" }.orEmpty())
+        stateText?.setTextAnimated(describeState() + (actionError?.let { "\n$it" }.orEmpty()))
         when {
             actionError != null -> stateChip?.updateBadge("需处理", BadgeTone.ERROR)
             enabled && ForceLandscapeService.running -> stateChip?.updateBadge("运行中", BadgeTone.SUCCESS)
@@ -357,24 +359,24 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         scopeOptionView?.setHeaderText(if (selectedScope == 0) "生效范围：全局" else "生效范围：指定应用")
         scopeOptionView?.setSelectedIndex(if (selectedScope == 0) 0 else 1)
         scopeOptionView?.isEnabled = !selectionLocked()
-        scopeText?.text = (if (selectedScope == 0) "开启后持续保持横屏，切换应用后继续生效。" else "仅在所选应用前台时横屏；离开或锁屏后交还方向，继续等待下次进入。") + if (enabled) "\n停用后可修改范围和目标应用。" else ""
-        appSelection?.visibility = if (selectedScope == 1) View.VISIBLE else View.GONE
-        appText?.text = if (selectedApp) "已选择：$selectedLabel\n$selectedPackage" else "尚未选择应用。"
+        scopeText?.setTextAnimated((if (selectedScope == 0) "开启后持续保持横屏，切换应用后继续生效。" else "仅在所选应用前台时横屏；离开或锁屏后交还方向，继续等待下次进入。") + if (enabled) "\n停用后可修改范围和目标应用。" else "")
+        appSelection?.setVisibilityAnimated(selectedScope == 1)
+        appText?.setTextAnimated(if (selectedApp) "已选择：$selectedLabel\n$selectedPackage" else "尚未选择应用。")
         chooseApp?.isEnabled = !selectionLocked()
         usageChip?.updateBadge(if (usageGranted) "已授权" else "未授权", if (usageGranted) BadgeTone.SUCCESS else BadgeTone.WARNING)
         usageText?.text = if (usageGranted) "已允许使用情况访问，用于识别所选应用是否在前台。" else "指定应用模式需要使用情况访问，用于识别应用的进入与离开。"
-        authorizeUsage?.visibility = if (usageGranted) View.GONE else View.VISIBLE
+        authorizeUsage?.setVisibilityAnimated(!usageGranted)
         authorizeUsage?.isEnabled = !isBusy
         overlayChip?.updateBadge(if (overlayGranted) "已授权" else "未授权", if (overlayGranted) BadgeTone.SUCCESS else BadgeTone.WARNING)
         permissionText?.text = if (overlayGranted) "已允许显示在其他应用上层。" else "需要先允许“显示在其他应用上层”。"
-        authorize?.visibility = if (overlayGranted) View.GONE else View.VISIBLE
+        authorize?.setVisibilityAnimated(!overlayGranted)
         authorize?.isEnabled = !isBusy
         toggle?.text = if (enabled) "停用并恢复" else if (selectedScope == 1) "开启自动横屏" else "开启横屏锁定"
         toggle?.isEnabled = !isBusy
         val notificationsGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
         notificationChip?.updateBadge(if (notificationsGranted) "已允许" else "未允许", if (notificationsGranted) BadgeTone.SUCCESS else BadgeTone.NEUTRAL)
         notificationText?.text = if (notificationsGranted) "已允许通知。服务运行时，可从通知栏停用并恢复。" else "允许通知后，可从通知栏停用。拒绝不影响开启；通知栏可能不显示入口，请回到此页面停用。"
-        allowNotifications?.visibility = if (notificationsGranted) View.GONE else View.VISIBLE
+        allowNotifications?.setVisibilityAnimated(!notificationsGranted)
         allowNotifications?.isEnabled = !isBusy
     }
 

@@ -35,6 +35,8 @@ import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.updateBadge
@@ -338,24 +340,24 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         dpiOption?.isEnabled = !isBusy
         dpiInput?.isEnabled = !isBusy
         dpiInputBox?.isEnabled = !isBusy
-        dpiOptions?.visibility = if (includeDpi) View.VISIBLE else View.GONE
+        dpiOptions?.setVisibilityAnimated(includeDpi)
         dpiInputBox?.error = if (includeDpi && !validDpi()) "请输入 0 或 80–1280 的整数。" else null
-        selectionHint?.visibility = if (enableSplit || includeDpi) View.GONE else View.VISIBLE
+        selectionHint?.setVisibilityAnimated(!(enableSplit || includeDpi))
         build?.isEnabled = !isBusy && inputUri != null && hasValidOptions()
         install?.isEnabled = !isBusy && inputUri != null && hasValidOptions()
         choose?.text = if (inputUri == null) "选择 APK" else "更换 APK"
         build?.text = if (outputUri == null) "修改并保存 APK" else "保存 APK"
         install?.text = if (outputUri == null) "修改并安装" else "安装此 APK"
-        fileInfo?.text = fileText
-        status?.text = statusText
+        fileInfo?.setTextAnimated(fileText)
+        status?.setTextAnimated(statusText)
         when {
             isBusy -> statusChip?.updateBadge("处理中", BadgeTone.ACTIVE)
             outputUri != null -> statusChip?.updateBadge("已生成", BadgeTone.SUCCESS)
             inputUri != null -> statusChip?.updateBadge("已就绪", BadgeTone.ACTIVE)
             else -> statusChip?.updateBadge("待选择", BadgeTone.NEUTRAL)
         }
-        progress?.visibility = if (isBusy) View.VISIBLE else View.GONE
-        cancel?.visibility = if (isBusy) View.VISIBLE else View.GONE
+        progress?.setVisibilityAnimated(isBusy)
+        cancel?.setVisibilityAnimated(isBusy)
     }
 
     override fun cancel() {

@@ -33,6 +33,7 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addCard
 import dev.deepal.toolbox.ui.addSpace
+import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.column
@@ -41,6 +42,7 @@ import dev.deepal.toolbox.ui.iconPlate
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.twoColumnPanels
@@ -134,6 +136,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         val authorCard = context.card(buildAuthorRow(), CardStyle.FILLED).apply {
             isClickable = true
             isFocusable = true
+            attachPressFeedback(0.975f)
             setOnClickListener {
                 logAction("about", "author_link", "点击作者 GitHub 主页", DiagnosticResult.START)
                 runCatching {
@@ -263,7 +266,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             minimumHeight = context.dp(48f)
             setOnClickListener {
                 isEnabled = false
-                proxySummaryText?.text = "正在并发测速中…"
+                proxySummaryText?.setTextAnimated("正在并发测速中…")
                 scope.launch {
                     val results = GitHubProxyManager.testAllProxies(activity, force = true)
                     if (disposed) return@launch
@@ -452,7 +455,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
 
     private fun refreshProxySummary() {
         val summary = GitHubProxyManager.getProxySummary(activity)
-        proxySummaryText?.text = buildSpeedTestStatusText()
+        proxySummaryText?.setTextAnimated(buildSpeedTestStatusText())
         proxyOptionView?.setHeaderText("当前策略：$summary")
         proxyOptionView?.setSelectedIndex(currentProxySelectedIndex())
     }

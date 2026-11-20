@@ -1,5 +1,8 @@
 package dev.deepal.toolbox.tools
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -8,6 +11,8 @@ import android.view.MotionEvent
 import androidx.core.content.ContextCompat
 import com.google.android.material.slider.Slider
 import dev.deepal.toolbox.R
+import dev.deepal.toolbox.ui.MotionPolicy
+import dev.deepal.toolbox.ui.ToolboxMotion
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -88,6 +93,7 @@ class ScaleSlider(context: Context) : Slider(context) {
     private val markerCoreRadius = 2.4f * resources.displayMetrics.density
     private val touchRadius = 20f * resources.displayMetrics.density
     private var markerGesture = false
+    private var valueAnimator: ValueAnimator? = null
 
     init {
         markerPaint.color = ContextCompat.getColor(context, R.color.deepal_primary)
@@ -99,6 +105,62 @@ class ScaleSlider(context: Context) : Slider(context) {
     fun detentFeedback(): Int =
         if (android.os.Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
         else HapticFeedbackConstants.CLOCK_TICK
+
+    fun animateValueTo(
+        targetPercent: Int,
+        onStep: ((Int) -> Unit)? = null,
+        onComplete: (() -> Unit)? = null
+    ) {
+        val normalizedTarget = AutoScaleDetent.normalize(targetPercent.toFloat())
+        val startValue = value
+        val endValue = normalizedTarget.toFloat().coerceIn(valueFrom, valueTo)
+        valueAnimator?.cancel()
+        valueAnimator = null
+        if (!isAttachedToWindow || !isLaidOut || !ToolboxMotion.isMotionEnabled(context) || abs(startValue - endValue) < 0.5f) {
+            value = endValue
+            onStep?.invoke(normalizedTarget)
+            onComplete?.invoke()
+            return
+        }
+        var cancelled = false
+        valueAnimator = ValueAnimator.ofFloat(startValue, endValue).apply {
+            duration = MotionPolicy.DURATION_SHORT_MS
+            interpolator = ToolboxMotion.EMPHASIZED_DECELERATE
+            addUpdateListener { anim ->
+                if (!isAttachedToWindow) {
+                    anim.cancel()
+                    return@addUpdateListener
+                }
+                val animated = anim.animatedValue as Float
+                val snapped = AutoScaleDetent.normalize(animated)
+                value = snapped.toFloat().coerceIn(valueFrom, valueTo)
+                onStep?.invoke(snapped)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (valueAnimator === animation) {
+                        valueAnimator = null
+                    }
+                    if (!cancelled && isAttachedToWindow) {
+                        value = endValue
+                        onStep?.invoke(normalizedTarget)
+                        onComplete?.invoke()
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        valueAnimator?.cancel()
+        valueAnimator = null
+        super.onDetachedFromWindow()
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -118,6 +180,10 @@ class ScaleSlider(context: Context) : Slider(context) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            valueAnimator?.cancel()
+            valueAnimator = null
+        }
         if (markerGesture) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 markerGesture = false

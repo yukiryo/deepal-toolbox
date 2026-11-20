@@ -29,15 +29,20 @@ import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addPanel
 import dev.deepal.toolbox.ui.addSpace
+import dev.deepal.toolbox.ui.beginSmoothLayoutChange
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
+import dev.deepal.toolbox.ui.findMotionRoot
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.progress
+import dev.deepal.toolbox.ui.pulseSubtle
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.safeError
+import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.updateBadge
@@ -216,16 +221,19 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun renderRules() {
+        if (ruleRows.isAttachedToWindow && ruleRows.isLaidOut) {
+            ruleRows.findMotionRoot()?.beginSmoothLayoutChange()
+        }
         ruleRows.removeAllViews()
         ruleButtons.clear()
         ruleSliders.clear()
         activeSliderDrags = 0
         val context = activity.uiContext
-        listHint.text = when {
+        listHint.setTextAnimated(when {
             !settingsLoaded -> "正在读取已保存的应用。"
             savedRules.isEmpty() -> "还没有添加应用。添加后会直接显示滑块，再启用自动缩放。"
             else -> "已保存 ${savedRules.size} 个应用，拖动滑块或点击常用比例实时保存。"
-        }
+        })
         for (rule in savedRules) {
             val row = context.column(16)
             val topRow = LinearLayout(context).apply {
@@ -301,11 +309,16 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             slider.onMarkerTapped = { anchor ->
                 if (!disposed && !isBusy) {
                     logAction(MODULE, "marker", "点击常用比例=$anchor%", DiagnosticResult.START)
-                    slider.value = anchor.toFloat()
                     detent.reset(anchor.toFloat())
-                    percentText.text = "$anchor%"
                     slider.performHapticFeedback(slider.detentFeedback())
-                    commitSlider(rule, slider, percentText)
+                    percentText.pulseSubtle(1.09f)
+                    slider.animateValueTo(
+                        targetPercent = anchor,
+                        onStep = { step -> percentText.text = "$step%" },
+                        onComplete = {
+                            if (!disposed && !isBusy) commitSlider(rule, slider, percentText, overridePercent = anchor)
+                        }
+                    )
                 }
             }
             row.addView(
@@ -322,11 +335,16 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 val presetStyle = if (preset == rule.percent) ButtonStyle.TONAL else ButtonStyle.TEXT
                 val presetBtn = context.button("$preset%", style = presetStyle) {
                     if (!disposed && !isBusy) {
-                        slider.value = preset.toFloat()
                         detent.reset(preset.toFloat())
-                        percentText.text = "$preset%"
                         slider.performHapticFeedback(slider.detentFeedback())
-                        commitSlider(rule, slider, percentText)
+                        percentText.pulseSubtle(1.09f)
+                        slider.animateValueTo(
+                            targetPercent = preset,
+                            onStep = { step -> percentText.text = "$step%" },
+                            onComplete = {
+                                if (!disposed && !isBusy) commitSlider(rule, slider, percentText, overridePercent = preset)
+                            }
+                        )
                     }
                 }.apply {
                     minimumHeight = context.dp(48f)
@@ -408,7 +426,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             savedRules = nextState.rules
             renderRules()
         }
-        stateText.text = describeState()
+        stateText.setTextAnimated(describeState())
         updateControls()
     }
 
@@ -473,9 +491,14 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         }
     }
 
-    private fun commitSlider(rule: AutoScaleRule, slider: ScaleSlider, percentText: MaterialTextView) {
+    private fun commitSlider(
+        rule: AutoScaleRule,
+        slider: ScaleSlider,
+        percentText: MaterialTextView,
+        overridePercent: Int? = null
+    ) {
         if (disposed || isBusy) return
-        val percent = AutoScaleDetent.normalize(slider.value)
+        val percent = overridePercent ?: AutoScaleDetent.normalize(slider.value)
         percentText.text = "$percent%"
         if (rule.percent == percent) return
         logAction(MODULE, "save_percent", "保存比例=$percent%", DiagnosticResult.START)
@@ -619,7 +642,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         if (isBusy || disposed || activeDialog != null) return
         operationEpoch++
         isBusy = true
-        progress.visibility = View.VISIBLE
+        progress.setVisibilityAnimated(true)
         updateControls()
         logAction(MODULE, stage, "用户操作：$name", DiagnosticResult.START)
         operationJob = scope.launch {
@@ -637,8 +660,8 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             } finally {
                 if (!disposed) {
                     isBusy = false
-                    progress.visibility = View.GONE
-                    stateText.text = describeState()
+                    progress.setVisibilityAnimated(false)
+                    stateText.setTextAnimated(describeState())
                     updateControls()
                 }
             }
@@ -681,12 +704,12 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         val shouldOfferStop = desired || state.enabled
         enable.isEnabled = available && state.supported && settingsLoaded &&
             savedRules.isNotEmpty() && shouldOfferEnable
-        enable.visibility = if (shouldOfferEnable) View.VISIBLE else View.GONE
+        enable.setVisibilityAnimated(shouldOfferEnable)
         disable.isEnabled = available && platformSupported && shouldOfferStop
-        disable.visibility = if (shouldOfferStop) View.VISIBLE else View.GONE
+        disable.setVisibilityAnimated(shouldOfferStop)
         disable.text = if (desired && !state.enabled) "停用并清除开机恢复" else "停用并恢复"
         restore.isEnabled = available && platformSupported
-        restore.visibility = if (state.pendingRestore && !state.active) View.VISIBLE else View.GONE
+        restore.setVisibilityAnimated(state.pendingRestore && !state.active)
         authorize.text = if (shizukuState.granted && shizukuState.running) {
             if (state.capabilityAvailable) "Shizuku 已连接" else "重新连接监测服务"
         } else {
@@ -702,8 +725,8 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             state.capabilityAvailable -> statusChip.updateBadge("已连接", BadgeTone.ACTIVE)
             else -> statusChip.updateBadge("连接中", BadgeTone.NEUTRAL)
         }
-        componentHint.visibility = if (platformSupported) View.VISIBLE else View.GONE
-        progress.visibility = if (isBusy) View.VISIBLE else View.GONE
+        componentHint.setVisibilityAnimated(platformSupported)
+        progress.setVisibilityAnimated(isBusy)
     }
 
     private fun describeState(): String {

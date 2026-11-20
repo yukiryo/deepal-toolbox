@@ -31,6 +31,8 @@ import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.twoColumnPanels
 import dev.deepal.toolbox.ui.updateBadge
@@ -233,7 +235,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             bootEnabled = ToolboxPreferences.boot(activity).getBoolean("enabled", false)
             backgroundToggle?.isChecked = backgroundEnabled
             bootToggle?.isChecked = bootEnabled
-            backgroundStatus?.text = when {
+            backgroundStatus?.setTextAnimated(when {
                 !backgroundEnabled -> "保持后台已关闭。"
                 BackgroundProtectionService.isRunning && BackgroundProtectionService.isTaskHidden == true ->
                     "正在保持后台，后台卡片已隐藏。"
@@ -241,7 +243,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
                     "正在保持后台运行中。"
                 else ->
                     "已开启保持后台，正在等待系统启动前台会话。"
-            }
+            })
             updateFeatureBadge(bgRestoreBadge, bootEnabled, backgroundEnabled, "将恢复")
             updateFeatureBadge(landscapeRestoreBadge, bootEnabled, snapshot.landscapeEnabled, "将恢复")
             updateFeatureBadge(autoScaleRestoreBadge, bootEnabled, snapshot.autoScaleEnabled || snapshot.bootAutoScaleDesired, "将恢复并连 Shizuku")
@@ -249,14 +251,14 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             shizuku?.text = snapshot.bootLiveStatus ?: if (snapshot.bootAutoScaleDesired) {
                 "开机后会等待 Shizuku 并自动重连。Shizuku 必须先运行。"
             } else "开启自动缩放后，这里会显示开机自动重连状态。"
-            openShizuku?.visibility = if (snapshot.bootAutoScaleDesired) View.VISIBLE else View.GONE
-            stopHost?.visibility = if (BootRestoreService.isRunning) View.VISIBLE else View.GONE
+            openShizuku?.setVisibilityAnimated(snapshot.bootAutoScaleDesired)
+            stopHost?.setVisibilityAnimated(BootRestoreService.isRunning)
             val batteryExempt = isIgnoringBatteryOptimizations(activity)
             val notificationsGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
             batteryBadge?.updateBadge(if (batteryExempt) "不受限制" else "尚未允许", if (batteryExempt) BadgeTone.SUCCESS else BadgeTone.WARNING)
             notifBadge?.updateBadge(if (notificationsGranted) "已允许" else "尚未允许", if (notificationsGranted) BadgeTone.SUCCESS else BadgeTone.WARNING)
-            requestPermissions?.visibility = if (batteryExempt) View.GONE else View.VISIBLE
-            notificationSettings?.visibility = if (notificationsGranted) View.GONE else View.VISIBLE
+            requestPermissions?.setVisibilityAnimated(!batteryExempt)
+            notificationSettings?.setVisibilityAnimated(!notificationsGranted)
             history?.text = buildList {
                 snapshot.bootLastReport?.takeIf { it.isNotBlank() }?.let { add("最近开机恢复：$it") }
                 snapshot.bootLastSignal?.takeIf { it.isNotBlank() }?.let { add("最近启动信号：$it") }

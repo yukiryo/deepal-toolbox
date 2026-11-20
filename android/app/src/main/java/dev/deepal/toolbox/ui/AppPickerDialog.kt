@@ -66,6 +66,7 @@ object AppPickerDialog {
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(context.dp(20f), context.dp(12f), context.dp(20f), 0)
+            markMotionRoot()
         }
 
         val searchLayout = TextInputLayout(context).apply {
@@ -161,6 +162,7 @@ object AppPickerDialog {
                         background = context.roundedRipple(Color.TRANSPARENT, cornerDp = 14f)
                         isClickable = true
                         isFocusable = true
+                        attachPressFeedback(0.985f)
                     }
                     val avatarSize = parent.context.dp(40f)
                     val avatarBox = FrameLayout(parent.context)
@@ -212,6 +214,12 @@ object AppPickerDialog {
                 holder.badgeView.text = item.label.trim().firstOrNull()?.uppercase() ?: "?"
                 holder.labelView.text = item.label
                 holder.packageView.text = item.packageName
+                holder.iconView.animate().cancel()
+                holder.badgeView.animate().cancel()
+                holder.iconView.alpha = 1f
+                holder.iconView.scaleX = 1f
+                holder.iconView.scaleY = 1f
+                holder.badgeView.alpha = 1f
                 val cachedIcon = iconCache[item.packageName]
                 if (cachedIcon != null) {
                     holder.iconView.setImageDrawable(cachedIcon)
@@ -231,8 +239,22 @@ object AppPickerDialog {
                                 iconCache[targetPkg] = loaded
                                 if (holder.boundPackage == targetPkg) {
                                     holder.iconView.setImageDrawable(loaded)
-                                    holder.iconView.visibility = View.VISIBLE
-                                    holder.badgeView.visibility = View.GONE
+                                    holder.iconView.crossfadeIn(MotionPolicy.DURATION_MICRO_MS, 0.88f)
+                                    if (ToolboxMotion.isMotionEnabled(context)) {
+                                        holder.badgeView.animate()
+                                            .alpha(0f)
+                                            .setDuration(120L)
+                                            .setInterpolator(ToolboxMotion.EMPHASIZED_ACCELERATE)
+                                            .withEndAction {
+                                                if (holder.boundPackage == targetPkg) {
+                                                    holder.badgeView.visibility = View.GONE
+                                                    holder.badgeView.alpha = 1f
+                                                }
+                                            }
+                                            .start()
+                                    } else {
+                                        holder.badgeView.visibility = View.GONE
+                                    }
                                 }
                             } else {
                                 missingIcons.add(targetPkg)
@@ -256,10 +278,16 @@ object AppPickerDialog {
                 filteredApps = filterApps(apps, query)
                 adapter.notifyDataSetChanged()
                 if (filteredApps.isEmpty()) {
+                    if (emptyText.visibility != View.VISIBLE) {
+                        root.beginSmoothLayoutChange(durationMs = 190L)
+                    }
                     emptyText.visibility = View.VISIBLE
                     listView.visibility = View.GONE
                     statusText.text = "未找到匹配应用"
                 } else {
+                    if (emptyText.visibility == View.VISIBLE) {
+                        root.beginSmoothLayoutChange(durationMs = 190L)
+                    }
                     emptyText.visibility = View.GONE
                     listView.visibility = View.VISIBLE
                     statusText.text = if (query.isEmpty()) "共 ${apps.size} 个应用" else "找到 ${filteredApps.size} 个匹配应用"

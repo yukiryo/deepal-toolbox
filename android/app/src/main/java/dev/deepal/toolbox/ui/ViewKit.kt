@@ -1,5 +1,9 @@
 package dev.deepal.toolbox.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ArgbEvaluator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -128,13 +132,81 @@ fun Context.statusBadge(
 }
 
 fun MaterialTextView.updateBadge(label: String, tone: BadgeTone) {
-    text = label
-    setTextColor(context.colorOf(tone.fgRes))
-    background = GradientDrawable().apply {
+    val previous = getTag(R.id.deepal_motion_badge_state) as? Pair<*, *>
+    if (previous != null && previous.first == label && previous.second == tone) return
+    setTag(R.id.deepal_motion_badge_state, label to tone)
+
+    val targetBg = context.colorOf(tone.bgRes)
+    val targetFg = context.colorOf(tone.fgRes)
+    val pill = (background as? GradientDrawable) ?: GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = context.dp(999f).toFloat()
-        setColor(context.colorOf(tone.bgRes))
+        background = this
     }
+
+    val animateChange = MotionPolicy.shouldAnimateTransition(
+        containerReady = isAttachedToWindow && isLaidOut,
+        stateChanged = previous != null,
+        motionEnabled = ToolboxMotion.isMotionEnabled(context)
+    )
+    if (!animateChange) {
+        (getTag(R.id.deepal_motion_badge_animator) as? ValueAnimator)?.cancel()
+        setTag(R.id.deepal_motion_badge_animator, null)
+        text = label
+        setTextColor(targetFg)
+        pill.setColor(targetBg)
+        setTag(R.id.deepal_motion_badge_bg_color, targetBg)
+        setTag(R.id.deepal_motion_badge_fg_color, targetFg)
+        return
+    }
+
+    val startBg = (getTag(R.id.deepal_motion_badge_bg_color) as? Int) ?: targetBg
+    val startFg = (getTag(R.id.deepal_motion_badge_fg_color) as? Int) ?: targetFg
+    (getTag(R.id.deepal_motion_badge_animator) as? ValueAnimator)?.cancel()
+    text = label
+    if (startBg != targetBg || startFg != targetFg) {
+        val evaluator = ArgbEvaluator()
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = MotionPolicy.DURATION_SHORT_MS
+            interpolator = ToolboxMotion.STANDARD
+            addUpdateListener { anim ->
+                if (!isAttachedToWindow) {
+                    anim.cancel()
+                    return@addUpdateListener
+                }
+                val fraction = anim.animatedValue as Float
+                val currentBg = evaluator.evaluate(fraction, startBg, targetBg) as Int
+                val currentFg = evaluator.evaluate(fraction, startFg, targetFg) as Int
+                pill.setColor(currentBg)
+                setTextColor(currentFg)
+                setTag(R.id.deepal_motion_badge_bg_color, currentBg)
+                setTag(R.id.deepal_motion_badge_fg_color, currentFg)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (getTag(R.id.deepal_motion_badge_animator) === animation) {
+                        setTag(R.id.deepal_motion_badge_animator, null)
+                    }
+                }
+            })
+        }
+        setTag(R.id.deepal_motion_badge_animator, animator)
+        animator.start()
+    } else {
+        pill.setColor(targetBg)
+        setTextColor(targetFg)
+        setTag(R.id.deepal_motion_badge_bg_color, targetBg)
+        setTag(R.id.deepal_motion_badge_fg_color, targetFg)
+    }
+    animate().cancel()
+    scaleX = 0.93f
+    scaleY = 0.93f
+    animate()
+        .scaleX(1f)
+        .scaleY(1f)
+        .setDuration(MotionPolicy.DURATION_PRESS_UP_MS)
+        .setInterpolator(ToolboxMotion.SPRING_RELEASE)
+        .start()
 }
 
 fun Context.iconPlate(
@@ -310,6 +382,7 @@ fun Context.scroll(child: View, maxWidthDp: Int = 1040): ScrollView = ScrollView
     clipToPadding = false
     val centerHost = FrameLayout(this@scroll)
     val bounded = MaxWidthFrameLayout(this@scroll, dp(maxWidthDp.toFloat())).apply {
+        markMotionRoot()
         addView(
             child,
             FrameLayout.LayoutParams(
@@ -351,6 +424,7 @@ fun Context.button(
         setSingleLine(false)
         maxLines = 3
         setOnClickListener { onClick() }
+        attachPressFeedback(0.972f)
     }
 }
 
@@ -373,6 +447,7 @@ fun Context.segmentedGroup(
             minimumHeight = dp(48f)
             setSingleLine(false)
             maxLines = 2
+            attachPressFeedback(0.978f)
         }
         group.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     }
@@ -442,6 +517,8 @@ fun Context.progress(indeterminate: Boolean = true): LinearProgressIndicator =
     LinearProgressIndicator(this).apply {
         max = 100
         trackCornerRadius = dp(4f)
+        showAnimationBehavior = LinearProgressIndicator.SHOW_OUTWARD
+        hideAnimationBehavior = LinearProgressIndicator.HIDE_INWARD
         setIndeterminate(indeterminate)
         visibility = View.GONE
     }
@@ -507,14 +584,21 @@ class InlineInputField(
             layout.visibility = value
         }
 
+    fun setVisibleAnimated(visible: Boolean) {
+        layout.setVisibilityAnimated(visible)
+    }
+
     val isFocused: Boolean
         get() = editText.isFocused
 
     fun requestFocusAndKeyboard() {
-        layout.visibility = View.VISIBLE
-        editText.requestFocus()
-        val imm = editText.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-        imm?.showSoftInput(editText, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        layout.setVisibilityAnimated(true)
+        editText.post {
+            if (!editText.isAttachedToWindow) return@post
+            editText.requestFocus()
+            val imm = editText.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.showSoftInput(editText, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 }
 
@@ -578,8 +662,22 @@ fun Uri.queryDisplayName(context: Context, fallback: String = "安装包.apk"): 
 }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
 
 fun View.fadeInShort() {
+    if (!ToolboxMotion.isMotionEnabled(context)) {
+        alpha = 1f
+        translationY = 0f
+        scaleX = 1f
+        scaleY = 1f
+        return
+    }
+    animate().cancel()
     alpha = 0f
-    animate().alpha(1f).setDuration(150L).start()
+    translationY = context.dp(8f).toFloat()
+    animate()
+        .alpha(1f)
+        .translationY(0f)
+        .setDuration(MotionPolicy.DURATION_SHORT_MS)
+        .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
+        .start()
 }
 
 fun safeError(error: Throwable): String =

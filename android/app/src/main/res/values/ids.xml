@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="deepal_motion_exiting" type="id" />
+    <item name="deepal_motion_root" type="id" />
+    <item name="deepal_motion_press_attached" type="id" />
+    <item name="deepal_motion_badge_state" type="id" />
+    <item name="deepal_motion_badge_bg_color" type="id" />
+    <item name="deepal_motion_badge_fg_color" type="id" />
+    <item name="deepal_motion_badge_animator" type="id" />
+    <item name="deepal_motion_pending_text" type="id" />
+    <item name="deepal_motion_text_deadline" type="id" />
+</resources>

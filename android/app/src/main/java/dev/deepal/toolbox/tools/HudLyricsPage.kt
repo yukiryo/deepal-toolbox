@@ -32,6 +32,8 @@ import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.updateBadge
@@ -185,12 +187,11 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 val mode = pureModes[which]
                 pureSaveJob?.cancel()
                 if (mode == HudDisplayOptions.MODE_CUSTOM) {
-                    pureCustomInput?.visibility = View.VISIBLE
                     pureCustomInput?.requestFocusAndKeyboard()
                     val currentText = pureCustomInput?.text.orEmpty()
                     saveDisplay(true, HudDisplayOptions.MODE_CUSTOM, currentText)
                 } else {
-                    pureCustomInput?.visibility = View.GONE
+                    pureCustomInput?.setVisibleAnimated(false)
                     saveDisplay(true, mode, "")
                 }
             }
@@ -232,12 +233,11 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 val mode = unmatchedModes[which]
                 unmatchedSaveJob?.cancel()
                 if (mode == HudDisplayOptions.MODE_CUSTOM) {
-                    unmatchedCustomInput?.visibility = View.VISIBLE
                     unmatchedCustomInput?.requestFocusAndKeyboard()
                     val currentText = unmatchedCustomInput?.text.orEmpty()
                     saveDisplay(false, HudDisplayOptions.MODE_CUSTOM, currentText)
                 } else {
-                    unmatchedCustomInput?.visibility = View.GONE
+                    unmatchedCustomInput?.setVisibleAnimated(false)
                     saveDisplay(false, mode, "")
                 }
             }
@@ -344,7 +344,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         updating = true
         try {
             toggle?.isChecked = next.enabled
-            status?.text = statusText(next)
+            status?.setTextAnimated(statusText(next))
             updateStatusChip(next)
             updateNowPlayingViews(next)
             if (pureCustomInput?.isFocused != true) {
@@ -354,7 +354,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                     HudDisplayOptions.PURE_MUSIC_DEFAULT
                 ).compact())
                 pureDisplayOptionView?.setSelectedIndex(pureModes.indexOf(HudDisplayOptions.mode(next.pureMusicDisplay)))
-                pureCustomInput?.visibility = if (next.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
+                pureCustomInput?.setVisibleAnimated(next.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM)
                 pureCustomInput?.text = next.pureMusicCustom
             }
             if (unmatchedCustomInput?.isFocused != true) {
@@ -364,7 +364,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                     HudDisplayOptions.UNMATCHED_DEFAULT
                 ).compact())
                 unmatchedDisplayOptionView?.setSelectedIndex(unmatchedModes.indexOf(HudDisplayOptions.mode(next.unmatchedDisplay)))
-                unmatchedCustomInput?.visibility = if (next.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
+                unmatchedCustomInput?.setVisibleAnimated(next.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM)
                 unmatchedCustomInput?.text = next.unmatchedCustom
             }
             connection?.text = connectionText(next)
@@ -373,9 +373,9 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 if (next.notificationAccess) BadgeTone.SUCCESS else BadgeTone.WARNING
             )
             permission?.text = if (next.notificationAccess) "已允许读取系统媒体会话。" else if (next.enabled) "尚未允许。开启后需要在这里完成一次系统授权。" else "尚未允许。"
-            openAccess?.visibility = if (next.notificationAccess) View.GONE else View.VISIBLE
+            openAccess?.setVisibilityAnimated(!next.notificationAccess)
             error?.text = next.lastError
-            errorCard?.visibility = if (next.lastError.isBlank()) View.GONE else View.VISIBLE
+            errorCard?.setVisibilityAnimated(next.lastError.isNotBlank())
         } finally {
             updating = false
         }
@@ -395,31 +395,31 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
 
     private fun updateNowPlayingViews(state: HudState) {
         if (state.songTitle.isBlank()) {
-            songTitleView?.text = "尚未检测到正在播放的音乐"
-            nowPlaying?.visibility = View.GONE
+            songTitleView?.setTextAnimated("尚未检测到正在播放的音乐", slideDp = 5f)
+            nowPlaying?.setVisibilityAnimated(false)
         } else {
-            songTitleView?.text = state.songTitle
+            songTitleView?.setTextAnimated(state.songTitle, slideDp = 5f)
             val app = state.appLabel.ifBlank { state.packageName }
             val meta = listOfNotNull(
                 state.artist.takeIf { it.isNotBlank() },
                 app.takeIf { it.isNotBlank() }
             ).joinToString(" · ")
-            nowPlaying?.text = meta
-            nowPlaying?.visibility = if (meta.isBlank()) View.GONE else View.VISIBLE
+            nowPlaying?.setTextAnimated(meta)
+            nowPlaying?.setVisibilityAnimated(meta.isNotBlank())
         }
 
         if (state.currentLyric.isNotBlank()) {
-            currentLyricView?.text = state.currentLyric
+            currentLyricView?.setTextAnimated(state.currentLyric, slideDp = 8f)
             val upcoming = listOf(state.nextLyric, state.next2Lyric).filter { it.isNotBlank() }.joinToString("\n")
-            nextLyricsView?.text = upcoming
-            nextLyricsView?.visibility = if (upcoming.isBlank()) View.GONE else View.VISIBLE
+            nextLyricsView?.setTextAnimated(upcoming, slideDp = 4f)
+            nextLyricsView?.setVisibilityAnimated(upcoming.isNotBlank())
             val source = if (state.cached) "本机缓存" else state.lyricsMessage.ifBlank { "在线匹配" }
             lyricSourceChip?.updateBadge(source.compact(14), BadgeTone.SUCCESS)
         } else {
-            currentLyricView?.text = lyricHeadlineFallback(state)
+            currentLyricView?.setTextAnimated(lyricHeadlineFallback(state), slideDp = 5f)
             val detail = lyricDetailFallback(state)
-            nextLyricsView?.text = detail
-            nextLyricsView?.visibility = if (detail.isBlank()) View.GONE else View.VISIBLE
+            nextLyricsView?.setTextAnimated(detail, slideDp = 3f)
+            nextLyricsView?.setVisibilityAnimated(detail.isNotBlank())
             val (chipLabel, chipTone) = when (state.lyricState) {
                 "searching" -> "匹配中" to BadgeTone.ACTIVE
                 "instrumental" -> "纯音乐" to BadgeTone.NEUTRAL

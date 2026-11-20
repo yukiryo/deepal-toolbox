@@ -27,6 +27,10 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.dp
+import dev.deepal.toolbox.ui.markMotionRoot
+import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setTextImmediate
+import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import kotlinx.coroutines.CancellationException
@@ -54,6 +58,7 @@ object UpdateDialog {
             orientation = LinearLayout.VERTICAL
             val padding = context.dp(24f)
             setPadding(padding, padding, padding, padding)
+            markMotionRoot()
         }
 
         val headerRow = LinearLayout(context).apply {
@@ -149,9 +154,9 @@ object UpdateDialog {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
             }.onFailure { err ->
                 ToolboxDiagnostics.eventChain("update", "open_release_page", "打开 GitHub 发布页失败", err)
-                progressLayout.visibility = View.VISIBLE
+                progressLayout.setVisibilityAnimated(true, root)
                 progressBar.visibility = View.GONE
-                progressText.text = "此设备未安装可用浏览器"
+                progressText.setTextAnimated("此设备未安装可用浏览器")
             }
         }.apply {
             minimumHeight = context.dp(48f)
@@ -184,10 +189,10 @@ object UpdateDialog {
         }
 
         updateButton.setOnClickListener {
-            progressLayout.visibility = View.VISIBLE
+            progressLayout.setVisibilityAnimated(true, root)
             progressBar.visibility = View.VISIBLE
             progressBar.isIndeterminate = true
-            progressText.text = "正在选用最优代理下载…"
+            progressText.setTextAnimated("正在选用最优代理下载…")
             updateButton.isEnabled = false
             ignoreButton.isEnabled = false
             githubButton.isEnabled = false
@@ -200,16 +205,16 @@ object UpdateDialog {
                             if (totalBytes > 0) {
                                 progressBar.isIndeterminate = false
                                 val percent = ((bytesRead * 100) / totalBytes).toInt().coerceIn(0, 100)
-                                progressBar.progress = percent
+                                progressBar.setProgressCompat(percent, true)
                                 val speedStr = formatSpeed(speedBps)
                                 val downloadedStr = formatSize(bytesRead)
                                 val totalStr = formatSize(totalBytes)
-                                progressText.text = "正在下载 $percent% · $speedStr ($downloadedStr / $totalStr)"
+                                progressText.setTextImmediate("正在下载 $percent% · $speedStr ($downloadedStr / $totalStr)")
                             } else {
                                 progressBar.isIndeterminate = true
                                 val downloadedStr = formatSize(bytesRead)
                                 val speedStr = formatSpeed(speedBps)
-                                progressText.text = "正在下载 $downloadedStr · $speedStr"
+                                progressText.setTextImmediate("正在下载 $downloadedStr · $speedStr")
                             }
                         }
                     }
@@ -219,7 +224,7 @@ object UpdateDialog {
 
                 result.fold(
                     onSuccess = { apkFile ->
-                        progressText.text = "下载完成，正在调起安装器…"
+                        progressText.setTextAnimated("下载完成，正在调起安装器…")
                         val installResult = UpdateManager.installApk(activity, apkFile)
                         dialog?.dismiss()
                         installResult.onFailure { err ->
@@ -229,8 +234,8 @@ object UpdateDialog {
                     },
                     onFailure = { error ->
                         progressBar.isIndeterminate = false
-                        progressBar.progress = 0
-                        progressText.text = "下载失败：${error.message ?: "网络异常"}"
+                        progressBar.setProgressCompat(0, true)
+                        progressText.setTextAnimated("下载失败：${error.message ?: "网络异常"}")
                         updateButton.isEnabled = true
                         updateButton.text = "重试更新"
                         ignoreButton.isEnabled = true

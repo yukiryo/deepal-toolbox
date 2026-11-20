@@ -1,5 +1,8 @@
 package dev.deepal.toolbox
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -54,22 +57,29 @@ import dev.deepal.toolbox.tools.SplitApkPage
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.DisplayScalePolicy
+import dev.deepal.toolbox.ui.MotionPolicy
+import dev.deepal.toolbox.ui.PageDirection
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.ToolboxMotion
 import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addSpace
+import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
-import dev.deepal.toolbox.ui.fadeInShort
 import dev.deepal.toolbox.ui.iconPlate
 import dev.deepal.toolbox.ui.logAction
+import dev.deepal.toolbox.ui.pulseSubtle
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.setTitleAnimated
+import dev.deepal.toolbox.ui.staggerRevealPageContent
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
+import dev.deepal.toolbox.ui.transitionPage
 import dev.deepal.toolbox.update.UpdateCheckResult
 import dev.deepal.toolbox.update.UpdateDialog
 import dev.deepal.toolbox.update.UpdateManager
@@ -115,6 +125,9 @@ class MainActivity : AppCompatActivity() {
     private var drawer: DrawerLayout? = null
     private var permanentDrawer = false
     private var sidebarExpanded = true
+    private var sidebarAnimator: ValueAnimator? = null
+    private var activeDestination: Int? = null
+    private var skipInitialHomeResumeRefresh = false
     private var windowWidthDp = 0f
     private var windowHeightDp = 0f
     private var drawerWidthDp = 280
@@ -177,6 +190,7 @@ class MainActivity : AppCompatActivity() {
         ToolboxDiagnostics.event("app", "activity", DiagnosticResult.SUCCESS, "主界面创建")
         MainActivity.ensureBackgroundProtection(this)
         requestedScale = ToolboxPreferences.getDisplayScalePercent(this)
+        skipInitialHomeResumeRefresh = true
         rebuildShell()
         if (UpdatePreferences.isCheckOnStartup(this)) {
             startupUpdateHandled = true
@@ -211,7 +225,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (toolPage == null && !showingAbout) {
-            renderHome(animate = false)
+            if (skipInitialHomeResumeRefresh) {
+                skipInitialHomeResumeRefresh = false
+            } else {
+                renderHome(animate = false)
+            }
+        } else {
+            skipInitialHomeResumeRefresh = false
         }
         if (startupUpdateHandled) {
             startupUpdateHandled = false
@@ -234,6 +254,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelSidebarAnimation()
         toolPage?.let { page -> if (page.isBusy) page.cancel() else page.dispose() }
         toolPage = null
         pendingApkSelection?.cancel("页面已关闭")
@@ -243,8 +264,11 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun rebuildShell() {
+    private fun rebuildShell(crossfade: Boolean = false) {
+        ToolboxMotion.logProfileOnce(this)
+        cancelSidebarAnimation()
         val reopenDrawer = drawer?.isDrawerVisible(GravityCompat.START) == true
+        val isInitialMount = activeDestination == null
         val configuration = resources.configuration
         val systemDensity = resources.displayMetrics.density
         val widthPixels = configuration.screenWidthDp * systemDensity
@@ -308,6 +332,7 @@ class MainActivity : AppCompatActivity() {
             }
             setOnMenuItemClickListener { item ->
                 if (item.itemId == DISPLAY_MENU_ID) {
+                    toolbar.findViewById<View>(DISPLAY_MENU_ID)?.pulseSubtle(1.12f)
                     showDisplaySize()
                     true
                 } else false
@@ -325,11 +350,14 @@ class MainActivity : AppCompatActivity() {
         content = FrameLayout(uiContext)
         if (permanentDrawer) {
             val body = LinearLayout(uiContext).apply { orientation = LinearLayout.HORIZONTAL }
+            val sidebarWidthPx = if (sidebarExpanded) uiContext.dp(drawerWidthDp.toFloat()) else 0
             drawerPanel.visibility = if (sidebarExpanded) View.VISIBLE else View.GONE
-            body.addView(drawerPanel, LinearLayout.LayoutParams(uiContext.dp(drawerWidthDp.toFloat()), LinearLayout.LayoutParams.MATCH_PARENT))
+            drawerPanel.alpha = if (sidebarExpanded) 1f else 0f
+            drawerPanel.translationX = 0f
+            body.addView(drawerPanel, LinearLayout.LayoutParams(sidebarWidthPx, LinearLayout.LayoutParams.MATCH_PARENT))
             val sidebarDivider = View(uiContext).apply {
                 setBackgroundColor(uiContext.colorOf(R.color.deepal_outline_variant))
-                alpha = 0.35f
+                alpha = if (sidebarExpanded) 0.35f else 0f
                 visibility = if (sidebarExpanded) View.VISIBLE else View.GONE
                 tag = "sidebar_divider"
             }
@@ -346,6 +374,19 @@ class MainActivity : AppCompatActivity() {
                         gravity = GravityCompat.START
                     }
                 )
+                addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+                    override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
+                        content.translationX = MotionPolicy.drawerParallaxOffsetPx(
+                            drawerWidthPx = drawerView.width.toFloat(),
+                            slideOffset = slideOffset,
+                            motionEnabled = ToolboxMotion.isMotionEnabled(uiContext)
+                        )
+                    }
+
+                    override fun onDrawerClosed(drawerView: View) {
+                        content.translationX = 0f
+                    }
+                })
             }
             root.addView(drawer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
@@ -358,11 +399,23 @@ class MainActivity : AppCompatActivity() {
         )
         setContentView(snackbarHost)
         updateSystemBars(window, snackbarHost)
+        if (crossfade && ToolboxMotion.isMotionEnabled(uiContext)) {
+            snackbarHost.alpha = 0f
+            snackbarHost.scaleX = 0.985f
+            snackbarHost.scaleY = 0.985f
+            snackbarHost.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(MotionPolicy.DURATION_SHORT_MS)
+                .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
+                .start()
+        }
 
         toolPage?.let { page ->
             page.refreshLayout()
             renderTool(animate = false)
-        } ?: renderHome(animate = false)
+        } ?: renderHome(animate = isInitialMount && !crossfade)
         if (reopenDrawer) drawer?.openDrawer(GravityCompat.START, false)
     }
 
@@ -460,20 +513,118 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleNavigation() {
+        animateToolbarNavButton()
         drawer?.let { panel ->
             if (panel.isDrawerVisible(GravityCompat.START)) closeNavigation() else panel.openDrawer(GravityCompat.START)
             return
         }
+        val expanding = !sidebarExpanded
         sidebarExpanded = !sidebarExpanded
-        drawerPanel.visibility = if (sidebarExpanded) View.VISIBLE else View.GONE
-        (drawerPanel.parent as? LinearLayout)?.findViewWithTag<View>("sidebar_divider")?.visibility =
-            if (sidebarExpanded) View.VISIBLE else View.GONE
         toolbar.navigationContentDescription = if (sidebarExpanded) "收起导航菜单" else "展开导航菜单"
+        val previousWide = wideLayout
         updateWideLayout()
-        toolPage?.let {
-            it.refreshLayout()
-            renderTool(animate = false)
-        } ?: renderHome(animate = false)
+        val layoutModeChanged = previousWide != wideLayout
+        val motionEnabled = ToolboxMotion.isMotionEnabled(uiContext)
+        logAction(
+            "navigation",
+            "sidebar",
+            "侧边导航栏${if (expanding) "展开" else "收起"}；动画=$motionEnabled，宽屏切换=$layoutModeChanged",
+            DiagnosticResult.SUCCESS
+        )
+
+        val sidebarDivider = (drawerPanel.parent as? LinearLayout)?.findViewWithTag<View>("sidebar_divider")
+        val fullWidthPx = uiContext.dp(drawerWidthDp.toFloat())
+        val slidePx = uiContext.dp(20f).toFloat()
+        cancelSidebarAnimation()
+
+        fun applyLayoutModeChangeIfNeeded() {
+            if (!layoutModeChanged) return
+            toolPage?.let { page ->
+                page.refreshLayout()
+                renderTool(animate = false)
+            } ?: renderHome(animate = false)
+        }
+
+        if (!motionEnabled) {
+            drawerPanel.layoutParams = (drawerPanel.layoutParams as LinearLayout.LayoutParams).apply {
+                width = if (expanding) fullWidthPx else 0
+            }
+            drawerPanel.alpha = if (expanding) 1f else 0f
+            drawerPanel.translationX = 0f
+            drawerPanel.visibility = if (expanding) View.VISIBLE else View.GONE
+            sidebarDivider?.alpha = if (expanding) 0.35f else 0f
+            sidebarDivider?.visibility = if (expanding) View.VISIBLE else View.GONE
+            drawerPanel.requestLayout()
+            applyLayoutModeChangeIfNeeded()
+            return
+        }
+
+        val currentWidth = if (drawerPanel.visibility == View.VISIBLE) {
+            drawerPanel.layoutParams.width.takeIf { it > 0 } ?: drawerPanel.width
+        } else 0
+        val targetWidth = if (expanding) fullWidthPx else 0
+        val startAlpha = if (drawerPanel.visibility == View.VISIBLE) drawerPanel.alpha else 0f
+        val endAlpha = if (expanding) 1f else 0f
+        val startTranslation = if (expanding && drawerPanel.visibility != View.VISIBLE) -slidePx else drawerPanel.translationX
+        val endTranslation = if (expanding) 0f else -slidePx
+
+        if (expanding) {
+            drawerPanel.visibility = View.VISIBLE
+            sidebarDivider?.visibility = View.VISIBLE
+        }
+        val params = drawerPanel.layoutParams as LinearLayout.LayoutParams
+        var cancelled = false
+        sidebarAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = MotionPolicy.DURATION_SIDEBAR_MS
+            interpolator = if (expanding) ToolboxMotion.EMPHASIZED_DECELERATE else ToolboxMotion.EMPHASIZED_ACCELERATE
+            addUpdateListener { anim ->
+                val fraction = anim.animatedValue as Float
+                params.width = (currentWidth + (targetWidth - currentWidth) * fraction).roundToInt().coerceAtLeast(0)
+                drawerPanel.layoutParams = params
+                drawerPanel.alpha = startAlpha + (endAlpha - startAlpha) * fraction
+                drawerPanel.translationX = startTranslation + (endTranslation - startTranslation) * fraction
+                sidebarDivider?.alpha = 0.35f * drawerPanel.alpha
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled || sidebarAnimator !== animation) return
+                    sidebarAnimator = null
+                    if (!expanding) {
+                        drawerPanel.visibility = View.GONE
+                        drawerPanel.translationX = 0f
+                        sidebarDivider?.visibility = View.GONE
+                    } else {
+                        params.width = fullWidthPx
+                        drawerPanel.layoutParams = params
+                        drawerPanel.alpha = 1f
+                        drawerPanel.translationX = 0f
+                        sidebarDivider?.alpha = 0.35f
+                    }
+                    applyLayoutModeChangeIfNeeded()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun cancelSidebarAnimation() {
+        val running = sidebarAnimator
+        sidebarAnimator = null
+        running?.cancel()
+    }
+
+    private fun animateToolbarNavButton() {
+        for (index in 0 until toolbar.childCount) {
+            val child = toolbar.getChildAt(index)
+            if (child is android.widget.ImageButton) {
+                child.pulseSubtle(1.12f)
+                return
+            }
+        }
     }
 
     private fun closeNavigation() = drawer?.closeDrawer(GravityCompat.START)
@@ -553,6 +704,7 @@ class MainActivity : AppCompatActivity() {
                     isClickable = true
                     isFocusable = true
                     contentDescription = if (selected) "$label，已选中" else label
+                    attachPressFeedback(0.965f)
                     addView(
                         tileContent,
                         FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
@@ -563,7 +715,7 @@ class MainActivity : AppCompatActivity() {
                             requestedScale = value
                             ToolboxPreferences.setDisplayScalePercent(this@MainActivity, requestedScale)
                             logAction("display", "scale", "界面大小=$requestedScale；重建界面密度", DiagnosticResult.SUCCESS)
-                            rebuildShell()
+                            rebuildShell(crossfade = true)
                         }
                     }
                 }
@@ -633,7 +785,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHome(animate: Boolean = true) {
-        toolbar.title = "深蓝工具箱"
+        if (animate) toolbar.setTitleAnimated("深蓝工具箱") else toolbar.title = "深蓝工具箱"
         updateNavigationSelection()
         val column = uiContext.column().apply {
             setPadding(uiContext.dp(24f), uiContext.dp(18f), uiContext.dp(24f), uiContext.dp(20f))
@@ -665,7 +817,7 @@ class MainActivity : AppCompatActivity() {
                 if (index < TOOLS.lastIndex) uiContext.addSpace(column, 12)
             }
         }
-        setPage(uiContext.scroll(column), animate)
+        setPage(uiContext.scroll(column), HOME_DESTINATION, animate)
     }
 
     private fun createHomeToolCard(tool: ToolDefinition, snapshot: ToolboxSettingsSnapshot): View {
@@ -706,6 +858,7 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             contentDescription = "${tool.title}，${tool.description}"
+            attachPressFeedback(0.975f)
             setOnClickListener { openTool(tool) }
         }
     }
@@ -754,9 +907,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderTool(animate: Boolean = true) {
-        toolbar.title = toolTitle
+        if (animate) toolbar.setTitleAnimated(toolTitle) else toolbar.title = toolTitle
         updateNavigationSelection()
-        setPage(toolPage?.view ?: return, animate)
+        setPage(toolPage?.view ?: return, selectedDestination(), animate)
     }
 
     fun openInstallFromSplit(uri: Uri, name: String) {
@@ -782,10 +935,15 @@ class MainActivity : AppCompatActivity() {
         renderTool(animate = true)
     }
 
-    private fun setPage(page: View, animate: Boolean = true) {
-        content.removeAllViews()
-        content.addView(page, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        if (animate) page.fadeInShort()
+    private fun setPage(page: View, destination: Int, animate: Boolean = true) {
+        val direction = MotionPolicy.resolvePageDirection(activeDestination, destination, HOME_DESTINATION)
+        activeDestination = destination
+        content.transitionPage(page, direction, animate)
+        if (animate) {
+            val startDelay = if (direction == PageDirection.NONE) 16L else 28L
+            val liftDp = if (destination == HOME_DESTINATION) 10f else 8f
+            page.staggerRevealPageContent(startDelayMs = startDelay, liftDp = liftDp)
+        }
     }
 
     fun showError(message: String) {
@@ -802,7 +960,9 @@ class MainActivity : AppCompatActivity() {
     fun showMessage(message: String) {
         if (isFinishing || isDestroyed) return
         if (::snackbarHost.isInitialized) {
-            Snackbar.make(uiContext, snackbarHost, message, Snackbar.LENGTH_SHORT).show()
+            Snackbar.make(uiContext, snackbarHost, message, Snackbar.LENGTH_SHORT)
+                .setAnimationMode(Snackbar.ANIMATION_MODE_SLIDE)
+                .show()
         } else {
             ToolboxDiagnostics.event("display", "message_fallback", DiagnosticResult.FAILURE, "壳层未就绪，回退系统提示")
             Toast.makeText(this, message, Toast.LENGTH_SHORT).show()

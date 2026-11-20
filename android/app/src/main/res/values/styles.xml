@@ -42,6 +42,12 @@
     <style name="ThemeOverlay.Deepal.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="colorSurface">@color/deepal_surface_container_high</item>
         <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.Deepal.Dialog</item>
+        <item name="android:windowAnimationStyle">@style/Animation.Deepal.Dialog</item>
+    </style>
+
+    <style name="Animation.Deepal.Dialog" parent="">
+        <item name="android:windowEnterAnimation">@anim/deepal_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/deepal_dialog_exit</item>
     </style>
 
     <style name="ShapeAppearanceOverlay.Deepal.Dialog" parent="">

@@ -38,6 +38,8 @@ import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.segmentedGroup
+import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.updateBadge
@@ -321,30 +323,30 @@ class AdbInstallPage(
         } else {
             shizukuChip?.updateBadge("ADB 远程", BadgeTone.ACTIVE)
         }
-        shizukuSection?.visibility = if (localDestination) View.VISIBLE else View.GONE
+        shizukuSection?.setVisibilityAnimated(localDestination)
         shizukuInfo?.text = when {
             !shizuku.installed -> "未检测到 Shizuku。可安装并启动它，或继续使用 ADB。"
             !shizuku.running -> "Shizuku 服务未启动。启动后返回本页即可重新检查。"
             !shizuku.granted -> "Shizuku 未授权。授权后可直接安装到本机，也可继续使用 ADB。"
             else -> shizuku.message
         }
-        authorizeShizuku?.visibility = if (shizuku.granted) View.GONE else View.VISIBLE
+        authorizeShizuku?.setVisibilityAnimated(!shizuku.granted)
         authorizeShizuku?.text = if (shizuku.running) "授权 Shizuku" else "检查 Shizuku"
-        targetCard?.visibility = if (localDestination) View.GONE else View.VISIBLE
-        networkSection?.visibility = if (localDestination) View.GONE else View.VISIBLE
-        l06Options?.visibility = if (!localDestination && modeCompatible) View.VISIBLE else View.GONE
+        targetCard?.setVisibilityAnimated(!localDestination)
+        networkSection?.setVisibilityAnimated(!localDestination)
+        l06Options?.setVisibilityAnimated(!localDestination && modeCompatible)
         choose?.text = if (selectedApk == null) "选择 APK" else "更换 APK"
-        fileInfo?.text = fileText
+        fileInfo?.setTextAnimated(fileText)
         connectionInfo?.text = adb.message
-        status?.text = statusText
+        status?.setTextAnimated(statusText)
         install?.text = if (localDestination) "安装到本机" else "连接并安装"
         install?.isEnabled = !isBusy && selectedApk != null
-        progress?.visibility = if (isBusy) View.VISIBLE else View.GONE
-        cancel?.visibility = if (isBusy) View.VISIBLE else View.GONE
-        resultsTitle?.text = if (showNetworkResults) "局域网设备（0）" else "无线调试服务（0）"
-        subnetInfo?.visibility = if (showNetworkResults) View.VISIBLE else View.GONE
-        wirelessRows?.visibility = if (showNetworkResults) View.GONE else View.VISIBLE
-        networkRows?.visibility = if (showNetworkResults) View.VISIBLE else View.GONE
+        progress?.setVisibilityAnimated(isBusy)
+        cancel?.setVisibilityAnimated(isBusy)
+        resultsTitle?.setTextAnimated(if (showNetworkResults) "局域网设备（0）" else "无线调试服务（0）")
+        subnetInfo?.setVisibilityAnimated(showNetworkResults)
+        wirelessRows?.setVisibilityAnimated(!showNetworkResults)
+        networkRows?.setVisibilityAnimated(showNetworkResults)
     }
 
     override fun cancel() {
