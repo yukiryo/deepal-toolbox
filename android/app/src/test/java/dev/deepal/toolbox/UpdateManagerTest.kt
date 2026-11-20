@@ -1,6 +1,10 @@
 package dev.deepal.toolbox
 
+import android.text.InputType
+import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
+import dev.deepal.toolbox.tools.TokenDisplayPolicy
 import dev.deepal.toolbox.update.UpdateManager
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,5 +45,45 @@ class UpdateManagerTest {
         assertTrue(UpdateManager.isVersionIgnored("v0.5.6", "0.5.6"))
         assertFalse(UpdateManager.isVersionIgnored("0.5.6", "v0.5.7"))
         assertFalse(UpdateManager.isVersionIgnored("", "v0.5.7"))
+    }
+
+    @Test
+    fun testTokenDefaultsToHiddenSingleLinePassword() {
+        assertTrue(TokenDisplayPolicy.DEFAULT_HIDDEN)
+        assertFalse(TokenDisplayPolicy.nextHiddenState(true))
+        assertTrue(TokenDisplayPolicy.nextHiddenState(false))
+        assertTrue(TokenDisplayPolicy.shouldMaskTransformation(TokenDisplayPolicy.DEFAULT_HIDDEN))
+        assertFalse(TokenDisplayPolicy.shouldMaskTransformation(false))
+
+        val inputType = TokenDisplayPolicy.PASSWORD_INPUT_TYPE
+        assertEquals(InputType.TYPE_CLASS_TEXT, inputType and InputType.TYPE_MASK_CLASS)
+        assertEquals(InputType.TYPE_TEXT_VARIATION_PASSWORD, inputType and InputType.TYPE_MASK_VARIATION)
+        assertEquals(0, inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+    }
+
+    @Test
+    fun testTokenVisibilityLogDetailIsReadableAndSafe() {
+        val initDetail = TokenDisplayPolicy.formatVisibilityLogDetail(
+            hidden = true,
+            configured = true,
+            isInitial = true
+        )
+        val toggleVisible = TokenDisplayPolicy.formatVisibilityLogDetail(
+            hidden = false,
+            configured = true,
+            isInitial = false
+        )
+        val toggleHidden = TokenDisplayPolicy.formatVisibilityLogDetail(
+            hidden = true,
+            configured = false,
+            isInitial = false
+        )
+
+        assertEquals("关于页 PAT 初始化显示状态=隐藏；已配置=true", initDetail)
+        assertEquals("切换 PAT 显示状态=明文；已配置=true", toggleVisible)
+        assertEquals("切换 PAT 显示状态=隐藏；已配置=false", toggleHidden)
+        assertEquals(initDetail, DiagnosticRedactor.redact(initDetail))
+        assertEquals(toggleVisible, DiagnosticRedactor.redact(toggleVisible))
+        assertEquals(toggleHidden, DiagnosticRedactor.redact(toggleHidden))
     }
 }

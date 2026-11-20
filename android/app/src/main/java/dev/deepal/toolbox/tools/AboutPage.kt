@@ -8,9 +8,12 @@ import android.os.Build
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.view.inputmethod.EditorInfo
+import android.widget.Checkable
 import android.widget.ImageView
 import android.widget.LinearLayout
 import com.google.android.material.button.MaterialButton
@@ -69,6 +72,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var disposed = false
     private var tokenLogJob: Job? = null
+    private var tokenInitLogged = false
     private var exportButton: MaterialButton? = null
     private var proxyOptionView: ExpandableOptionView? = null
     private var proxySummaryText: MaterialTextView? = null
@@ -206,6 +210,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         )
         context.addSpace(cardContent, 16)
 
+        val savedToken = UpdatePreferences.getToken(activity)
         val tokenInputLayout = TextInputLayout(context).apply {
             hint = "GitHub 访问令牌 (PAT)"
             helperText = "用于访问私有仓库，输入即生效，绝不写入日志"
@@ -215,9 +220,16 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
         }
         val tokenEditText = TextInputEditText(tokenInputLayout.context).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(UpdatePreferences.getToken(activity))
             setSingleLine(true)
+            inputType = TokenDisplayPolicy.PASSWORD_INPUT_TYPE
+            transformationMethod = if (TokenDisplayPolicy.shouldMaskTransformation(TokenDisplayPolicy.DEFAULT_HIDDEN)) {
+                PasswordTransformationMethod.getInstance()
+            } else {
+                null
+            }
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setText(savedToken)
             minimumHeight = context.dp(52f)
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -244,6 +256,49 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             tokenEditText,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
+        tokenInputLayout.setEndIconOnClickListener { iconView ->
+            val selectionStart = tokenEditText.selectionStart
+            val selectionEnd = tokenEditText.selectionEnd
+            val currentlyHidden = tokenEditText.transformationMethod is PasswordTransformationMethod
+            val nextHidden = TokenDisplayPolicy.nextHiddenState(currentlyHidden)
+            tokenEditText.transformationMethod = if (TokenDisplayPolicy.shouldMaskTransformation(nextHidden)) {
+                PasswordTransformationMethod.getInstance()
+            } else {
+                null
+            }
+            if (selectionStart >= 0 && selectionEnd >= 0) {
+                val maxLength = tokenEditText.text?.length ?: 0
+                tokenEditText.setSelection(
+                    selectionStart.coerceAtMost(maxLength),
+                    selectionEnd.coerceAtMost(maxLength)
+                )
+            }
+            (iconView as? Checkable)?.isChecked = !nextHidden
+            tokenInputLayout.refreshEndIconDrawableState()
+            logAction(
+                "update",
+                "token_visibility",
+                TokenDisplayPolicy.formatVisibilityLogDetail(
+                    hidden = nextHidden,
+                    configured = tokenEditText.text?.toString()?.trim()?.isNotEmpty() == true,
+                    isInitial = false
+                ),
+                DiagnosticResult.SUCCESS
+            )
+        }
+        if (!tokenInitLogged) {
+            tokenInitLogged = true
+            logAction(
+                "update",
+                "token_visibility",
+                TokenDisplayPolicy.formatVisibilityLogDetail(
+                    hidden = tokenEditText.transformationMethod is PasswordTransformationMethod,
+                    configured = savedToken.trim().isNotEmpty(),
+                    isInitial = true
+                ),
+                DiagnosticResult.SUCCESS
+            )
+        }
         cardContent.addView(
             tokenInputLayout,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -539,5 +594,26 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         disposed = true
         tokenLogJob?.cancel()
         scope.cancel(CancellationException("页面已关闭"))
+    }
+}
+
+object TokenDisplayPolicy {
+    const val DEFAULT_HIDDEN: Boolean = true
+    const val PASSWORD_INPUT_TYPE: Int =
+        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+
+    fun nextHiddenState(currentlyHidden: Boolean): Boolean = !currentlyHidden
+
+    fun shouldMaskTransformation(hidden: Boolean): Boolean = hidden
+
+    fun visibilityLabel(hidden: Boolean): String = if (hidden) "隐藏" else "明文"
+
+    fun formatVisibilityLogDetail(hidden: Boolean, configured: Boolean, isInitial: Boolean): String {
+        val state = visibilityLabel(hidden)
+        return if (isInitial) {
+            "关于页 PAT 初始化显示状态=$state；已配置=$configured"
+        } else {
+            "切换 PAT 显示状态=$state；已配置=$configured"
+        }
     }
 }

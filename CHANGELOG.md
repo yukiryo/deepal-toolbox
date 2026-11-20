@@ -2,6 +2,30 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.11] - 2026-11-20
+
+### 修复
+
+- **关于页 GitHub 访问令牌（PAT）默认隐藏**：
+  - 修复 `AboutPage.kt` 中 `setSingleLine(true)` 写在密码输入类型之后覆盖 `PasswordTransformationMethod` 导致的 PAT 默认明文显示问题；调整为先设单行、再设密码输入类型并显式应用 `PasswordTransformationMethod`，默认密文隐藏。
+  - 接入标准 `TextInputLayout` 尾图标点击监听，点击右侧图标可在隐藏/明文间切换并保留光标位置；同时启用 `IME_FLAG_NO_PERSONALIZED_LEARNING` 与禁用自动填充，防止输入法记忆或弹出敏感令牌。
+  - 新增 `TokenDisplayPolicy` 纯逻辑策略，接入 `ToolboxDiagnostics` 脱敏诊断日志（记录初始化与手动切换状态，绝不记录令牌内容），并在 `UpdateManagerTest` 中新增 2 项宿主单元测试。
+
+### 验证
+
+- 宿主单元测试 9 个测试套件共 40/40 通过（`UpdateManagerTest` 新增 2 项 `TokenDisplayPolicy` 用例）。
+- `:app:testDebugUnitTest`、`:app:lintVitalRelease`、`:app:assembleRelease` 零报错零告警；`scripts\verify-android.ps1` 与 APK 资源/DEX 核对全部通过（`versionCode=46`、`versionName=0.5.11`、正圆透明底自适应主图标与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、官方 v2/v3 签名 `CN=Deepal Toolbox`、`classes.dex` 含 `TokenDisplayPolicy`）。
+- 正式包大小 `10,584,203` 字节，SHA256 `A47DBE10AFDD0C399ECC1B582E2D3C515F5CAAA3E263AE5C6A5A522526234004`，已同步至 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮最终包尚未在模拟器或深蓝 L06 实车运行验收；关于页 PAT 真实密文显隐切换、日志导出记录、车机端动画流畅度、Shizuku 自动缩放、ADB 远程实车安装、车机 HUD DSI、悬浮窗横屏、开机恢复与实车更新下载安装仍需实机/实车验证。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,584,203 字节 | `A47DBE10AFDD0C399ECC1B582E2D3C515F5CAAA3E263AE5C6A5A522526234004` |
+| `深蓝工具箱-使用说明.md` | 9,941 字节 | `E74056E96C847DF072E065E13585758018A8B6A8C7EEE8914FC94C588A90A2CC` |
+| `深蓝工具箱-Android-对应源码.zip` | 6,337,595 字节 | `E2A9A4A2C21EBE4AB2627CB289C8F82A91376B8BC1EAC8D185BC90C0C7578F2D` |
+
 ## [0.5.10] - 2026-11-20
 
 ### 变更
