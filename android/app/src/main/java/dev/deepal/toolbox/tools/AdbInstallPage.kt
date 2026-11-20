@@ -75,6 +75,7 @@ class AdbInstallPage(
     private var applyFlag = true
     private var shizukuChip: MaterialTextView? = null
     private var shizukuInfo: MaterialTextView? = null
+    private var shizukuSection: LinearLayout? = null
     private var fileInfo: MaterialTextView? = null
     private var connectionInfo: MaterialTextView? = null
     private var status: MaterialTextView? = null
@@ -132,18 +133,22 @@ class AdbInstallPage(
             if (localDestination) 0 else 1
         ) { index ->
             localDestination = index == 0
+            logAction("installer", "target", "切换安装目标=${if (localDestination) "本机" else "ADB"}", DiagnosticResult.SUCCESS)
             statusText = if (localDestination) "安装目标：本机。选择 APK 后点击“安装到本机”。" else "安装目标：ADB 设备。请确认设备地址和连接端口。"
             updateControls()
         }
         destinationContent.addView(destGroup, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(destinationContent, 12)
-        shizukuInfo = context.text("正在检查 Shizuku 权限…", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        shizukuSection = context.column(0).apply {
+            context.addSpace(this, 12)
+            shizukuInfo = context.text("正在检查 Shizuku 权限…", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
+            addView(shizukuInfo)
+            context.addSpace(this, 10)
+            authorizeShizuku = context.button("授权 Shizuku", style = ButtonStyle.TONAL) { authorizeShizuku() }
+            addView(authorizeShizuku, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
-        destinationContent.addView(shizukuInfo)
-        context.addSpace(destinationContent, 10)
-        authorizeShizuku = context.button("授权 Shizuku", style = ButtonStyle.TONAL) { authorizeShizuku() }
-        destinationContent.addView(authorizeShizuku, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        destinationContent.addView(shizukuSection, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         column.addView(context.card(destinationContent, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(column, 18)
 
@@ -306,12 +311,17 @@ class AdbInstallPage(
         if (disposed) return
         val shizuku = ShizukuGateway.state(activity)
         val adb = AdbGateway.state(activity)
-        when {
-            !shizuku.installed -> shizukuChip?.updateBadge("未安装", BadgeTone.NEUTRAL)
-            !shizuku.running -> shizukuChip?.updateBadge("未启动", BadgeTone.WARNING)
-            !shizuku.granted -> shizukuChip?.updateBadge("未授权", BadgeTone.WARNING)
-            else -> shizukuChip?.updateBadge("已就绪", BadgeTone.SUCCESS)
+        if (localDestination) {
+            when {
+                !shizuku.installed -> shizukuChip?.updateBadge("未安装", BadgeTone.NEUTRAL)
+                !shizuku.running -> shizukuChip?.updateBadge("未启动", BadgeTone.WARNING)
+                !shizuku.granted -> shizukuChip?.updateBadge("未授权", BadgeTone.WARNING)
+                else -> shizukuChip?.updateBadge("已就绪", BadgeTone.SUCCESS)
+            }
+        } else {
+            shizukuChip?.updateBadge("ADB 远程", BadgeTone.ACTIVE)
         }
+        shizukuSection?.visibility = if (localDestination) View.VISIBLE else View.GONE
         shizukuInfo?.text = when {
             !shizuku.installed -> "未检测到 Shizuku。可安装并启动它，或继续使用 ADB。"
             !shizuku.running -> "Shizuku 服务未启动。启动后返回本页即可重新检查。"

@@ -8,7 +8,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -17,6 +16,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.BuildConfig
+import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.BadgeTone
@@ -99,7 +99,7 @@ object UpdateDialog {
         scrollContainer.addView(bodyView)
         val notesCard = context.card(scrollContainer, CardStyle.FILLED)
         val dm = context.resources.displayMetrics
-        val maxHeight = min(context.dp(240f), (dm.heightPixels * 0.42f).toInt())
+        val maxHeight = min(context.dp(240f), (dm.heightPixels * 0.34f).toInt().coerceAtLeast(context.dp(88f)))
         root.addView(
             notesCard,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxHeight).apply {
@@ -138,8 +138,8 @@ object UpdateDialog {
         val ignoreButton = context.button("不再提示", style = ButtonStyle.TEXT) {
             UpdatePreferences.setIgnoredVersion(activity, release.versionName)
             ToolboxDiagnostics.event("update", "ignore", DiagnosticResult.SUCCESS, "用户忽略版本 v${release.versionName}")
-            Toast.makeText(activity, "已忽略版本 v${release.versionName}", Toast.LENGTH_SHORT).show()
             dialog?.dismiss()
+            (activity as? MainActivity)?.showMessage("已忽略版本 v${release.versionName}")
         }.apply {
             minimumHeight = context.dp(48f)
             setPadding(context.dp(12f), 0, context.dp(12f), 0)
@@ -147,8 +147,11 @@ object UpdateDialog {
         val githubButton = context.button("在 GitHub 查看", style = ButtonStyle.TEXT) {
             runCatching {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
-            }.onFailure {
-                Toast.makeText(activity, "此设备未安装可用浏览器", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                ToolboxDiagnostics.eventChain("update", "open_release_page", "打开 GitHub 发布页失败", err)
+                progressLayout.visibility = View.VISIBLE
+                progressBar.visibility = View.GONE
+                progressText.text = "此设备未安装可用浏览器"
             }
         }.apply {
             minimumHeight = context.dp(48f)
@@ -182,6 +185,7 @@ object UpdateDialog {
 
         updateButton.setOnClickListener {
             progressLayout.visibility = View.VISIBLE
+            progressBar.visibility = View.VISIBLE
             progressBar.isIndeterminate = true
             progressText.text = "正在选用最优代理下载…"
             updateButton.isEnabled = false
@@ -217,10 +221,11 @@ object UpdateDialog {
                     onSuccess = { apkFile ->
                         progressText.text = "下载完成，正在调起安装器…"
                         val installResult = UpdateManager.installApk(activity, apkFile)
-                        installResult.onFailure { err ->
-                            Toast.makeText(activity, "调起安装器失败: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
                         dialog?.dismiss()
+                        installResult.onFailure { err ->
+                            ToolboxDiagnostics.eventChain("update", "install", "调起安装器失败", err)
+                            (activity as? MainActivity)?.showMessage("调起安装器失败：${err.message ?: "未知错误"}")
+                        }
                     },
                     onFailure = { error ->
                         progressBar.isIndeterminate = false
@@ -260,10 +265,21 @@ object UpdateDialog {
         activeDialog = builtDialog
         builtDialog.show()
 
-        builtDialog.window?.let { window ->
-            val width = min(context.dp(560f), (dm.widthPixels * 0.92f).toInt())
-            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        val mainActivity = activity as? MainActivity
+        if (mainActivity != null) {
+            mainActivity.fitDialogWindow(builtDialog, maxWidthDp = 560f)
+        } else {
+            builtDialog.window?.let { window ->
+                val width = min(context.dp(560f), (dm.widthPixels * 0.92f).toInt())
+                window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
         }
+        ToolboxDiagnostics.event(
+            "update",
+            "dialog",
+            DiagnosticResult.SUCCESS,
+            "显示更新弹窗；目标=v${release.versionName}，窗口适配=${mainActivity != null}"
+        )
     }
 
     private fun formatSize(bytes: Long): String {

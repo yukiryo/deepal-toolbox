@@ -170,7 +170,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         val display = context.column(20)
         display.addView(context.text("歌词显示", TextStyles.TitleLarge))
         context.addSpace(display, 6)
-        display.addView(context.text("纯音乐或未匹配到歌词时，HUD 歌词区域显示的内容。", TextStyles.BodyMedium))
+        display.addView(context.text("设置纯音乐或未匹配歌词时 HUD 的显示内容。", TextStyles.BodyMedium))
         context.addSpace(display, 12)
         val pureLabels = listOf(HudDisplayOptions.PURE_MUSIC_DEFAULT, "歌名", "自定义", "不显示")
         pureDisplayOptionView = ExpandableOptionView(context).apply {

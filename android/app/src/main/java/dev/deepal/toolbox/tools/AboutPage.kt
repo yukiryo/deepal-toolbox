@@ -45,6 +45,7 @@ import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.twoColumnPanels
 import dev.deepal.toolbox.update.GitHubProxyManager
+import dev.deepal.toolbox.update.ProxyNode
 import dev.deepal.toolbox.update.UpdateCheckResult
 import dev.deepal.toolbox.update.UpdateDialog
 import dev.deepal.toolbox.update.UpdateManager
@@ -203,8 +204,8 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         context.addSpace(cardContent, 16)
 
         val tokenInputLayout = TextInputLayout(context).apply {
-            hint = "GitHub Personal Access Token (PAT)"
-            helperText = "用于访问私有仓库 Release，输入即生效，绝不写入日志"
+            hint = "GitHub 访问令牌 (PAT)"
+            helperText = "用于访问私有仓库，输入即生效，绝不写入日志"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             val corner = context.dp(14f).toFloat()
             setBoxCornerRadii(corner, corner, corner, corner)
@@ -253,7 +254,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         val proxyMeta = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         proxyMeta.addView(context.text("下载加速节点", TextStyles.TitleMedium))
         context.addSpace(proxyMeta, 2)
-        proxySummaryText = context.text(GitHubProxyManager.getProxySummary(activity), TextStyles.BodyMedium)
+        proxySummaryText = context.text(buildSpeedTestStatusText(), TextStyles.BodyMedium)
         proxyMeta.addView(proxySummaryText)
         proxyHeaderRow.addView(proxyMeta, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -397,9 +398,16 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun buildProxyOptionLabels(): List<String> = buildList {
+        val latencies = UpdatePreferences.getCachedSpeedTest(activity)?.latencies.orEmpty()
+        fun withLatency(label: String, nodeId: String): String {
+            val latency = latencies[nodeId] ?: return label
+            return if (latency > 0L) "$label · ${latency}ms" else "$label · 超时"
+        }
         add("自动测速选择（推荐）")
-        add("直连 GitHub (raw)")
-        GitHubProxyManager.BUILTIN_PROXIES.forEach { add(it.name) }
+        add(withLatency("直连 GitHub (raw)", ProxyNode.RAW.id))
+        GitHubProxyManager.BUILTIN_PROXIES.forEach { node ->
+            add(withLatency(node.name, node.id))
+        }
         add("自定义代理地址…")
     }
 
@@ -444,9 +452,18 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
 
     private fun refreshProxySummary() {
         val summary = GitHubProxyManager.getProxySummary(activity)
-        proxySummaryText?.text = summary
+        proxySummaryText?.text = buildSpeedTestStatusText()
         proxyOptionView?.setHeaderText("当前策略：$summary")
         proxyOptionView?.setSelectedIndex(currentProxySelectedIndex())
+    }
+
+    private fun buildSpeedTestStatusText(): String {
+        val cached = UpdatePreferences.getCachedSpeedTest(activity)
+        return when {
+            cached == null -> "点击右侧测试各节点延迟"
+            cached.bestLatency > 0L -> "最快节点：${cached.bestName} (${cached.bestLatency}ms)"
+            else -> "最近测速超时，下载时自动回退直连"
+        }
     }
 
     private fun promptCustomProxyUrl() {

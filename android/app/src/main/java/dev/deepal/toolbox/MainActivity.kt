@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -14,12 +15,15 @@ import android.view.MenuItem
 import android.view.View
 import android.view.Window
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.coordinatorlayout.widget.CoordinatorLayout
+import androidx.core.content.ContextCompat
 import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -28,6 +32,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationView
 import com.google.android.material.snackbar.Snackbar
@@ -48,6 +53,7 @@ import dev.deepal.toolbox.tools.HudLyricsPage
 import dev.deepal.toolbox.tools.SplitApkPage
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.CardStyle
+import dev.deepal.toolbox.ui.DisplayScalePolicy
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -92,14 +98,15 @@ private data class ToolDefinition(
 
 private val TOOLS = listOf(
     ToolDefinition("split-apk", "修改 APK", "为应用加入分屏兼容或应用内 DPI 工具", R.drawable.ic_split, ::SplitApkPage),
-    ToolDefinition("auto-scale", "应用自动缩放", "为多个应用分别设置缩放比例，打开时自动生效", R.drawable.ic_text_size, ::AutoScalePage),
+    ToolDefinition("auto-scale", "应用自动缩放", "按应用设置缩放比例，打开时自动生效", R.drawable.ic_text_size, ::AutoScalePage),
     ToolDefinition("force-landscape", "强制锁定横屏", "开启后持续保持横屏，可随时停止", R.drawable.ic_landscape, ::ForceLandscapePage),
     ToolDefinition("hud-lyrics", "HUD 歌词桥", "把正在播放的音乐同步歌词送到车机 HUD", R.drawable.ic_hud_lyrics, ::HudLyricsPage),
-    ToolDefinition("adb-install", "安装 APK", "Shizuku 本机安装，或通过 ADB 安装到其他设备", R.drawable.ic_adb_install) { AdbInstallPage(it) },
-    ToolDefinition("background-boot", "后台与开机", "保持后台，并在开机或快速唤醒后恢复已开启功能", R.drawable.ic_background, ::BackgroundBootPage)
+    ToolDefinition("adb-install", "安装 APK", "支持 Shizuku 本机安装或 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it) },
+    ToolDefinition("background-boot", "后台与开机", "保持后台运行，开机或唤醒后自动恢复功能", R.drawable.ic_background, ::BackgroundBootPage)
 )
 
 class MainActivity : AppCompatActivity() {
+    private lateinit var snackbarHost: CoordinatorLayout
     private lateinit var toolbar: MaterialToolbar
     private lateinit var content: FrameLayout
     private lateinit var navigation: NavigationView
@@ -117,6 +124,7 @@ class MainActivity : AppCompatActivity() {
     private var currentToolId: String? = null
     private var requestedScale = 0
     private var scalePercent = 100
+    private var lastDisplayDiagnosticKey: String? = null
     private var startupUpdateHandled = false
     private var onExportBusyChanged: ((Boolean) -> Unit)? = null
     private var pendingDiagnosticFile: File? = null
@@ -241,15 +249,12 @@ class MainActivity : AppCompatActivity() {
         val systemDensity = resources.displayMetrics.density
         val widthPixels = configuration.screenWidthDp * systemDensity
         val heightPixels = configuration.screenHeightDp * systemDensity
-        val referenceDpi = if (configuration.densityDpi >= 960) {
-            min(configuration.densityDpi, maxOf(160, (min(widthPixels, heightPixels) * 160f / 720f).roundToInt()))
-        } else configuration.densityDpi
+        val referenceDpi = DisplayScalePolicy.referenceDpi(configuration.densityDpi, widthPixels, heightPixels)
         val shortSide = min(widthPixels, heightPixels) * 160f / referenceDpi
-        scalePercent = if (requestedScale == 0) {
-            if (shortSide >= 600f) 150 else if (shortSide >= 480f) 125 else 100
-        } else requestedScale
+        scalePercent = DisplayScalePolicy.effectiveScalePercent(requestedScale, shortSide)
+        val uiDensityDpi = referenceDpi * scalePercent / 100
         val displayContext = android.view.ContextThemeWrapper(this, R.style.Theme_Deepal)
-        displayContext.applyOverrideConfiguration(Configuration().apply { densityDpi = referenceDpi * scalePercent / 100 })
+        displayContext.applyOverrideConfiguration(Configuration().apply { densityDpi = uiDensityDpi })
         uiContext = displayContext
         val uiDensity = uiContext.resources.displayMetrics.density
         windowWidthDp = widthPixels / uiDensity
@@ -259,16 +264,31 @@ class MainActivity : AppCompatActivity() {
         updateWideLayout()
         drawer = null
 
-        val root = LinearLayout(uiContext).apply {
-            orientation = LinearLayout.VERTICAL
+        val highDpiCar = DisplayScalePolicy.isHighDpiCar(configuration.densityDpi)
+        val displayKey = "${configuration.densityDpi}|$referenceDpi|$requestedScale|$scalePercent|$uiDensityDpi|${windowWidthDp.roundToInt()}x${windowHeightDp.roundToInt()}"
+        if (displayKey != lastDisplayDiagnosticKey) {
+            lastDisplayDiagnosticKey = displayKey
+            ToolboxDiagnostics.event(
+                "display",
+                "shell",
+                DiagnosticResult.SUCCESS,
+                "系统=${configuration.densityDpi}dpi，基准=${referenceDpi}dpi，请求=${requestedScale}，生效=${scalePercent}%，实际=${uiDensityDpi}dpi，窗口=${windowWidthDp.roundToInt()}x${windowHeightDp.roundToInt()}dp，高DPI隐藏系统栏=$highDpiCar"
+            )
+        }
+
+        snackbarHost = CoordinatorLayout(uiContext).apply {
             setBackgroundColor(uiContext.getColor(R.color.deepal_surface))
         }
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(snackbarHost) { view, insets ->
             val bars = insets?.getInsets(WindowInsetsCompat.Type.systemBars())
             if (bars == null) insets else {
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 WindowInsetsCompat.CONSUMED
             }
+        }
+        val root = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(uiContext.getColor(R.color.deepal_surface))
         }
         toolbar = MaterialToolbar(uiContext).apply {
             title = "深蓝工具箱"
@@ -329,8 +349,15 @@ class MainActivity : AppCompatActivity() {
             }
             root.addView(drawer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        setContentView(root)
-        updateSystemBars(window, root)
+        snackbarHost.addView(
+            root,
+            CoordinatorLayout.LayoutParams(
+                CoordinatorLayout.LayoutParams.MATCH_PARENT,
+                CoordinatorLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(snackbarHost)
+        updateSystemBars(window, snackbarHost)
 
         toolPage?.let { page ->
             page.refreshLayout()
@@ -457,34 +484,124 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showDisplaySize() {
-        logAction("display", "dialog", "打开界面大小调节；请求=$requestedScale，生效=${scalePercent}%")
-        val values = intArrayOf(0, 100, 125, 150, 175, 200)
-        val labels = arrayOf("自动（当前 ${scalePercent}%）", "100%", "125%", "150%", "175%", "200%")
-        val currentIndex = values.indexOf(requestedScale).coerceAtLeast(0)
+        val columns = DisplayScalePolicy.scaleDialogColumns(windowWidthDp)
+        logAction("display", "dialog", "打开界面大小调节；请求=$requestedScale，生效=${scalePercent}%，列数=$columns")
+        val options = listOf(
+            0 to "自动（当前 ${scalePercent}%）",
+            100 to "100%",
+            125 to "125%",
+            150 to "150%",
+            175 to "175%",
+            200 to "200%"
+        )
+        var dialogRef: AlertDialog? = null
+        val container = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(uiContext.dp(24f), uiContext.dp(8f), uiContext.dp(24f), uiContext.dp(4f))
+        }
+        options.chunked(columns).forEachIndexed { rowIndex, rowItems ->
+            val row = LinearLayout(uiContext).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            rowItems.forEachIndexed { colIndex, (value, label) ->
+                val selected = value == requestedScale
+                val tileContent = LinearLayout(uiContext).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = uiContext.dp(48f)
+                    setPadding(uiContext.dp(14f), uiContext.dp(10f), uiContext.dp(14f), uiContext.dp(10f))
+                    val titleView = uiContext.text(
+                        label,
+                        TextStyles.BodyLarge,
+                        if (selected) TextTone.PRIMARY else TextTone.PRIMARY
+                    ).apply {
+                        setTextColor(
+                            uiContext.colorOf(
+                                if (selected) R.color.deepal_on_secondary_container else R.color.deepal_on_surface
+                            )
+                        )
+                        typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                        maxLines = 1
+                    }
+                    addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    if (selected) {
+                        val checkIcon = ImageView(uiContext).apply {
+                            setImageResource(R.drawable.ic_check)
+                            imageTintList = ContextCompat.getColorStateList(uiContext, R.color.deepal_on_secondary_container)
+                        }
+                        addView(
+                            checkIcon,
+                            LinearLayout.LayoutParams(uiContext.dp(18f), uiContext.dp(18f)).apply {
+                                marginStart = uiContext.dp(8f)
+                            }
+                        )
+                    }
+                }
+                val tile = MaterialCardView(uiContext).apply {
+                    cardElevation = 0f
+                    maxCardElevation = 0f
+                    radius = uiContext.dp(14f).toFloat()
+                    rippleColor = ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_primary)).withAlpha(28)
+                    if (selected) {
+                        strokeWidth = 0
+                        setCardBackgroundColor(uiContext.colorOf(R.color.deepal_secondary_container))
+                    } else {
+                        strokeWidth = uiContext.dp(1f)
+                        strokeColor = uiContext.colorOf(R.color.deepal_outline_variant)
+                        setCardBackgroundColor(uiContext.colorOf(R.color.deepal_surface_container_lowest))
+                    }
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = if (selected) "$label，已选中" else label
+                    addView(
+                        tileContent,
+                        FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+                    )
+                    setOnClickListener {
+                        dialogRef?.dismiss()
+                        if (value != requestedScale) {
+                            requestedScale = value
+                            ToolboxPreferences.setDisplayScalePercent(this@MainActivity, requestedScale)
+                            logAction("display", "scale", "界面大小=$requestedScale；重建界面密度", DiagnosticResult.SUCCESS)
+                            rebuildShell()
+                        }
+                    }
+                }
+                val params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (colIndex < columns - 1) marginEnd = uiContext.dp(10f)
+                }
+                row.addView(tile, params)
+            }
+            if (rowItems.size < columns) {
+                row.addView(View(uiContext), LinearLayout.LayoutParams(0, 1, (columns - rowItems.size).toFloat()))
+            }
+            container.addView(
+                row,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (rowIndex > 0) topMargin = uiContext.dp(10f)
+                }
+            )
+        }
+        val scroll = android.widget.ScrollView(uiContext).apply {
+            addView(container, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
         val dialog = MaterialAlertDialogBuilder(uiContext)
             .setTitle("界面大小")
-            .setSingleChoiceItems(labels, currentIndex) { dlg, which ->
-                dlg.dismiss()
-                val next = values[which]
-                if (next != requestedScale) {
-                    requestedScale = next
-                    ToolboxPreferences.setDisplayScalePercent(this, requestedScale)
-                    logAction("display", "scale", "界面大小=$requestedScale；重建界面密度", DiagnosticResult.SUCCESS)
-                    rebuildShell()
-                }
-            }
+            .setView(scroll)
             .setNegativeButton("取消", null)
             .create()
+        dialogRef = dialog
         dialog.show()
         fitDialogWindow(dialog)
     }
 
-    fun fitDialogWindow(dialog: AlertDialog) {
+    fun fitDialogWindow(dialog: AlertDialog, maxWidthDp: Float = 520f) {
         val window = dialog.window ?: return
         val metrics = uiContext.resources.displayMetrics
         val screenWidthDp = metrics.widthPixels / metrics.density
-        val targetWidth = if (screenWidthDp >= 320f) {
-            uiContext.dp(minOf(520f, screenWidthDp * 0.9f))
+        val targetWidthDp = DisplayScalePolicy.dialogTargetWidthDp(screenWidthDp, maxWidthDp)
+        val targetWidth = if (targetWidthDp != null) {
+            uiContext.dp(targetWidthDp)
         } else {
             LinearLayout.LayoutParams.WRAP_CONTENT
         }
@@ -495,7 +612,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateSystemBars(window: Window, view: View) {
         val controller = WindowCompat.getInsetsController(window, view) ?: return
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (resources.configuration.densityDpi >= 960) controller.hide(WindowInsetsCompat.Type.systemBars())
+        if (DisplayScalePolicy.isHighDpiCar(resources.configuration.densityDpi)) controller.hide(WindowInsetsCompat.Type.systemBars())
         else controller.show(WindowInsetsCompat.Type.systemBars())
     }
 
@@ -518,7 +635,9 @@ class MainActivity : AppCompatActivity() {
     private fun renderHome(animate: Boolean = true) {
         toolbar.title = "深蓝工具箱"
         updateNavigationSelection()
-        val column = uiContext.column()
+        val column = uiContext.column().apply {
+            setPadding(uiContext.dp(24f), uiContext.dp(18f), uiContext.dp(24f), uiContext.dp(20f))
+        }
         uiContext.addPageHeader(column, "工具箱", "为深蓝 L06 车机打造的实用工具集。")
         val snapshot = ToolboxPreferences.readSnapshot(this)
         if (wideLayout) {
@@ -537,7 +656,7 @@ class MainActivity : AppCompatActivity() {
                     row.addView(View(uiContext), LinearLayout.LayoutParams(0, 1, 1f))
                 }
                 column.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-                if (rowIndex < (TOOLS.size - 1) / 2) uiContext.addSpace(column, 14)
+                if (rowIndex < (TOOLS.size - 1) / 2) uiContext.addSpace(column, 12)
             }
         } else {
             TOOLS.forEachIndexed { index, tool ->
@@ -554,7 +673,7 @@ class MainActivity : AppCompatActivity() {
         val row = LinearLayout(uiContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(uiContext.dp(20f), uiContext.dp(20f), uiContext.dp(20f), uiContext.dp(20f))
+            setPadding(uiContext.dp(20f), uiContext.dp(16f), uiContext.dp(20f), uiContext.dp(16f))
             val plateBg = if (badgeSpec != null) R.color.deepal_primary else R.color.deepal_primary_container
             val plateFg = if (badgeSpec != null) R.color.deepal_on_primary else R.color.deepal_on_primary_container
             addView(
@@ -682,9 +801,10 @@ class MainActivity : AppCompatActivity() {
 
     fun showMessage(message: String) {
         if (isFinishing || isDestroyed) return
-        if (::content.isInitialized) {
-            Snackbar.make(content, message, Snackbar.LENGTH_SHORT).show()
+        if (::snackbarHost.isInitialized) {
+            Snackbar.make(uiContext, snackbarHost, message, Snackbar.LENGTH_SHORT).show()
         } else {
+            ToolboxDiagnostics.event("display", "message_fallback", DiagnosticResult.FAILURE, "壳层未就绪，回退系统提示")
             Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         }
     }

@@ -19,6 +19,7 @@ import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
@@ -99,7 +100,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         main.addView(backgroundStatus)
-        context.addSpace(main, 16)
+        context.addDivider(main, verticalMarginDp = 16)
         main.addView(context.text("开机恢复", TextStyles.TitleLarge))
         context.addSpace(main, 8)
         bootToggle = context.materialSwitch("开机自动恢复", bootEnabled) { value ->

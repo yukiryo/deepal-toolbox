@@ -224,7 +224,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         listHint.text = when {
             !settingsLoaded -> "正在读取已保存的应用。"
             savedRules.isEmpty() -> "还没有添加应用。添加后会直接显示滑块，再启用自动缩放。"
-            else -> "已保存 ${savedRules.size} 个应用。拖动滑块或点击常用比例即可实时保存。"
+            else -> "已保存 ${savedRules.size} 个应用，拖动滑块或点击常用比例实时保存。"
         }
         for (rule in savedRules) {
             val row = context.column(16)
