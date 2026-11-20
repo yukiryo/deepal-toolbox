@@ -5,6 +5,7 @@ import android.os.Build
 import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 
 class ToolboxApplication : Application() {
@@ -16,6 +17,7 @@ class ToolboxApplication : Application() {
             return
         }
         ToolboxDiagnostics.initialize(applicationContext)
+        HudGateway.attachDiagnostics()
         val snapshot = ToolboxPreferences.readSnapshot(applicationContext)
         ToolboxDiagnostics.event(
             module = "app",

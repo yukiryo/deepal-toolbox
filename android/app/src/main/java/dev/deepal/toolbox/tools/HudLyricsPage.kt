@@ -12,6 +12,7 @@ import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.hud.HudDisplayOptions
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.hud.HudState
+import dev.deepal.toolbox.hud.HudStatusPolicy
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
@@ -306,7 +307,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             context.noticeCard(
                 "匹配与避让说明",
                 listOf(
-                    "支持大多数公开系统媒体元数据的音乐播放器；优先按网易云音乐、QQ 音乐、酷狗音乐顺序匹配，最后用 LRCLIB 兜底并本地缓存。",
+                    "支持大多数公开系统媒体元数据的音乐播放器；并发匹配网易云音乐、QQ 音乐、酷狗音乐并优先采用最快命中结果，未命中再用 LRCLIB 兜底，支持内存与本地缓存。",
+                    "切歌或正在匹配歌词期间，HUD 不显示占位内容；匹配成功后立即同步显示。",
                     "检测到车机定制 QQ 音乐或蓝牙音乐播放时，工具箱会自动避让，避免与车机原生 HUD 显示冲突。"
                 )
             ),
@@ -413,7 +415,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             val upcoming = listOf(state.nextLyric, state.next2Lyric).filter { it.isNotBlank() }.joinToString("\n")
             nextLyricsView?.setTextAnimated(upcoming, slideDp = 4f)
             nextLyricsView?.setVisibilityAnimated(upcoming.isNotBlank())
-            val source = if (state.cached) "本机缓存" else state.lyricsMessage.ifBlank { "在线匹配" }
+            val source = HudStatusPolicy.sourceChipLabel(state.cached, state.matchSource, state.lyricsMessage)
             lyricSourceChip?.updateBadge(source.compact(14), BadgeTone.SUCCESS)
         } else {
             currentLyricView?.setTextAnimated(lyricHeadlineFallback(state), slideDp = 5f)
@@ -445,6 +447,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun lyricDetailFallback(state: HudState): String = when (state.lyricState) {
+        "searching" -> HudStatusPolicy.searchingDetail()
         "instrumental" -> "HUD 显示：" + HudDisplayOptions.summary(
             state.pureMusicDisplay,
             state.pureMusicCustom,
@@ -471,7 +474,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         } else {
             "已识别为纯音乐，HUD 正在显示替代内容。"
         }
-        state.lyricState == "searching" -> "正在匹配同步歌词…"
+        state.lyricState == "searching" -> HudStatusPolicy.searchingStatusText()
         state.lyricState == "missing" -> state.lyricsMessage.ifBlank {
             if (state.unmatchedDisplay == HudDisplayOptions.MODE_OFF) {
                 "歌曲已识别，但没有可用的同步歌词，HUD 不显示歌词。"
@@ -480,8 +483,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             }
         }
         state.lyricState == "error" || state.lyricState == "blocked" -> state.lyricsMessage.ifBlank { "歌词暂不可用。" }
-        state.focusGranted -> "歌词已发送到 HUD。"
-        else -> "歌词已匹配，正在申请 HUD 显示。"
+        state.focusGranted -> "歌词已发送到 HUD${HudStatusPolicy.matchMetricsSuffix(state.cached, state.matchSource, state.lyricsMessage, state.matchElapsedMs)}。"
+        else -> "歌词已匹配${HudStatusPolicy.matchMetricsSuffix(state.cached, state.matchSource, state.lyricsMessage, state.matchElapsedMs)}，正在申请 HUD 显示。"
     }
 
     private fun scheduleSaveCustom(pureMusic: Boolean, text: String) {
@@ -515,10 +518,14 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun connectionText(state: HudState): String {
-        if (!state.enabled) return "仪表通道：未启动"
-        if (!state.running) return "仪表通道：等待启动"
-        if (!state.dsiConnected) return "仪表通道：正在连接"
-        return if (state.focusGranted) "仪表通道：已连接并取得 HUD 焦点" else "仪表通道：已连接，等待 HUD 焦点"
+        return HudStatusPolicy.connectionText(
+            enabled = state.enabled,
+            running = state.running,
+            lyricState = state.lyricState,
+            hudVisible = state.hudVisible,
+            dsiConnected = state.dsiConnected,
+            focusGranted = state.focusGranted
+        )
     }
 
     override fun cancel() = dispose()

@@ -8,7 +8,16 @@ import android.provider.Settings;
 import org.json.JSONObject;
 
 public final class HudLyricsBridge {
+    public interface DiagnosticsSink extends HudDiagnostics.Sink {
+        @Override
+        void onEvent(String stage, String result, String detail);
+    }
+
     private HudLyricsBridge() {
+    }
+
+    public static void setDiagnosticsSink(DiagnosticsSink sink) {
+        HudDiagnostics.setSink(sink);
     }
 
     public static String state(Context context) {

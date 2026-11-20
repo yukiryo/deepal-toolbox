@@ -2,6 +2,38 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.12] - 2026-11-21
+
+### 优化与变更
+
+- **HUD 歌词匹配极速优化**：
+  - 国内三大歌词源（网易云音乐、QQ 音乐、酷狗音乐）由按顺序串行等待升级为 `ExecutorCompletionService` 并发竞速，最快有效命中即刻返回并立刻取消其余请求（总国内预算 3.5 秒，LRCLIB 仅在国内源均无有效结果时限时 5 秒兜底），消除慢源队头阻塞。
+  - 新增 `RequestCancel` 连接级即时断开取消与协调任务中断机制：快速切歌、蓝牙避让、停播或权限丢失时立刻中止旧 HTTP 请求并释放线程，避免旧任务排队阻塞新曲目。
+  - 酷狗新增直搜两步链路省去一次网络往返；全部请求启用 HTTP Keep-Alive 连接复用；新增 48 曲内存 LRU 缓存（重复/切回 0ms 瞬时命中）与 60 秒负缓存；命中后先回调 HUD 再异步落盘缓存，避开闪存 `fsync` 延迟。
+  - `HudLyricEngine` 注册 `MediaSessionManager` 与 `MediaController` 监听，切歌与播放状态变化实时响应，不再等待 500ms 轮询周期。
+- **正在匹配时不显示在 HUD（消除占位显示）**：
+  - 新增 `HudDisplaySettings.shouldDisplayOnHud` 统一判定：当 `lyricState` 为 `searching`（或空窗口、避让、设为不显示）时主动调用 `DsiController.idle()` 清屏隐藏并释放焦点，绝不向车机发送空占位 `SongBean`；待有效歌词匹配完成后立即推送显示。
+  - 修正切歌时 `hudVisible` 写入早于 `syncHudOutput()` 导致的瞬时状态错位；更新 `HudLyricsPage` 与 `HudStatusPolicy`，清晰区分“匹配期间 HUD 暂不显示”与仪表连接状态，并展示缓存命中或实测匹配耗时。
+- **统一可导出脱敏诊断日志**：
+  - 新增 `HudDiagnostics` 与 `HudLyricsBridge.setDiagnosticsSink`，在 `ToolboxApplication`、`BootRestoreService` 与 `HudGateway` 接入统一 `ToolboxDiagnostics`，完整记录匹配起止、命中来源、缓存状态、耗时毫秒、各源摘要、HUD 显隐原因及 DSI 连接/焦点/清屏事件，严禁记录曲目名、歌词、URL 或私有路径。
+
+### 验证
+
+- HUD 运行库宿主测试 3 套共 54/54 通过（`LyricCatalogTests` 39、`LrcAndTrackTests` 7、`HudDisplaySettingsTests` 8）。
+- 工具箱 Kotlin 单元测试 10 套共 57/57 通过（`HudDisplayOptionsTest` 8 项全部通过）。
+- 宿主联网基准 11 首常见中/外文、Live、无时长、无歌手及文件名风格曲目 11/11 准确命中（冷启动首曲 856ms，预热后 37ms～51ms、无歌手兜底 248ms；仅代表宿主网络验证，不代表 L06 实车结果）。
+- `:app:testDebugUnitTest`、`:app:lintVitalRelease`、`:app:assembleRelease` 零报错零告警；`scripts\verify-android.ps1` 与 APK 资源/DEX 核对全部通过（`versionCode=47`、`versionName=0.5.12`、正圆透明底自适应主图标与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、官方 v2/v3 签名 `CN=Deepal Toolbox`、`classes.dex` 含 `RequestCancel`、`HudDiagnostics`、`shouldDisplayOnHud`、`setDiagnosticsSink`、`HudStatusPolicy`、`cancelActive`）。
+- 正式包大小 `10,629,607` 字节，SHA256 `E4B36F16E404CA9E09B7B116D7803AE15903E120554CD25E787E8B9D10F219EE`，已同步至 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮最终包尚未在模拟器或深蓝 L06 实车运行验收；切歌时车机 HUD 清屏隐藏与上屏时序、L06 车机蜂窝网络下匹配延迟、连续切歌焦点稳定性、诊断日志实机导出，以及自动缩放、ADB 远程安装、强制横屏、开机恢复与实车更新下载安装仍需实机/实车验证。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,629,607 字节 | `E4B36F16E404CA9E09B7B116D7803AE15903E120554CD25E787E8B9D10F219EE` |
+| `深蓝工具箱-使用说明.md` | 10,909 字节 | `7BEF935250CC3BC2966E6A73345CB181F5212BF31240A5FF61D80DCF8377AB19` |
+| `深蓝工具箱-Android-对应源码.zip` | 待生成 | `待生成` |
+
 ## [0.5.11] - 2026-11-20
 
 ### 修复

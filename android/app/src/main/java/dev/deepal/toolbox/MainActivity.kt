@@ -27,6 +27,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -921,6 +922,28 @@ class MainActivity : AppCompatActivity() {
         toolTitle = "安装 APK"
         logAction("navigation", "tool", "从修改APK跳转到安装页", DiagnosticResult.SUCCESS)
         renderTool(animate = true)
+    }
+
+    fun openInstallFromUpdate(apkFile: File, versionName: String): Result<Unit> = runCatching {
+        if (!apkFile.isFile || apkFile.length() == 0L) {
+            throw IllegalStateException("更新安装包不存在或为空")
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+        val next = AdbInstallPage(
+            activity = this,
+            initialApk = uri,
+            initialName = apkFile.name,
+            initialSourceLabel = "来自应用更新（v$versionName）"
+        )
+        toolPage?.dispose()
+        toolPage = next
+        currentToolId = "adb-install"
+        showingAbout = false
+        toolTitle = "安装 APK"
+        logAction("update", "open_builtin_page", "从更新弹窗载入内置安装页；目标=v$versionName", DiagnosticResult.SUCCESS)
+        renderTool(animate = true)
+    }.onFailure { error ->
+        ToolboxDiagnostics.eventChain("update", "open_builtin_page", "从更新弹窗打开内置安装页失败", error)
     }
 
     private fun showAbout() {

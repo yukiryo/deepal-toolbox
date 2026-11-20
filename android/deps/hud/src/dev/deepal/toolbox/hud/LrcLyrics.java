@@ -114,6 +114,32 @@ final class LrcLyrics {
                 true);
     }
 
+    int lineCount() {
+        return texts.length;
+    }
+
+    boolean isPureMusicNotice() {
+        if (texts.length == 0 || texts.length > 4) return false;
+        boolean hasPureHint = false;
+        for (String line : texts) {
+            if (line == null || line.isEmpty()) continue;
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            if (trimmed.contains("纯音乐") || trimmed.contains("没有填词")) {
+                hasPureHint = true;
+                continue;
+            }
+            if (trimmed.startsWith("作词") || trimmed.startsWith("作曲")
+                    || trimmed.startsWith("编曲") || trimmed.startsWith("制作")
+                    || trimmed.startsWith("词：") || trimmed.startsWith("曲：")
+                    || trimmed.startsWith("词:") || trimmed.startsWith("曲:")) {
+                continue;
+            }
+            return false;
+        }
+        return hasPureHint;
+    }
+
     static Long parseTime(String value) {
         try {
             Matcher matcher = TIME.matcher(value.trim());

@@ -2,6 +2,10 @@ package dev.deepal.toolbox
 
 import android.text.InputType
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
+import dev.deepal.toolbox.installer.InstallChannel
+import dev.deepal.toolbox.installer.InstallOutcome
+import dev.deepal.toolbox.installer.UpdateInstallPlan
+import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import dev.deepal.toolbox.tools.TokenDisplayPolicy
 import dev.deepal.toolbox.update.UpdateManager
 import org.junit.Assert.assertEquals
@@ -85,5 +89,67 @@ class UpdateManagerTest {
         assertEquals(initDetail, DiagnosticRedactor.redact(initDetail))
         assertEquals(toggleVisible, DiagnosticRedactor.redact(toggleVisible))
         assertEquals(toggleHidden, DiagnosticRedactor.redact(toggleHidden))
+    }
+
+    @Test
+    fun testUpdateInstallPlanPrioritizesBuiltinInstaller() {
+        assertEquals(
+            UpdateInstallPlan.SHIZUKU_DIRECT,
+            UpdateInstallPolicy.decidePlan(installed = true, running = true, granted = true, directCapable = true)
+        )
+        assertEquals(
+            UpdateInstallPlan.REQUEST_SHIZUKU_THEN_DIRECT,
+            UpdateInstallPolicy.decidePlan(installed = true, running = true, granted = false, directCapable = false)
+        )
+        assertEquals(
+            UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER,
+            UpdateInstallPolicy.decidePlan(installed = true, running = false, granted = false, directCapable = false)
+        )
+        assertEquals(
+            UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER,
+            UpdateInstallPolicy.decidePlan(installed = false, running = false, granted = false, directCapable = false)
+        )
+        assertEquals(
+            UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER,
+            UpdateInstallPolicy.decidePlan(installed = true, running = true, granted = true, directCapable = false)
+        )
+
+        assertTrue(
+            UpdateInstallPolicy.dialogChannelHint(true, true, true, true).contains("内置 Shizuku")
+        )
+        assertTrue(
+            UpdateInstallPolicy.dialogChannelHint(true, true, false, false).contains("申请 Shizuku 授权")
+        )
+        assertTrue(
+            UpdateInstallPolicy.dialogChannelHint(true, false, false, false).contains("回退系统安装")
+        )
+    }
+
+    @Test
+    fun testUpdateInstallLogsAndFeedbackAreRedactionSafe() {
+        val routeLog = UpdateInstallPolicy.formatRouteLogDetail(
+            UpdateInstallPlan.SHIZUKU_DIRECT,
+            "Shizuku 已就绪，可优先直接安装到本机"
+        )
+        val directOutcome = InstallOutcome(
+            channel = InstallChannel.SHIZUKU_DIRECT,
+            confirmedInstalled = true,
+            message = "已通过内置 Shizuku 安装器完成安装"
+        )
+        val fallbackOutcome = InstallOutcome(
+            channel = InstallChannel.SYSTEM_INSTALLER,
+            confirmedInstalled = false,
+            message = "已打开系统安装界面",
+            fallbackFromShizuku = true,
+            fallbackReason = "Shizuku 服务未启动"
+        )
+        val directLog = UpdateInstallPolicy.formatOutcomeLogDetail(directOutcome)
+        val fallbackLog = UpdateInstallPolicy.formatOutcomeLogDetail(fallbackOutcome)
+
+        assertEquals(routeLog, DiagnosticRedactor.redact(routeLog))
+        assertEquals(directLog, DiagnosticRedactor.redact(directLog))
+        assertEquals(fallbackLog, DiagnosticRedactor.redact(fallbackLog))
+        assertEquals("已通过内置 Shizuku 安装器完成安装", UpdateInstallPolicy.formatUpdateCompleteMessage(directOutcome))
+        assertTrue(UpdateInstallPolicy.formatUpdateCompleteMessage(fallbackOutcome).contains("Shizuku 服务未启动"))
     }
 }

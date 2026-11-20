@@ -1,11 +1,12 @@
 package dev.deepal.toolbox.update
 
 import android.content.Context
-import android.content.Intent
-import androidx.core.content.FileProvider
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.installer.ApkInstaller
+import dev.deepal.toolbox.installer.InstallOutcome
+import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -299,6 +300,7 @@ object UpdateManager {
                 if (tempFile.length() > 0) {
                     if (targetFile.exists()) targetFile.delete()
                     if (tempFile.renameTo(targetFile)) {
+                        pruneOldUpdates(updatesDir, targetFile)
                         ToolboxDiagnostics.event(
                             "update", "download", DiagnosticResult.SUCCESS,
                             "节点 [${node.name}] 下载完成: ${targetFile.length()} 字节"
@@ -325,20 +327,44 @@ object UpdateManager {
         Result.failure(finalErr)
     }
 
-    fun installApk(context: Context, apkFile: File): Result<Unit> = runCatching {
-        ToolboxDiagnostics.event("update", "install", DiagnosticResult.START, "准备调起系统安装器: ${apkFile.name}")
-        if (!apkFile.exists() || apkFile.length() == 0L) {
-            throw IllegalStateException("安装包文件不存在或为空")
+    suspend fun installApk(
+        context: Context,
+        apkFile: File,
+        preferBuiltin: Boolean = true,
+        onStage: (String) -> Unit = {}
+    ): Result<InstallOutcome> {
+        val apkSize = if (apkFile.isFile) apkFile.length() else 0L
+        ToolboxDiagnostics.event(
+            "update",
+            "install",
+            DiagnosticResult.START,
+            "准备安装更新包；优先内置=$preferBuiltin；字节=$apkSize"
+        )
+        if (!apkFile.isFile || apkSize <= 0L) {
+            val error = IllegalStateException("安装包文件不存在或为空")
+            ToolboxDiagnostics.eventChain("update", "install", "更新安装包校验失败", error)
+            return Result.failure(error)
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return ApkInstaller.installFile(
+            context = context,
+            apkFile = apkFile,
+            preferShizuku = preferBuiltin,
+            onStage = onStage
+        ).onSuccess { outcome ->
+            ToolboxDiagnostics.event(
+                "update",
+                "install",
+                DiagnosticResult.SUCCESS,
+                UpdateInstallPolicy.formatOutcomeLogDetail(outcome)
+            )
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain("update", "install", "安装更新包失败", error)
         }
-        context.startActivity(intent)
-        ToolboxDiagnostics.event("update", "install", DiagnosticResult.SUCCESS, "系统安装器调起成功")
-    }.onFailure { e ->
-        ToolboxDiagnostics.eventChain("update", "install", "调起系统安装器失败", e)
+    }
+
+    private fun pruneOldUpdates(updatesDir: File, keepFile: File) {
+        updatesDir.listFiles()
+            ?.filter { file -> file.isFile && file.name.endsWith(".apk") && file.absolutePath != keepFile.absolutePath }
+            ?.forEach { stale -> runCatching { stale.delete() } }
     }
 }

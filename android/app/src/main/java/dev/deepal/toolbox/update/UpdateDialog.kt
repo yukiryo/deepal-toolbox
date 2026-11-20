@@ -19,6 +19,11 @@ import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.installer.ApkInstaller
+import dev.deepal.toolbox.installer.SystemInstallerUnavailableException
+import dev.deepal.toolbox.installer.UpdateInstallPlan
+import dev.deepal.toolbox.installer.UpdateInstallPolicy
+import dev.deepal.toolbox.shizuku.ShizukuGateway
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
@@ -34,8 +39,11 @@ import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.DecimalFormat
 import kotlin.math.min
 
@@ -53,6 +61,8 @@ object UpdateDialog {
         val context = uiContext
         var downloadJob: Job? = null
         var dialog: AlertDialog? = null
+        var downloadedApkFile: File? = null
+        var installing = false
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -85,6 +95,24 @@ object UpdateDialog {
             releaseSubtitle,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(6f)
+            }
+        )
+
+        val initialInstallerState = ApkInstaller.state(activity)
+        val channelHint = context.text(
+            UpdateInstallPolicy.dialogChannelHint(
+                installed = initialInstallerState.shizukuInstalled,
+                running = initialInstallerState.shizukuRunning,
+                granted = initialInstallerState.shizukuReady,
+                directCapable = initialInstallerState.directInstallCapable
+            ),
+            TextStyles.BodySmall,
+            TextTone.SECONDARY
+        )
+        root.addView(
+            channelHint,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(4f)
             }
         )
 
@@ -122,11 +150,31 @@ object UpdateDialog {
             isIndeterminate = true
         }
         val progressText = context.text("准备连接下载节点…", TextStyles.BodySmall, TextTone.SECONDARY)
+        val openInstallerButton = context.button("前往「安装 APK」页", style = ButtonStyle.TONAL) {
+            val cachedFile = downloadedApkFile
+            val main = activity as? MainActivity
+            if (cachedFile != null && main != null) {
+                dialog?.dismiss()
+                val handoff = main.openInstallFromUpdate(cachedFile, release.versionName)
+                handoff.onFailure { err ->
+                    main.showMessage("打开内置安装页失败：${err.message ?: "未知错误"}")
+                }
+            }
+        }.apply {
+            visibility = View.GONE
+            minimumHeight = context.dp(48f)
+        }
         progressLayout.addView(progressBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         progressLayout.addView(
             progressText,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(8f)
+            }
+        )
+        progressLayout.addView(
+            openInstallerButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(10f)
             }
         )
         root.addView(
@@ -189,59 +237,161 @@ object UpdateDialog {
         }
 
         updateButton.setOnClickListener {
+            openInstallerButton.visibility = View.GONE
             progressLayout.setVisibilityAnimated(true, root)
             progressBar.visibility = View.VISIBLE
             progressBar.isIndeterminate = true
-            progressText.setTextAnimated("正在选用最优代理下载…")
             updateButton.isEnabled = false
             ignoreButton.isEnabled = false
             githubButton.isEnabled = false
+            dialog?.setCanceledOnTouchOutside(false)
 
             downloadJob = activity.lifecycleScope.launch {
-                val result = try {
-                    UpdateManager.downloadUpdate(activity, release) { bytesRead, totalBytes, speedBps ->
-                        activity.runOnUiThread {
-                            if (activity.isFinishing || activity.isDestroyed || dialog?.isShowing != true) return@runOnUiThread
-                            if (totalBytes > 0) {
-                                progressBar.isIndeterminate = false
-                                val percent = ((bytesRead * 100) / totalBytes).toInt().coerceIn(0, 100)
-                                progressBar.setProgressCompat(percent, true)
-                                val speedStr = formatSpeed(speedBps)
-                                val downloadedStr = formatSize(bytesRead)
-                                val totalStr = formatSize(totalBytes)
-                                progressText.setTextImmediate("正在下载 $percent% · $speedStr ($downloadedStr / $totalStr)")
-                            } else {
-                                progressBar.isIndeterminate = true
-                                val downloadedStr = formatSize(bytesRead)
-                                val speedStr = formatSpeed(speedBps)
-                                progressText.setTextImmediate("正在下载 $downloadedStr · $speedStr")
+                val apkFile = try {
+                    val existing = downloadedApkFile?.takeIf { it.isFile && it.length() > 0L }
+                    if (existing != null) {
+                        existing
+                    } else {
+                        progressText.setTextAnimated("正在选用最优代理下载…")
+                        val downloadResult = UpdateManager.downloadUpdate(activity, release) { bytesRead, totalBytes, speedBps ->
+                            activity.runOnUiThread {
+                                if (activity.isFinishing || activity.isDestroyed || dialog?.isShowing != true) return@runOnUiThread
+                                if (totalBytes > 0) {
+                                    progressBar.isIndeterminate = false
+                                    val percent = ((bytesRead * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                    progressBar.setProgressCompat(percent, true)
+                                    val speedStr = formatSpeed(speedBps)
+                                    val downloadedStr = formatSize(bytesRead)
+                                    val totalStr = formatSize(totalBytes)
+                                    progressText.setTextImmediate("正在下载 $percent% · $speedStr ($downloadedStr / $totalStr)")
+                                } else {
+                                    progressBar.isIndeterminate = true
+                                    val downloadedStr = formatSize(bytesRead)
+                                    val speedStr = formatSpeed(speedBps)
+                                    progressText.setTextImmediate("正在下载 $downloadedStr · $speedStr")
+                                }
                             }
                         }
+                        val downloaded = downloadResult.getOrElse { error ->
+                            progressBar.isIndeterminate = false
+                            progressBar.setProgressCompat(0, true)
+                            progressText.setTextAnimated("下载失败：${error.message ?: "网络异常"}")
+                            dialog?.setCanceledOnTouchOutside(true)
+                            updateButton.isEnabled = true
+                            updateButton.text = "重试更新"
+                            ignoreButton.isEnabled = true
+                            githubButton.isEnabled = true
+                            return@launch
+                        }
+                        downloadedApkFile = downloaded
+                        downloaded
                     }
                 } catch (_: CancellationException) {
                     return@launch
                 }
 
-                result.fold(
-                    onSuccess = { apkFile ->
-                        progressText.setTextAnimated("下载完成，正在调起安装器…")
-                        val installResult = UpdateManager.installApk(activity, apkFile)
-                        dialog?.dismiss()
-                        installResult.onFailure { err ->
-                            ToolboxDiagnostics.eventChain("update", "install", "调起安装器失败", err)
-                            (activity as? MainActivity)?.showMessage("调起安装器失败：${err.message ?: "未知错误"}")
+                installing = true
+                progressBar.isIndeterminate = true
+                try {
+                    val installerState = ApkInstaller.state(activity)
+                    val plan = UpdateInstallPolicy.decidePlan(
+                        installed = installerState.shizukuInstalled,
+                        running = installerState.shizukuRunning,
+                        granted = installerState.shizukuReady,
+                        directCapable = installerState.directInstallCapable
+                    )
+                    ToolboxDiagnostics.event(
+                        "update",
+                        "install_route",
+                        DiagnosticResult.START,
+                        UpdateInstallPolicy.formatRouteLogDetail(plan, installerState.message)
+                    )
+                    var preferBuiltin = true
+                    when (plan) {
+                        UpdateInstallPlan.SHIZUKU_DIRECT -> {
+                            progressText.setTextAnimated("下载完成，正在通过内置 Shizuku 安装器安装…")
                         }
-                    },
-                    onFailure = { error ->
-                        progressBar.isIndeterminate = false
-                        progressBar.setProgressCompat(0, true)
-                        progressText.setTextAnimated("下载失败：${error.message ?: "网络异常"}")
-                        updateButton.isEnabled = true
-                        updateButton.text = "重试更新"
-                        ignoreButton.isEnabled = true
-                        githubButton.isEnabled = true
+                        UpdateInstallPlan.REQUEST_SHIZUKU_THEN_DIRECT -> {
+                            progressText.setTextAnimated("下载完成，正在申请 Shizuku 授权以使用内置安装…")
+                            val grantResult = ShizukuGateway.requestPermissionAndAwait(activity)
+                            val granted = grantResult.getOrDefault(false)
+                            ToolboxDiagnostics.event(
+                                "update",
+                                "shizuku_permission",
+                                if (granted) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                                "更新时申请 Shizuku 授权；允许=$granted"
+                            )
+                            if (granted) {
+                                progressText.setTextAnimated("Shizuku 已授权，正在通过内置安装器安装…")
+                            } else {
+                                preferBuiltin = false
+                                progressText.setTextAnimated("未获得 Shizuku 授权，正在改用系统安装界面…")
+                            }
+                        }
+                        UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER -> {
+                            progressText.setTextAnimated("内置 Shizuku 未就绪，正在调起系统安装界面…")
+                        }
                     }
-                )
+
+                    val installResult = withContext(Dispatchers.IO) {
+                        UpdateManager.installApk(activity, apkFile, preferBuiltin = preferBuiltin) { stage ->
+                            activity.runOnUiThread {
+                                if (!activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true) {
+                                    progressText.setTextImmediate(stage)
+                                }
+                            }
+                        }
+                    }
+                    installing = false
+                    installResult.fold(
+                        onSuccess = { outcome ->
+                            dialog?.dismiss()
+                            (activity as? MainActivity)?.showMessage(
+                                UpdateInstallPolicy.formatUpdateCompleteMessage(outcome)
+                            )
+                        },
+                        onFailure = { error ->
+                            val main = activity as? MainActivity
+                            if (error is SystemInstallerUnavailableException && main != null) {
+                                dialog?.dismiss()
+                                val handoff = main.openInstallFromUpdate(apkFile, release.versionName)
+                                if (handoff.isSuccess) {
+                                    main.showMessage("系统安装界面不可用，已将更新包载入「安装 APK」页")
+                                } else {
+                                    main.showMessage("无法打开安装界面：${error.message ?: "未知错误"}")
+                                }
+                                return@fold
+                            }
+                            progressBar.isIndeterminate = false
+                            progressBar.setProgressCompat(0, true)
+                            progressText.setTextAnimated("安装未完成：${error.message ?: "未知错误"}")
+                            dialog?.setCanceledOnTouchOutside(true)
+                            updateButton.isEnabled = true
+                            updateButton.text = "重试安装"
+                            ignoreButton.isEnabled = true
+                            githubButton.isEnabled = true
+                            val refreshedState = ApkInstaller.state(activity)
+                            channelHint.setTextAnimated(
+                                UpdateInstallPolicy.dialogChannelHint(
+                                    installed = refreshedState.shizukuInstalled,
+                                    running = refreshedState.shizukuRunning,
+                                    granted = refreshedState.shizukuReady,
+                                    directCapable = refreshedState.directInstallCapable
+                                )
+                            )
+                            if (main != null) {
+                                openInstallerButton.setVisibilityAnimated(true, progressLayout)
+                            }
+                        }
+                    )
+                } catch (_: CancellationException) {
+                    val wasInstalling = installing
+                    installing = false
+                    if (wasInstalling) {
+                        (activity as? MainActivity)?.showMessage("已取消等待；若安装已提交，系统可能仍在后台完成")
+                    }
+                    return@launch
+                }
             }
         }
 

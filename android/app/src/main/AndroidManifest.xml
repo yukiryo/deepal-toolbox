@@ -105,6 +105,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".installer.DirectInstallResultReceiver"
+            android:exported="false" />
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="dev.deepal.toolbox.shizuku"

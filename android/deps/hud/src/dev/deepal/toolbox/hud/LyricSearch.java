@@ -35,13 +35,19 @@ final class LyricSearch {
         String originalTitle = safe(title);
         String originalArtist = safe(artist);
         if (originalTitle.isEmpty()) return new ArrayList<>();
-        add(result, originalTitle, originalArtist);
 
         String cleaned = cleanTitle(originalTitle);
         String primaryArtist = primaryArtist(originalArtist);
-        add(result, cleaned, primaryArtist);
-
         String[] split = splitArtistAndTitle(cleaned);
+        boolean preferCleanedFirst = looksLikeFileOrQualityTagged(originalTitle)
+                && !cleaned.isEmpty()
+                && !cleaned.equals(originalTitle)
+                && !hasVersionNoise(originalTitle);
+
+        if (!preferCleanedFirst) {
+            add(result, originalTitle, originalArtist);
+            add(result, cleaned, primaryArtist);
+        }
         if (split != null) {
             String left = split[0];
             String right = split[1];
@@ -57,8 +63,21 @@ final class LyricSearch {
                 add(result, left, primaryArtist);
             }
         }
+        if (preferCleanedFirst) {
+            add(result, cleaned, primaryArtist);
+            add(result, originalTitle, originalArtist);
+        }
         add(result, cleaned, "");
         return new ArrayList<>(result.values());
+    }
+
+    private static boolean looksLikeFileOrQualityTagged(String title) {
+        if (title == null || title.isEmpty()) return false;
+        return title.indexOf('/') >= 0
+                || title.indexOf('\\') >= 0
+                || AUDIO_EXTENSION.matcher(title).find()
+                || TRACK_PREFIX.matcher(title).find()
+                || VERSION_OR_QUALITY_TAG.matcher(title).find();
     }
 
     static String cleanTitle(String value) {

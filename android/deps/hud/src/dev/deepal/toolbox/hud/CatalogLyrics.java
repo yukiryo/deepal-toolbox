@@ -6,6 +6,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
@@ -14,31 +15,45 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 final class CatalogLyrics {
     private static final String USER_AGENT =
-            "DeepalToolbox/0.5.4 (https://github.com/yukiryo/deepal-toolbox)";
-    private static final int CONNECT_TIMEOUT_MS = 4_000;
-    private static final int READ_TIMEOUT_MS = 5_000;
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    private static final int CONNECT_TIMEOUT_MS = 2_500;
+    private static final int READ_TIMEOUT_MS = 3_000;
     private static final int MAX_RESPONSE_BYTES = 1024 * 1024;
+    private static final int MAX_QUERIES_PER_PROVIDER = 2;
+    private static final int MAX_KUGOU_DOWNLOADS = 2;
 
     private CatalogLyrics() {
     }
 
     static Hit load(String provider, String title, String artist, long durationMs) {
+        return load(provider, title, artist, durationMs, null);
+    }
+
+    static Hit load(String provider, String title, String artist, long durationMs,
+                    RequestCancel cancel) {
         try {
+            if (cancel != null) cancel.throwIfCancelled();
             switch (provider) {
                 case "netease":
-                    return netease(title, artist, durationMs);
+                    return netease(title, artist, durationMs, cancel);
                 case "qq":
-                    return qq(title, artist, durationMs);
+                    return qq(title, artist, durationMs, cancel);
                 case "kugou":
-                    return kugou(title, artist, durationMs);
+                    return kugou(title, artist, durationMs, cancel);
                 default:
                     return Hit.missing();
             }
+        } catch (RequestCancel.CancelledException cancelled) {
+            return Hit.cancelled();
         } catch (Throwable error) {
+            if (cancel != null && cancel.isCancelled()) return Hit.cancelled();
             return Hit.error(readable(error));
         }
     }
@@ -83,65 +98,158 @@ final class CatalogLyrics {
         return new String(bytes, StandardCharsets.UTF_8).replace("\uFEFF", "").trim();
     }
 
-    private static Hit netease(String title, String artist, long durationMs) throws Exception {
-        for (LyricSearch.Query query : LyricSearch.queries(title, artist)) {
-            String address = "https://music.163.com/api/search/get/web?s="
-                    + encode(searchText(query)) + "&type=1&limit=20&offset=0";
-            List<Candidate> candidates = parseNeteaseSearch(
-                    get(address, "https://music.163.com/", "application/json"));
+    private static Hit netease(String title, String artist, long durationMs,
+                               RequestCancel cancel) throws Exception {
+        List<LyricSearch.Query> queries = LyricSearch.queries(title, artist);
+        int limit = Math.min(queries.size(), MAX_QUERIES_PER_PROVIDER);
+        Set<String> triedIds = new HashSet<>();
+        boolean sawInstrumental = false;
+        for (int index = 0; index < limit; index++) {
+            if (cancel != null) cancel.throwIfCancelled();
+            LyricSearch.Query query = queries.get(index);
+            String body = "s=" + encode(searchText(query)) + "&type=1&limit=8&offset=0";
+            String response = postForm(
+                    "https://music.163.com/api/search/get",
+                    body,
+                    "https://music.163.com/",
+                    "application/json",
+                    "os=pc",
+                    cancel);
+            JSONObject root = new JSONObject(response);
+            int code = root.optInt("code", 200);
+            if (code != 200) {
+                throw new HttpStatusException(code);
+            }
+            List<Candidate> candidates = parseNeteaseSearch(root);
             Candidate best = LyricSearch.bestCandidate(title, artist, durationMs, candidates);
-            if (best == null) continue;
-            String raw = parseNeteaseLyric(get(
+            if (best == null || !triedIds.add(best.id)) continue;
+            if (cancel != null) cancel.throwIfCancelled();
+            String lyricResponse = get(
                     "https://music.163.com/api/song/lyric?id=" + encode(best.id)
                             + "&lv=1&kv=1&tv=-1",
-                    "https://music.163.com/", "application/json"));
-            if (LrcLyrics.parse(raw) != null) return Hit.ready(raw);
+                    "https://music.163.com/",
+                    "application/json",
+                    "os=pc",
+                    cancel);
+            JSONObject lyricRoot = new JSONObject(lyricResponse);
+            JSONObject lrc = lyricRoot.optJSONObject("lrc");
+            String raw = lrc == null ? "" : lrc.optString("lyric", "").trim();
+            LrcLyrics parsed = LrcLyrics.parse(raw);
+            if (parsed != null && !parsed.isPureMusicNotice()) {
+                return Hit.ready(raw);
+            }
+            if (lyricRoot.optBoolean("pureMusic", false)
+                    || (parsed != null && parsed.isPureMusicNotice())) {
+                sawInstrumental = true;
+            }
+            break;
         }
-        return Hit.missing();
+        return sawInstrumental ? Hit.instrumental() : Hit.missing();
     }
 
-    private static Hit qq(String title, String artist, long durationMs) throws Exception {
-        for (LyricSearch.Query query : LyricSearch.queries(title, artist)) {
+    private static Hit qq(String title, String artist, long durationMs,
+                          RequestCancel cancel) throws Exception {
+        List<LyricSearch.Query> queries = LyricSearch.queries(title, artist);
+        int limit = Math.min(queries.size(), MAX_QUERIES_PER_PROVIDER);
+        Set<String> triedIds = new HashSet<>();
+        boolean sawInstrumental = false;
+        for (int index = 0; index < limit; index++) {
+            if (cancel != null) cancel.throwIfCancelled();
+            LyricSearch.Query query = queries.get(index);
             String address = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp"
-                    + "?p=1&n=20&w=" + encode(searchText(query)) + "&format=json";
+                    + "?p=1&n=8&w=" + encode(searchText(query)) + "&format=json";
             List<Candidate> candidates = parseQqSearch(
-                    get(address, "https://y.qq.com/", "application/json"));
+                    get(address, "https://y.qq.com/", "application/json", null, cancel));
             Candidate best = LyricSearch.bestCandidate(title, artist, durationMs, candidates);
-            if (best == null) continue;
+            if (best == null || !triedIds.add(best.id)) continue;
+            if (cancel != null) cancel.throwIfCancelled();
             String raw = parseQqLyric(get(
                     "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid="
                             + encode(best.id) + "&format=json&nobase64=1",
-                    "https://y.qq.com/", "application/json"));
-            if (LrcLyrics.parse(raw) != null) return Hit.ready(raw);
+                    "https://y.qq.com/", "application/json", null, cancel));
+            LrcLyrics parsed = LrcLyrics.parse(raw);
+            if (parsed != null && !parsed.isPureMusicNotice()) {
+                return Hit.ready(raw);
+            }
+            if (parsed != null && parsed.isPureMusicNotice()) {
+                sawInstrumental = true;
+            }
+            break;
         }
-        return Hit.missing();
+        return sawInstrumental ? Hit.instrumental() : Hit.missing();
     }
 
-    private static Hit kugou(String title, String artist, long durationMs) throws Exception {
-        for (LyricSearch.Query query : LyricSearch.queries(title, artist)) {
+    private static Hit kugou(String title, String artist, long durationMs,
+                             RequestCancel cancel) throws Exception {
+        List<LyricSearch.Query> queries = LyricSearch.queries(title, artist);
+        int limit = Math.min(queries.size(), MAX_QUERIES_PER_PROVIDER);
+        boolean sawPlausibleCandidate = false;
+        boolean sawInstrumental = false;
+        for (int index = 0; index < limit; index++) {
+            if (cancel != null) cancel.throwIfCancelled();
+            LyricSearch.Query query = queries.get(index);
+            String keyword = query.artist.isEmpty()
+                    ? query.title : query.artist + " - " + query.title;
+            String address = "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword="
+                    + encode(keyword)
+                    + (durationMs > 0L ? "&duration=" + durationMs : "");
+            List<Candidate> lyricCandidates = parseKugouLyricCandidates(
+                    get(address, "https://www.kugou.com/", "application/json", null, cancel));
+            List<Candidate> sorted = sortedCandidates(title, artist, durationMs, lyricCandidates);
+            if (sorted.isEmpty()) continue;
+            sawPlausibleCandidate = true;
+            Hit downloaded = downloadKugouCandidates(sorted, cancel);
+            if (downloaded.hasLyrics()) return downloaded;
+            if (downloaded.instrumental) sawInstrumental = true;
+            break;
+        }
+        if (!sawPlausibleCandidate && !sawInstrumental && !queries.isEmpty()) {
+            if (cancel != null) cancel.throwIfCancelled();
+            LyricSearch.Query primary = queries.get(0);
             String address = "https://songsearch.kugou.com/song_search_v2?keyword="
-                    + encode(searchText(query))
-                    + "&page=1&pagesize=20&userid=-1&clientver=&platform=WebFilter";
+                    + encode(searchText(primary))
+                    + "&page=1&pagesize=8&userid=-1&clientver=&platform=WebFilter";
             List<Candidate> songs = parseKugouSearch(
-                    get(address, "https://www.kugou.com/", "application/json"));
+                    get(address, "https://www.kugou.com/", "application/json", null, cancel));
             Candidate song = LyricSearch.bestCandidate(title, artist, durationMs, songs);
-            if (song == null) continue;
-            List<Candidate> lyricCandidates = parseKugouLyricCandidates(get(
-                    "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash="
-                            + encode(song.id),
-                    "https://www.kugou.com/", "application/json"));
-            for (Candidate candidate : sortedCandidates(
-                    title, artist, durationMs, lyricCandidates)) {
-                if (candidate.extra.isEmpty()) continue;
-                String raw = parseKugouLyric(get(
-                        "https://lyrics.kugou.com/download?ver=1&client=pc&id="
-                                + encode(candidate.id) + "&accesskey="
-                                + encode(candidate.extra) + "&fmt=lrc&charset=utf8",
-                        "https://www.kugou.com/", "application/json"));
-                if (LrcLyrics.parse(raw) != null) return Hit.ready(raw);
+            if (song != null) {
+                if (cancel != null) cancel.throwIfCancelled();
+                List<Candidate> lyricCandidates = parseKugouLyricCandidates(get(
+                        "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash="
+                                + encode(song.id),
+                        "https://www.kugou.com/", "application/json", null, cancel));
+                Hit downloaded = downloadKugouCandidates(
+                        sortedCandidates(title, artist, durationMs, lyricCandidates), cancel);
+                if (downloaded.hasLyrics()) return downloaded;
+                if (downloaded.instrumental) sawInstrumental = true;
             }
         }
-        return Hit.missing();
+        return sawInstrumental ? Hit.instrumental() : Hit.missing();
+    }
+
+    private static Hit downloadKugouCandidates(List<Candidate> candidates,
+                                               RequestCancel cancel) throws Exception {
+        int attempts = 0;
+        boolean sawInstrumental = false;
+        for (Candidate candidate : candidates) {
+            if (attempts >= MAX_KUGOU_DOWNLOADS) break;
+            if (candidate.extra.isEmpty()) continue;
+            if (cancel != null) cancel.throwIfCancelled();
+            attempts++;
+            String raw = parseKugouLyric(get(
+                    "https://lyrics.kugou.com/download?ver=1&client=pc&id="
+                            + encode(candidate.id) + "&accesskey="
+                            + encode(candidate.extra) + "&fmt=lrc&charset=utf8",
+                    "https://www.kugou.com/", "application/json", null, cancel));
+            LrcLyrics parsed = LrcLyrics.parse(raw);
+            if (parsed != null && !parsed.isPureMusicNotice()) {
+                return Hit.ready(raw);
+            }
+            if (parsed != null && parsed.isPureMusicNotice()) {
+                sawInstrumental = true;
+            }
+        }
+        return sawInstrumental ? Hit.instrumental() : Hit.missing();
     }
 
     private static List<Candidate> parseNeteaseSearch(JSONObject root) {
@@ -242,10 +350,26 @@ final class CatalogLyrics {
         return result;
     }
 
-    private static String get(String address, String referer, String accept) throws Exception {
+    private static String get(String address, String referer, String accept,
+                              String cookie, RequestCancel cancel) throws Exception {
+        return request("GET", address, null, referer, accept, cookie, cancel);
+    }
+
+    private static String postForm(String address, String body, String referer, String accept,
+                                   String cookie, RequestCancel cancel) throws Exception {
+        return request("POST", address, body, referer, accept, cookie, cancel);
+    }
+
+    private static String request(String method, String address, String body,
+                                  String referer, String accept, String cookie,
+                                  RequestCancel cancel) throws Exception {
+        if (cancel != null) cancel.throwIfCancelled();
         HttpURLConnection connection = null;
+        boolean keepAlive = false;
         try {
             connection = (HttpURLConnection) new URL(address).openConnection();
+            if (cancel != null) cancel.register(connection);
+            connection.setRequestMethod(method);
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
             connection.setInstanceFollowRedirects(true);
@@ -254,8 +378,22 @@ final class CatalogLyrics {
             if (referer != null && !referer.isEmpty()) {
                 connection.setRequestProperty("Referer", referer);
             }
+            if (cookie != null && !cookie.isEmpty()) {
+                connection.setRequestProperty("Cookie", cookie);
+            }
+            if ("POST".equals(method) && body != null) {
+                byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(payload.length);
+                connection.setRequestProperty(
+                        "Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(payload);
+                }
+            }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
+                drainQuietly(connection.getErrorStream());
                 throw new HttpStatusException(status);
             }
             int length = connection.getContentLength();
@@ -266,15 +404,31 @@ final class CatalogLyrics {
                 byte[] buffer = new byte[8192];
                 int read;
                 while ((read = input.read(buffer)) != -1) {
+                    if (cancel != null) cancel.throwIfCancelled();
                     if (output.size() + read > MAX_RESPONSE_BYTES) {
                         throw new IOException("歌词响应过大");
                     }
                     output.write(buffer, 0, read);
                 }
+                keepAlive = true;
                 return new String(output.toByteArray(), StandardCharsets.UTF_8);
             }
         } finally {
-            if (connection != null) connection.disconnect();
+            if (cancel != null) cancel.unregister(connection);
+            if (connection != null && !keepAlive) connection.disconnect();
+        }
+    }
+
+    private static void drainQuietly(InputStream stream) {
+        if (stream == null) return;
+        try (InputStream input = stream) {
+            byte[] buffer = new byte[2048];
+            int total = 0;
+            int read;
+            while (total < 16384 && (read = input.read(buffer)) != -1) {
+                total += read;
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -340,22 +494,38 @@ final class CatalogLyrics {
     static final class Hit {
         final String raw;
         final String message;
+        final boolean instrumental;
+        final boolean cancelled;
 
-        private Hit(String raw, String message) {
+        private Hit(String raw, String message, boolean instrumental, boolean cancelled) {
             this.raw = raw == null ? "" : raw;
             this.message = message == null ? "" : message;
+            this.instrumental = instrumental;
+            this.cancelled = cancelled;
+        }
+
+        boolean hasLyrics() {
+            return !raw.isEmpty();
         }
 
         static Hit ready(String raw) {
-            return new Hit(raw, "");
+            return new Hit(raw, "", false, false);
+        }
+
+        static Hit instrumental() {
+            return new Hit("", "", true, false);
         }
 
         static Hit missing() {
-            return new Hit("", "");
+            return new Hit("", "", false, false);
         }
 
         static Hit error(String message) {
-            return new Hit("", message);
+            return new Hit("", message, false, false);
+        }
+
+        static Hit cancelled() {
+            return new Hit("", "", false, true);
         }
     }
 

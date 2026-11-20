@@ -6,6 +6,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 final class DsiController {
     interface Listener {
@@ -29,6 +30,7 @@ final class DsiController {
     private boolean wantActive;
     private boolean fatal;
     private String lastError = "";
+    private String lastLoggedConnectError = "";
     private long lastConnectAttempt;
     private long lastFocusRequest;
     private long lastSend;
@@ -39,7 +41,7 @@ final class DsiController {
     private String sourceTrackKey = "";
     private String lastAlbumKey = "";
     private TrackState latest;
-    private long idleGeneration;
+    private final AtomicLong requestGeneration = new AtomicLong();
 
     DsiController(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -53,15 +55,16 @@ final class DsiController {
     void update(HudTrack track, long positionMs, boolean playing,
                 LrcLyrics.Window window, long durationMs) {
         if (closed.get()) return;
+        requestGeneration.incrementAndGet();
         final TrackState state = new TrackState(track, positionMs, playing, window, durationMs);
         handler.post(() -> apply(state));
     }
 
     void idle() {
         if (closed.get()) return;
-        final long request = ++idleGeneration;
+        final long request = requestGeneration.incrementAndGet();
         handler.post(() -> {
-            if (request != idleGeneration) return;
+            if (request != requestGeneration.get()) return;
             clearAndRelease();
         });
     }
@@ -136,7 +139,13 @@ final class DsiController {
             public void onFocusChange(int focus) {
                 handler.post(() -> {
                     if (closed.get()) return;
+                    boolean previousFocus = focusGranted;
                     focusGranted = focus == 1;
+                    if (previousFocus != focusGranted) {
+                        HudDiagnostics.emit("dsi_focus",
+                                focusGranted ? "SUCCESS" : "FAILURE",
+                                "焦点变化=" + focus + " 已获得=" + focusGranted);
+                    }
                     if (focusGranted) {
                         lastError = "";
                         focusRetryIndex = 0;
@@ -158,6 +167,7 @@ final class DsiController {
                 handler.post(() -> {
                     if (closed.get()) return;
                     lastError = "仪表通道已断开";
+                    HudDiagnostics.emit("dsi_binder", "FAILURE", "仪表通道已断开");
                     resetConnection();
                     notifyState();
                 });
@@ -170,6 +180,10 @@ final class DsiController {
             if (lastError == null || lastError.length() == 0) {
                 lastError = "仪表通道未连接";
             }
+            if (!lastError.equals(lastLoggedConnectError)) {
+                lastLoggedConnectError = lastError;
+                HudDiagnostics.emit("dsi_connect", "FAILURE", lastError);
+            }
             notifyState();
             return;
         }
@@ -179,6 +193,8 @@ final class DsiController {
         focusGranted = false;
         reconnectIndex = 0;
         lastError = "";
+        lastLoggedConnectError = "";
+        HudDiagnostics.emit("dsi_connect", "SUCCESS", "仪表通道已连接");
         notifyState();
     }
 
@@ -202,8 +218,9 @@ final class DsiController {
         if (client == null || !connected || !mediaCallbackRegistered || !focusGranted) return;
         boolean trackChanged = !state.track.key().equals(sourceTrackKey);
         boolean lineChanged = !sameWindow(previous == null ? null : previous.window, state.window);
+        boolean playChanged = previous == null || previous.playing != state.playing;
         long interval = state.playing ? 1000L : 2500L;
-        if (!trackChanged && !lineChanged && now - lastSend < interval) return;
+        if (!trackChanged && !lineChanged && !playChanged && now - lastSend < interval) return;
 
         if (trackChanged) {
             sourceTrackKey = state.track.key();
@@ -238,6 +255,10 @@ final class DsiController {
     }
 
     private void clearAndRelease() {
+        if (client == null && !connected && !wantActive && !focusGranted
+                && !mediaCallbackRegistered && latest == null) {
+            return;
+        }
         if (client != null && connected) {
             if (focusGranted && mediaCallbackRegistered) {
                 client.sendMediaSource(DsiMediaPayload.clear());
@@ -245,7 +266,7 @@ final class DsiController {
                 client.sendMediaAlbum(0, "", "");
             }
             if (mediaCallbackRegistered) client.unregisterMediaCallback();
-            if (focusGranted) client.abandonFocus(packageName);
+            client.abandonFocus(packageName);
         }
         wantActive = false;
         focusGranted = false;
@@ -254,7 +275,13 @@ final class DsiController {
         sourceId = 0;
         lastAlbumKey = "";
         lastSend = 0;
+        latest = null;
+        lastConnectAttempt = 0;
+        lastFocusRequest = 0;
+        reconnectIndex = 0;
+        focusRetryIndex = 0;
         releaseClient();
+        HudDiagnostics.emit("dsi_clear", "SUCCESS", "已清除 HUD 显示并释放仪表焦点");
         notifyState();
     }
 

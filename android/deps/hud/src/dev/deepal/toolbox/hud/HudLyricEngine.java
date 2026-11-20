@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class HudLyricEngine {
     private static final String NATIVE_QQ_MUSIC = "com.tinnove.qqmusic";
     private static final long MEDIA_GONE_GRACE_MS = 2500L;
+    private static final long IMMEDIATE_POLL_COALESCE_MS = 25L;
+    private static final long SEARCH_RETRY_DELAY_MS = 12000L;
 
     private final Context context;
     private final Runnable onAccessLost;
@@ -32,6 +34,10 @@ final class HudLyricEngine {
     private final Map<String, String> labelCache = new HashMap<>();
 
     private MediaSessionManager sessionManager;
+    private boolean sessionsListenerRegistered;
+    private boolean sessionsListenerFailed;
+    private MediaController observedController;
+    private boolean immediatePollScheduled;
     private LyricProvider provider;
     private DsiController dsi;
     private HudTrack currentTrack;
@@ -45,8 +51,17 @@ final class HudLyricEngine {
     private boolean dsiConnected;
     private boolean focusGranted;
     private boolean nativeHudActive;
+    private boolean hudVisible;
+    private boolean lastLoggedHudVisible;
+    private String lastLoggedHudReason = "";
+    private long matchElapsedMs;
+    private String matchSource = "";
+    private String matchSummary = "";
     private long positionMs;
     private long durationMs;
+    private long positionBaseMs;
+    private long positionBaseAt;
+    private float playbackSpeed = 1f;
     private long lastSeen;
     private long lastWrite;
     private long lastAccessCheck;
@@ -54,6 +69,40 @@ final class HudLyricEngine {
     private int lyricRetryCount;
     private String requestedLyricsKey = "";
     private boolean accessLostReported;
+
+    private final MediaSessionManager.OnActiveSessionsChangedListener sessionsListener =
+            controllers -> scheduleImmediatePoll();
+
+    private final MediaController.Callback controllerCallback = new MediaController.Callback() {
+        @Override
+        public void onMetadataChanged(MediaMetadata metadata) {
+            scheduleImmediatePoll();
+        }
+
+        @Override
+        public void onPlaybackStateChanged(PlaybackState state) {
+            scheduleImmediatePoll();
+        }
+
+        @Override
+        public void onSessionDestroyed() {
+            scheduleImmediatePoll();
+        }
+    };
+
+    private final Runnable immediatePoll = new Runnable() {
+        @Override
+        public void run() {
+            immediatePollScheduled = false;
+            if (closed.get()) return;
+            try {
+                poll();
+            } catch (Throwable error) {
+                dsiError = readable(error);
+                writeState(true);
+            }
+        }
+    };
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -101,11 +150,14 @@ final class HudLyricEngine {
         if (!closed.compareAndSet(false, true)) return;
         handler.removeCallbacksAndMessages(null);
         final CountDownLatch latch = new CountDownLatch(1);
-        if (dsi != null) {
-            handler.post(() -> dsi.close(latch::countDown));
-        } else {
-            latch.countDown();
-        }
+        handler.post(() -> {
+            unregisterSessionListeners();
+            if (dsi != null) {
+                dsi.close(latch::countDown);
+            } else {
+                latch.countDown();
+            }
+        });
         try {
             latch.await(1200L, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
@@ -121,9 +173,13 @@ final class HudLyricEngine {
         if (now - lastAccessCheck > 1000L) {
             lastAccessCheck = now;
             if (!HudLyricsSettings.notificationAccess(context)) {
+                unregisterSessionListeners();
+                if (provider != null) provider.cancelActive();
+                if (dsi != null) dsi.idle();
                 lyricState = "blocked";
                 lyricMessage = "需要允许工具箱读取正在播放的音乐";
                 dsiError = lyricMessage;
+                recordHudVisibility(false, "blocked");
                 writeState(true);
                 if (!accessLostReported) {
                     accessLostReported = true;
@@ -137,15 +193,20 @@ final class HudLyricEngine {
                     (MediaSessionManager) context.getSystemService(Context.MEDIA_SESSION_SERVICE);
             if (sessionManager == null) return;
         }
+        ensureSessionsListener();
 
         List<MediaController> controllers;
         try {
             controllers = sessionManager.getActiveSessions(
                     HudLyricsSettings.listenerComponent(context));
         } catch (SecurityException denied) {
+            unregisterSessionListeners();
+            if (provider != null) provider.cancelActive();
+            if (dsi != null) dsi.idle();
             lyricState = "blocked";
             lyricMessage = "媒体读取权限已关闭";
             dsiError = lyricMessage;
+            recordHudVisibility(false, "blocked");
             writeState(true);
             if (!accessLostReported) {
                 accessLostReported = true;
@@ -215,38 +276,46 @@ final class HudLyricEngine {
                 cached = false;
                 positionMs = 0;
                 durationMs = 0;
+                matchElapsedMs = 0;
+                matchSource = "";
+                matchSummary = "";
             }
+            observeController(null);
+            if (provider != null) provider.cancelActive();
+            boolean stateChanged = !"bluetooth".equals(lyricState)
+                    || !"正在使用蓝牙播放，HUD 已主动避让".equals(lyricMessage);
             currentTrack = bluetoothTrack;
             playing = false;
             dsi.idle();
+            boolean hudChanged = recordHudVisibility(false, "bluetooth");
             lyricState = "bluetooth";
             lyricMessage = "正在使用蓝牙播放，HUD 已主动避让";
-            writeState(false);
+            writeState(stateChanged || hudChanged);
             return;
         }
 
         if (playingController != null && playingTrack != null) {
+            observeController(playingController);
             PlaybackState state = playingController.getPlaybackState();
-            positionMs = playbackPosition(state, true);
             durationMs = playingTrack.durationMs;
-            positionMs = clampPosition(positionMs, durationMs);
+            updatePlaybackAnchor(state, true, durationMs);
             playing = true;
             lastSeen = now;
-            updateTrack(playingTrack);
-            dsi.update(currentTrack, positionMs, true, hudWindow(), durationMs);
-            writeState(false);
+            boolean trackChanged = updateTrack(playingTrack);
+            boolean hudChanged = syncHudOutput();
+            writeState(trackChanged || hudChanged);
             return;
         }
         if (pausedController != null && pausedTrack != null) {
+            observeController(pausedController);
             PlaybackState state = pausedController.getPlaybackState();
-            positionMs = playbackPosition(state, false);
             durationMs = pausedTrack.durationMs;
-            positionMs = clampPosition(positionMs, durationMs);
+            updatePlaybackAnchor(state, false, durationMs);
             playing = false;
             lastSeen = now;
-            updateTrack(pausedTrack);
-            dsi.update(currentTrack, positionMs, false, hudWindow(), durationMs);
-            writeState(false);
+            boolean trackChanged = updateTrack(pausedTrack);
+            boolean hudChanged = syncHudOutput();
+            writeState(trackChanged || hudChanged);
             return;
         }
 
@@ -257,13 +326,21 @@ final class HudLyricEngine {
                 cached = false;
                 positionMs = 0;
                 durationMs = 0;
+                matchElapsedMs = 0;
+                matchSource = "";
+                matchSummary = "";
             }
+            observeController(null);
+            if (provider != null) provider.cancelActive();
+            boolean stateChanged = !"bluetooth".equals(lyricState)
+                    || !"蓝牙音乐已暂停".equals(lyricMessage);
             currentTrack = bluetoothTrack;
             playing = false;
             dsi.idle();
+            boolean hudChanged = recordHudVisibility(false, "bluetooth");
             lyricState = "bluetooth";
             lyricMessage = "蓝牙音乐已暂停";
-            writeState(false);
+            writeState(stateChanged || hudChanged);
             return;
         }
 
@@ -271,54 +348,106 @@ final class HudLyricEngine {
             writeState(false);
             return;
         }
+        boolean hudChanged = false;
+        boolean clearedTrack = false;
         if (currentTrack != null) {
+            clearedTrack = true;
+            observeController(null);
+            if (provider != null) provider.cancelActive();
             currentTrack = null;
             currentLyrics = null;
             currentWindow = null;
             cached = false;
             positionMs = 0;
             durationMs = 0;
+            matchElapsedMs = 0;
+            matchSource = "";
+            matchSummary = "";
             playing = false;
             dsi.idle();
+            hudChanged = recordHudVisibility(false, nativeHudActive ? "native" : "idle");
         }
-        lyricState = nativeHudActive ? "native" : "waiting";
+        String nextState = nativeHudActive ? "native" : "waiting";
+        boolean stateChanged = clearedTrack || !nextState.equals(lyricState);
+        lyricState = nextState;
         lyricMessage = nativeHudActive ? "车机 QQ 音乐正在使用原生 HUD 歌词" : "";
-        writeState(false);
+        writeState(stateChanged || hudChanged);
     }
 
-    private void updateTrack(HudTrack track) {
+    private boolean updateTrack(HudTrack track) {
         if (currentTrack != null && currentTrack.key().equals(track.key())) {
+            if (track.durationMs <= 0L && currentTrack.durationMs > 0L) {
+                track = new HudTrack(track.packageName, track.appLabel,
+                        track.title, track.artist, track.album, currentTrack.durationMs);
+                durationMs = currentTrack.durationMs;
+            }
             currentTrack = track;
+            boolean changed = false;
             if (currentLyrics != null) {
                 currentWindow = currentLyrics.window(positionMs);
-            } else if ("searching".equals(lyricState)
+            } else if (!"ready".equals(lyricState)
                     && !track.lyricsKey().equals(requestedLyricsKey)) {
+                if (applyMemoryCache(track)) return true;
                 lastLyricAttempt = SystemClock.elapsedRealtime();
                 lyricRetryCount = 0;
+                lyricState = "searching";
+                lyricMessage = "";
+                matchElapsedMs = 0;
+                matchSource = "";
+                matchSummary = "";
                 requestLyrics(track);
-                writeState(true);
+                changed = true;
             }
             maybeRetryLyrics();
-            return;
+            return changed;
         }
         currentTrack = track;
         currentLyrics = null;
         currentWindow = null;
         cached = false;
+        matchElapsedMs = 0;
+        matchSource = "";
+        matchSummary = "";
+        if (applyMemoryCache(track)) {
+            return true;
+        }
         lyricState = "searching";
         lyricMessage = "";
         lastLyricAttempt = SystemClock.elapsedRealtime();
         lyricRetryCount = 0;
         requestedLyricsKey = "";
         requestLyrics(track);
+        return true;
+    }
+
+    private boolean applyMemoryCache(HudTrack track) {
+        if (provider == null) return false;
+        LyricProvider.CacheHit hit = provider.peekMemory(track);
+        if (hit == null) return false;
+        requestedLyricsKey = track.lyricsKey();
+        currentLyrics = hit.lyrics;
+        lyricState = hit.state;
+        lyricMessage = hit.message;
+        cached = true;
+        matchSource = hit.source;
+        matchElapsedMs = 0L;
+        matchSummary = hit.summary;
+        currentWindow = currentLyrics == null ? null : currentLyrics.window(positionMs);
+        HudDiagnostics.emit("match", "SUCCESS",
+                "歌词命中内存缓存 状态=" + lyricState + " 耗时=0ms");
+        return true;
     }
 
     private void requestLyrics(HudTrack track) {
         final String lyricsKey = track.lyricsKey();
         final String trackKey = track.key();
         requestedLyricsKey = lyricsKey;
+        HudDiagnostics.emit("match", "START",
+                "开始匹配歌词 有时长=" + (track.durationMs > 0L)
+                        + " 有歌手=" + !track.artist.isEmpty());
         if (provider != null) {
-            provider.request(track, (key, lyrics, state, message, fromCache) ->
+            provider.request(track, (key, lyrics, state, message, fromCache,
+                                     source, elapsedMs, summary) ->
                     handler.post(() -> {
                         if (closed.get() || currentTrack == null
                                 || !trackKey.equals(currentTrack.key())) return;
@@ -326,14 +455,59 @@ final class HudLyricEngine {
                         lyricState = state;
                         lyricMessage = message == null ? "" : message;
                         cached = fromCache;
+                        matchSource = source == null ? "" : source;
+                        matchElapsedMs = Math.max(0L, elapsedMs);
+                        matchSummary = summary == null ? "" : summary;
+                        positionMs = currentEstimatedPositionMs();
                         currentWindow = lyrics == null ? null : lyrics.window(positionMs);
-                        if (dsi != null) {
-                            dsi.update(currentTrack, positionMs, playing,
-                                    hudWindow(), durationMs);
-                        }
+                        boolean success = "ready".equals(lyricState)
+                                || "instrumental".equals(lyricState);
+                        HudDiagnostics.emit("match", success ? "SUCCESS" : "FAILURE",
+                                "匹配结束 状态=" + lyricState
+                                        + " 来源=" + (matchSource.isEmpty() ? "none" : matchSource)
+                                        + " 缓存=" + fromCache
+                                        + " 耗时=" + matchElapsedMs + "ms"
+                                        + (matchSummary.isEmpty() ? "" : " 过程=" + matchSummary));
+                        syncHudOutput();
                         writeState(true);
                     }));
         }
+    }
+
+    static boolean shouldDisplayOnHud(String lyricState, LrcLyrics.Window window) {
+        return HudDisplaySettings.shouldDisplayOnHud(lyricState, window);
+    }
+
+    private boolean syncHudOutput() {
+        if (dsi == null) return false;
+        LrcLyrics.Window window = hudWindow();
+        boolean shouldShow = currentTrack != null && shouldDisplayOnHud(lyricState, window);
+        if (shouldShow) {
+            dsi.update(currentTrack, positionMs, playing, window, durationMs);
+            return recordHudVisibility(true, lyricState);
+        } else {
+            dsi.idle();
+            return recordHudVisibility(false, HudDisplaySettings.hideReason(lyricState));
+        }
+    }
+
+    private boolean recordHudVisibility(boolean visible, String reason) {
+        boolean visibilityChanged = hudVisible != visible;
+        hudVisible = visible;
+        String normalizedReason = reason == null ? "" : reason;
+        if (visible == lastLoggedHudVisible && normalizedReason.equals(lastLoggedHudReason)) {
+            return visibilityChanged;
+        }
+        lastLoggedHudVisible = visible;
+        lastLoggedHudReason = normalizedReason;
+        if (visible) {
+            HudDiagnostics.emit("hud_output", "SUCCESS",
+                    "HUD已显示歌词 内容状态=" + normalizedReason);
+        } else {
+            HudDiagnostics.emit("hud_output", "SUCCESS",
+                    "HUD已隐藏不显示 原因=" + normalizedReason);
+        }
+        return true;
     }
 
     private LrcLyrics.Window hudWindow() {
@@ -358,7 +532,7 @@ final class HudLyricEngine {
         boolean failed = "error".equals(lyricState);
         if (!searching && !failed) return;
         long now = SystemClock.elapsedRealtime();
-        long delay = searching ? 20000L
+        long delay = searching ? SEARCH_RETRY_DELAY_MS
                 : lyricRetryCount == 0 ? 60000L
                 : lyricRetryCount == 1 ? 120000L : 300000L;
         if (now - lastLyricAttempt < delay) return;
@@ -366,8 +540,95 @@ final class HudLyricEngine {
         lyricRetryCount++;
         lyricState = "searching";
         lyricMessage = "";
+        HudDiagnostics.emit("retry", "START",
+                "触发歌词重试 次数=" + lyricRetryCount + " 等待阈值=" + delay + "ms");
         requestLyrics(currentTrack);
+        syncHudOutput();
         writeState(true);
+    }
+
+    private void scheduleImmediatePoll() {
+        if (closed.get()) return;
+        handler.post(() -> {
+            if (closed.get() || immediatePollScheduled) return;
+            immediatePollScheduled = true;
+            handler.postDelayed(immediatePoll, IMMEDIATE_POLL_COALESCE_MS);
+        });
+    }
+
+    private void ensureSessionsListener() {
+        if (sessionsListenerRegistered || sessionsListenerFailed || sessionManager == null) return;
+        try {
+            sessionManager.addOnActiveSessionsChangedListener(
+                    sessionsListener,
+                    HudLyricsSettings.listenerComponent(context),
+                    handler);
+            sessionsListenerRegistered = true;
+            HudDiagnostics.emit("session_listener", "SUCCESS", "已注册媒体会话事件监听");
+        } catch (Throwable error) {
+            sessionsListenerFailed = true;
+            HudDiagnostics.emit("session_listener", "FAILURE",
+                    "媒体会话监听降级为轮询：" + readable(error));
+        }
+    }
+
+    private void observeController(MediaController nextController) {
+        if (sameController(observedController, nextController)) return;
+        if (observedController != null) {
+            try {
+                observedController.unregisterCallback(controllerCallback);
+            } catch (Throwable ignored) {
+            }
+        }
+        observedController = nextController;
+        if (observedController != null) {
+            try {
+                observedController.registerCallback(controllerCallback, handler);
+            } catch (Throwable ignored) {
+                observedController = null;
+            }
+        }
+    }
+
+    private void unregisterSessionListeners() {
+        observeController(null);
+        if (sessionsListenerRegistered && sessionManager != null) {
+            try {
+                sessionManager.removeOnActiveSessionsChangedListener(sessionsListener);
+            } catch (Throwable ignored) {
+            }
+            sessionsListenerRegistered = false;
+        }
+        sessionsListenerFailed = false;
+    }
+
+    private static boolean sameController(MediaController first, MediaController second) {
+        if (first == second) return true;
+        if (first == null || second == null) return false;
+        try {
+            return first.getSessionToken() != null
+                    && first.getSessionToken().equals(second.getSessionToken());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void updatePlaybackAnchor(PlaybackState state, boolean isPlaying, long trackDurationMs) {
+        long computed = clampPosition(playbackPosition(state, isPlaying), trackDurationMs);
+        positionMs = computed;
+        positionBaseMs = computed;
+        positionBaseAt = SystemClock.elapsedRealtime();
+        float speed = state == null ? 1f : state.getPlaybackSpeed();
+        playbackSpeed = speed > 0f ? speed : 1f;
+    }
+
+    private long currentEstimatedPositionMs() {
+        if (!playing || positionBaseAt <= 0L) return positionMs;
+        long elapsed = SystemClock.elapsedRealtime() - positionBaseAt;
+        if (elapsed <= 0L) return positionBaseMs;
+        double estimated = positionBaseMs + elapsed * (double) playbackSpeed;
+        long raw = estimated > Long.MAX_VALUE ? Long.MAX_VALUE : (long) estimated;
+        return clampPosition(raw, durationMs);
     }
 
     static boolean isBluetooth(MediaController controller, String packageName, String appLabel) {
@@ -486,6 +747,10 @@ final class HudLyricEngine {
                     .put("nextLyric", currentWindow == null ? "" : currentWindow.next)
                     .put("next2Lyric", currentWindow == null ? "" : currentWindow.next2)
                     .put("cached", cached)
+                    .put("hudVisible", hudVisible)
+                    .put("matchElapsedMs", matchElapsedMs)
+                    .put("matchSource", matchSource)
+                    .put("matchSummary", matchSummary)
                     .put("lyricsMessage", lyricMessage)
                     .put("dsiError", dsiError)
                     .put("lastError", combinedError);

@@ -6,8 +6,12 @@ import android.os.Build
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import java.util.concurrent.atomic.AtomicInteger
 
 data class ShizukuState(
     val installed: Boolean,
@@ -15,11 +19,14 @@ data class ShizukuState(
     val granted: Boolean,
     val apiVersion: Int,
     val androidSupported: Boolean,
-    val message: String
+    val message: String,
+    val preV11: Boolean = false
 )
 
 object ShizukuGateway {
     private const val PERMISSION_REQUEST = 6104
+    private const val DEFAULT_PERMISSION_TIMEOUT_MS = 20_000L
+    private val permissionRequestCounter = AtomicInteger(6105)
     @Volatile
     private var lastSignature = ""
 
@@ -48,13 +55,29 @@ object ShizukuGateway {
                 -1
             }
         } else -1
+        val preV11 = if (running) {
+            try {
+                Shizuku.isPreV11()
+            } catch (_: Throwable) {
+                false
+            }
+        } else false
         val message = when {
             Build.VERSION.SDK_INT < 34 -> "需要 Android 14 或更高版本"
             !running -> "请先启动 Shizuku"
+            preV11 -> "Shizuku 服务版本过低"
             !granted -> "请授权 Shizuku"
             else -> "Shizuku 已就绪"
         }
-        val state = ShizukuState(installed || running, running, granted, apiVersion, Build.VERSION.SDK_INT >= 34, message)
+        val state = ShizukuState(
+            installed = installed || running,
+            running = running,
+            granted = granted,
+            apiVersion = apiVersion,
+            androidSupported = Build.VERSION.SDK_INT >= 34,
+            message = message,
+            preV11 = preV11
+        )
         logState(state)
         return state
     }
@@ -78,8 +101,61 @@ object ShizukuGateway {
         true
     }.onFailure { error -> ToolboxDiagnostics.eventChain("shizuku", "permission", "申请授权失败", error) }
 
+    suspend fun requestPermissionAndAwait(
+        context: Context,
+        timeoutMs: Long = DEFAULT_PERMISSION_TIMEOUT_MS
+    ): Result<Boolean> {
+        ToolboxDiagnostics.initialize(context.applicationContext)
+        ToolboxDiagnostics.event("shizuku", "permission_await", DiagnosticResult.START, "申请并等待 Shizuku 授权")
+        val running = try {
+            Shizuku.pingBinder()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!running) {
+            val error = IllegalStateException("请先启动 Shizuku")
+            ToolboxDiagnostics.eventChain("shizuku", "permission_await", "Shizuku 服务未启动", error)
+            return Result.failure(error)
+        }
+        val alreadyGranted = runCatching {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        if (alreadyGranted) {
+            ToolboxDiagnostics.event("shizuku", "permission_await", DiagnosticResult.SUCCESS, "已有 Shizuku 授权")
+            return Result.success(true)
+        }
+        val requestCode = permissionRequestCounter.incrementAndGet()
+        val deferred = CompletableDeferred<Boolean>()
+        val resultListener = Shizuku.OnRequestPermissionResultListener { code, grantResult ->
+            if (code == requestCode) {
+                deferred.complete(grantResult == PackageManager.PERMISSION_GRANTED)
+            }
+        }
+        val deadListener = Shizuku.OnBinderDeadListener {
+            deferred.complete(false)
+        }
+        Shizuku.addRequestPermissionResultListener(resultListener)
+        Shizuku.addBinderDeadListener(deadListener)
+        return try {
+            Shizuku.requestPermission(requestCode)
+            val granted = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+            val status = if (granted) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE
+            ToolboxDiagnostics.event("shizuku", "permission_await", status, "Shizuku 授权结果=$granted")
+            Result.success(granted)
+        } catch (cancelled: CancellationException) {
+            ToolboxDiagnostics.event("shizuku", "permission_await", DiagnosticResult.FAILURE, "用户取消等待 Shizuku 授权")
+            throw cancelled
+        } catch (error: Throwable) {
+            ToolboxDiagnostics.eventChain("shizuku", "permission_await", "等待 Shizuku 授权失败", error)
+            Result.failure(error)
+        } finally {
+            runCatching { Shizuku.removeRequestPermissionResultListener(resultListener) }
+            runCatching { Shizuku.removeBinderDeadListener(deadListener) }
+        }
+    }
+
     private fun logState(state: ShizukuState) {
-        val signature = "${state.installed}|${state.running}|${state.granted}|${state.apiVersion}|${state.androidSupported}"
+        val signature = "${state.installed}|${state.running}|${state.granted}|${state.apiVersion}|${state.androidSupported}|${state.preV11}"
         if (signature == lastSignature) return
         lastSignature = signature
         val detail = JSONObject()
@@ -87,6 +163,7 @@ object ShizukuGateway {
             .put("running", state.running)
             .put("granted", state.granted)
             .put("apiVersion", state.apiVersion)
+            .put("preV11", state.preV11)
             .put("supported", state.androidSupported)
             .put("message", state.message)
             .toString()

@@ -77,6 +77,7 @@ class BootRestoreService : Service() {
             val unlocked = ToolboxPreferences.isUserUnlocked(this)
             if (unlocked) {
                 ToolboxDiagnostics.initialize(applicationContext)
+                HudGateway.attachDiagnostics()
             }
             ServiceNotifications.ensureChannel(
                 this,
@@ -131,6 +132,7 @@ class BootRestoreService : Service() {
             return
         }
         ToolboxDiagnostics.initialize(applicationContext)
+        HudGateway.attachDiagnostics()
         restore(signal, startId)
     }
 

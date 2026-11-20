@@ -13,6 +13,9 @@ public final class LiveProviderSmoke {
         LyricProvider.FetchResult result = LyricProvider.fetch(track);
         System.out.println("state=" + result.state
                 + " message=" + result.message
+                + " source=" + result.source
+                + " elapsedMs=" + result.elapsedMs
+                + " summary=" + result.summary
                 + " chars=" + result.raw.length());
         if (result.lyrics != null) {
             LrcLyrics.Window window = result.lyrics.window(durationMs / 3L);

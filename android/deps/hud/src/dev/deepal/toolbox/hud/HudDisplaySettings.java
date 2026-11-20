@@ -35,4 +35,18 @@ final class HudDisplaySettings {
         }
         return defaultText;
     }
+
+    static boolean shouldDisplayOnHud(String lyricState, LrcLyrics.Window window) {
+        if ("searching".equals(lyricState)) return false;
+        return window != null && window.hasLyrics;
+    }
+
+    static String hideReason(String lyricState) {
+        if ("searching".equals(lyricState)) return "searching";
+        if ("instrumental".equals(lyricState)) return "pure_music_off";
+        if ("missing".equals(lyricState) || "error".equals(lyricState)) return "unmatched_off";
+        if ("bluetooth".equals(lyricState)) return "bluetooth";
+        if ("native".equals(lyricState)) return "native";
+        return "idle";
+    }
 }

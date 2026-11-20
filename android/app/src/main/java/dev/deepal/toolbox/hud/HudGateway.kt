@@ -27,14 +27,41 @@ data class HudState(
     val pureMusicDisplay: String = HudDisplayOptions.MODE_DEFAULT,
     val pureMusicCustom: String = "",
     val unmatchedDisplay: String = HudDisplayOptions.MODE_DEFAULT,
-    val unmatchedCustom: String = ""
+    val unmatchedCustom: String = "",
+    val hudVisible: Boolean = false,
+    val matchElapsedMs: Long = 0L,
+    val matchSource: String = "",
+    val matchSummary: String = ""
 )
 
 object HudGateway {
     private const val MODULE = "hud-lyrics"
     private var lastSignature = ""
+    @Volatile
+    private var diagnosticsAttached = false
+
+    fun attachDiagnostics() {
+        if (diagnosticsAttached) return
+        synchronized(this) {
+            if (diagnosticsAttached) return
+            runCatching {
+                HudLyricsBridge.setDiagnosticsSink { stage, result, detail ->
+                    ToolboxDiagnostics.event(
+                        MODULE,
+                        stage.orEmpty().ifBlank { "engine" },
+                        HudStatusPolicy.mapDiagnosticResult(result),
+                        detail.orEmpty().ifBlank { "无详情" }
+                    )
+                }
+                diagnosticsAttached = true
+            }.onFailure { error ->
+                ToolboxDiagnostics.eventChain(MODULE, "diagnostics_sink", "注册 HUD 诊断回调失败", error)
+            }
+        }
+    }
 
     fun state(context: Context): HudState = runCatching {
+        attachDiagnostics()
         parseState(HudLyricsBridge.state(context.applicationContext))
     }.onFailure { error ->
         ToolboxDiagnostics.eventChain(MODULE, "state", "读取 HUD 歌词桥状态失败", error)
@@ -61,6 +88,7 @@ object HudGateway {
     }.also(::logTransition)
 
     fun setEnabled(context: Context, enabled: Boolean): HudState = runCatching {
+        attachDiagnostics()
         parseState(HudLyricsBridge.setEnabled(context.applicationContext, enabled))
     }.onFailure { error ->
         ToolboxDiagnostics.eventChain(MODULE, "toggle", "切换 HUD 歌词桥失败", error)
@@ -100,12 +128,14 @@ object HudGateway {
         }
 
     fun ensure(context: Context): HudState = runCatching {
+        attachDiagnostics()
         parseState(HudLyricsBridge.ensure(context.applicationContext))
     }.onFailure { error ->
         ToolboxDiagnostics.eventChain(MODULE, "ensure", "确保 HUD 歌词桥运行失败", error)
     }.getOrElse { state(context) }.also(::logTransition)
 
     fun restore(context: Context): Boolean = runCatching {
+        attachDiagnostics()
         HudLyricsBridge.restore(context.applicationContext)
     }.onFailure { error ->
         ToolboxDiagnostics.eventChain(MODULE, "restore", "开机恢复 HUD 歌词桥失败", error)
@@ -132,9 +162,11 @@ object HudGateway {
             append(state.running).append('|')
             append(state.dsiConnected).append('|')
             append(state.focusGranted).append('|')
+            append(state.hudVisible).append('|')
             append(state.lyricState).append('|')
             append(state.songTitle.isNotBlank()).append('|')
             append(state.lyricsMessage).append('|')
+            append(state.matchSource).append('|')
             append(state.pureMusicDisplay).append('|')
             append(state.pureMusicCustom.isNotBlank()).append('|')
             append(state.unmatchedDisplay).append('|')
@@ -148,8 +180,9 @@ object HudGateway {
             "state",
             if (state.lastError.isBlank()) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
             "启用=${state.enabled} 权限=${state.notificationAccess} 运行=${state.running} " +
-                "仪表连接=${state.dsiConnected} 焦点=${state.focusGranted} " +
+                "仪表连接=${state.dsiConnected} 焦点=${state.focusGranted} HUD显示=${state.hudVisible} " +
                 "歌词状态=${state.lyricState} 已识别曲目=${state.songTitle.isNotBlank()} " +
+                "匹配来源=${state.matchSource.ifBlank { "无" }} 耗时=${state.matchElapsedMs}ms " +
                 "歌词提示=${state.lyricsMessage.ifBlank { "无" }} " +
                 "纯音乐显示=${state.pureMusicDisplay}(自定义=${state.pureMusicCustom.isNotBlank()}) " +
                 "未匹配显示=${state.unmatchedDisplay}(自定义=${state.unmatchedCustom.isNotBlank()}) " +
@@ -164,6 +197,7 @@ object HudGateway {
         custom: String,
         write: () -> String
     ): HudState = runCatching {
+        attachDiagnostics()
         parseState(write())
     }.onFailure { error ->
         ToolboxDiagnostics.eventChain(MODULE, "display", "保存歌词显示设置失败", error)
@@ -185,7 +219,7 @@ object HudGateway {
         logTransition(next, force = true)
     }
 
-    private fun parseState(raw: String): HudState {
+    internal fun parseState(raw: String): HudState {
         val json = JSONObject(raw)
         return HudState(
             enabled = json.optBoolean("enabled", false),
@@ -208,7 +242,11 @@ object HudGateway {
             pureMusicDisplay = HudDisplayOptions.mode(json.optString("pureMusicDisplay")),
             pureMusicCustom = json.optString("pureMusicCustom"),
             unmatchedDisplay = HudDisplayOptions.mode(json.optString("unmatchedDisplay")),
-            unmatchedCustom = json.optString("unmatchedCustom")
+            unmatchedCustom = json.optString("unmatchedCustom"),
+            hudVisible = json.optBoolean("hudVisible", false),
+            matchElapsedMs = json.optLong("matchElapsedMs", 0L).coerceAtLeast(0L),
+            matchSource = json.optString("matchSource"),
+            matchSummary = json.optString("matchSummary")
         )
     }
 }

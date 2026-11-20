@@ -29,7 +29,6 @@ import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.checkBox
 import dev.deepal.toolbox.ui.column
-import dev.deepal.toolbox.ui.diagnosticMessage
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
@@ -51,11 +50,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 
 class AdbInstallPage(
     private val activity: MainActivity,
     initialApk: Uri? = null,
-    initialName: String? = null
+    initialName: String? = null,
+    initialSourceLabel: String = "来自APK修改"
 ) : ToolPage {
     override var isBusy: Boolean = false
         private set
@@ -100,12 +101,22 @@ class AdbInstallPage(
     private var pairingPortInput: TextInputEditText? = null
     private var passwordInput: TextInputEditText? = null
     private var flag: MaterialCheckBox? = null
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        scope.launch {
+            if (!disposed) updateControls()
+        }
+    }
 
     init {
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         if (initialApk != null) {
             selectedApk = initialApk
-            fileText = "来自APK修改\n${initialName ?: "修改版.apk"}"
-            statusText = "修改后的 APK 已准备好。请确认安装目标，再点击安装。"
+            fileText = "$initialSourceLabel\n${initialName ?: "安装包.apk"}"
+            statusText = if (initialSourceLabel.startsWith("来自应用更新")) {
+                "更新安装包已准备好。请确认 Shizuku 状态，再点击安装到本机。"
+            } else {
+                "修改后的 APK 已准备好。请确认安装目标，再点击安装。"
+            }
         }
         refreshLayout()
     }
@@ -295,10 +306,28 @@ class AdbInstallPage(
         statusText = "正在准备安装…"
         updateControls()
         installJob = scope.launch {
-            val result = withContext(Dispatchers.IO) { ApkInstaller.install(activity, apk, preferShizuku = true) }
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    ApkInstaller.installUri(activity, apk, preferShizuku = true) { stage ->
+                        scope.launch {
+                            if (!disposed) {
+                                statusText = stage
+                                status?.setTextAnimated(stage)
+                            }
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                isBusy = false
+                if (!disposed) updateControls()
+                return@launch
+            }
             logResult("installer", "install", "安装到本机", result)
             isBusy = false
-            statusText = diagnosticMessage(result, "安装流程已启动")
+            statusText = result.fold(
+                onSuccess = { outcome -> outcome.message },
+                onFailure = { error -> error.message ?: "安装未完成" }
+            )
             updateControls()
         }
     }
@@ -312,6 +341,7 @@ class AdbInstallPage(
     private fun updateControls() {
         if (disposed) return
         val shizuku = ShizukuGateway.state(activity)
+        val installerState = ApkInstaller.state(activity)
         val adb = AdbGateway.state(activity)
         if (localDestination) {
             when {
@@ -328,7 +358,7 @@ class AdbInstallPage(
             !shizuku.installed -> "未检测到 Shizuku。可安装并启动它，或继续使用 ADB。"
             !shizuku.running -> "Shizuku 服务未启动。启动后返回本页即可重新检查。"
             !shizuku.granted -> "Shizuku 未授权。授权后可直接安装到本机，也可继续使用 ADB。"
-            else -> shizuku.message
+            else -> installerState.message
         }
         authorizeShizuku?.setVisibilityAnimated(!shizuku.granted)
         authorizeShizuku?.text = if (shizuku.running) "授权 Shizuku" else "检查 Shizuku"
@@ -359,6 +389,7 @@ class AdbInstallPage(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         cancel()
         scope.cancel()
     }
