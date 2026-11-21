@@ -23,8 +23,8 @@ android {
         applicationId = "dev.deepal.toolbox"
         minSdk = 26
         targetSdk = 36
-        versionCode = 47
-        versionName = "0.5.12"
+        versionCode = 48
+        versionName = "0.5.13"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -89,8 +89,6 @@ dependencies {
     implementation(files("../deps/shizuku/aidl-13.1.5.aar"))
     implementation(files("../deps/shizuku/shared-13.1.5.aar"))
     implementation(files("../deps/hiddenapibypass/hiddenapibypass-6.1.aar"))
-    implementation(files("../deps/autoscale/autoscale-bridge.jar"))
-    implementation(files("../deps/hud/hud-lyrics-bridge.jar"))
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

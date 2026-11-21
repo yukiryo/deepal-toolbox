@@ -2,6 +2,31 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.13] - 2026-11-21
+
+### 优化与变更
+
+- **全项目彻底迁移为 100% 原生 Kotlin（功能零改变）**：
+  - 将应用自动缩放模块（`dev.deepal.toolbox.autoscale` 共 12 个类：`AndroidTaskPort`、`AutoScaleBridge`、`AutoScaleRules`、`AutoScaleUserService`、`ConnectionState`、`DurableFile`、`RetryableTaskException`、`ScalePolicy`、`SettingsSnapshot`、`StateFeedback`、`TransactionEngine`、`WmProto`）与 HUD 歌词桥模块（`dev.deepal.toolbox.hud` 共 16 个类：`CatalogLyrics`、`DsiController`、`DsiMediaPayload`、`HudDiagnostics`、`HudDisplaySettings`、`HudLyricEngine`、`HudLyricsBridge`、`HudLyricsNotificationListenerService`、`HudLyricsService`、`HudLyricsSettings`、`HudTrack`、`InCallDsiClient`、`LrcLyrics`、`LyricProvider`、`LyricSearch`、`RequestCancel`）从旧 Java 运行库完整迁移为 `android/app/src/main/java` 下的原生 Kotlin 源码。
+  - 移除 `android/deps/autoscale/autoscale-bridge.jar`、`android/deps/hud/hud-lyrics-bridge.jar`、`android/deps/hud` 独立 Java 构建目录及 `android/deps/shizuku` 下的历史 `.java.reference`/`.proto` 参考文件，全工程由 Android Gradle Plugin 统一编译。
+  - 严格保持原有功能、偏好存储格式（`shizuku-auto-scale-v3`、`hud-lyrics-v1`）、状态 JSON 字段、Shizuku UserService `version(38)` 与 `WindowOrganizer` 缩放协议、TINNOVE/InCall DSI Binder 仪表协议、国内三源并发竞速与 LRCLIB 兜底、匹配期 HUD 隐藏以及 `ToolboxDiagnostics` 统一脱敏诊断日志完全不变。
+  - 将原自动缩放与 HUD 运行库测试完整迁移并入 Gradle JUnit 宿主单元测试（新增 `AutoScaleRuntimeTest` 15 项、`HudLyricsBridgeTest` 27 项）。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 12 套共 99/99 全部通过（`AutoScaleRuntimeTest` 15 项、`HudLyricsBridgeTest` 27 项、`ApkInstallerTest` 11 项、`HudDisplayOptionsTest` 8 项、`ScalePolicyTest` 7 项、`UpdateManagerTest` 7 项、`MotionPolicyTest` 6 项、`AppPickerTest` 5 项、`GitHubProxyTest` 4 项、`PreferencesRuleTest` 4 项、`DiagnosticsTest` 3 项、`LandscapePolicyTest` 2 项）。
+- `:app:testDebugUnitTest`、`:app:lintVitalRelease`、`:app:assembleRelease` 零报错零告警；`scripts\verify-android.ps1` 与 APK 资源/DEX 核对全部通过（`versionCode=48`、`versionName=0.5.13`、正圆透明底自适应主图标与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、官方 v2/v3 签名 `CN=Deepal Toolbox`、`classes.dex` 完整包含 `autoscale` 与 `hud` 全部 36 个顶层类）。
+- 正式包大小 `10,661,107` 字节，SHA256 `E37895E59FEF93E04D4CF0CC2F194FB3D24A069A724484569C5EEB4F66C2EDAF`，已同步至 `outputs\深蓝工具箱-Android.apk` 与 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮最终正式包尚未在模拟器或深蓝 L06 实车运行验收；自动缩放真实任务窗口调整与 Shizuku 重连、车机私有 HUD DSI 歌词显示与切歌显隐时序、内置 Shizuku 直装与自更新进程重启、ADB 远程实车安装、强制锁定横屏、开机恢复与诊断日志实机导出仍需实机/实车验证。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,661,107 字节 | `E37895E59FEF93E04D4CF0CC2F194FB3D24A069A724484569C5EEB4F66C2EDAF` |
+| `深蓝工具箱-使用说明.md` | 13,011 字节 | `B9463208A8D41BBFB818DB4B75371B8F6E1A6A240C58EBC111081C85FD96290C` |
+| `深蓝工具箱-Android-对应源码.zip` | 6,222,934 字节 | `52B93E6519E498145070ECF024FF719C090C78CB7F7FAA0532A779B8A22610DE` |
+
 ## [0.5.12] - 2026-11-21
 
 ### 优化与变更

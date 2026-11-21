@@ -35,8 +35,7 @@ foreach ($name in @(
     'app\build',
     'build',
     '.gradle',
-    '.kotlin',
-    'deps\hud\build'
+    '.kotlin'
 )) {
     $path = Join-Path $stagingFull "android\$name"
     if (Test-Path -LiteralPath $path) {
