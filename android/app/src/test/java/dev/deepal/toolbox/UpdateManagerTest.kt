@@ -7,11 +7,23 @@ import dev.deepal.toolbox.installer.InstallOutcome
 import dev.deepal.toolbox.installer.UpdateInstallPlan
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import dev.deepal.toolbox.tools.TokenDisplayPolicy
+import dev.deepal.toolbox.update.RetryOutcome
+import dev.deepal.toolbox.update.RetryStep
+import dev.deepal.toolbox.update.UpdateCheckPolicy
 import dev.deepal.toolbox.update.UpdateManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.EOFException
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 class UpdateManagerTest {
     @Test
@@ -151,5 +163,170 @@ class UpdateManagerTest {
         assertEquals(fallbackLog, DiagnosticRedactor.redact(fallbackLog))
         assertEquals("已通过内置 Shizuku 安装器完成安装", UpdateInstallPolicy.formatUpdateCompleteMessage(directOutcome))
         assertTrue(UpdateInstallPolicy.formatUpdateCompleteMessage(fallbackOutcome).contains("Shizuku 服务未启动"))
+    }
+
+    @Test
+    fun testCheckRetrySpecUsesProgressiveTimeoutsAndBackoff() {
+        assertEquals(3, UpdateCheckPolicy.DEFAULT_MAX_ATTEMPTS)
+
+        val first = UpdateCheckPolicy.specForAttempt(1)
+        assertEquals(1, first.attempt)
+        assertEquals(12_000, first.connectTimeoutMs)
+        assertEquals(15_000, first.readTimeoutMs)
+        assertEquals(400L, first.retryDelayAfterFailureMs)
+
+        val second = UpdateCheckPolicy.specForAttempt(2)
+        assertEquals(2, second.attempt)
+        assertEquals(15_000, second.connectTimeoutMs)
+        assertEquals(20_000, second.readTimeoutMs)
+        assertEquals(800L, second.retryDelayAfterFailureMs)
+
+        val third = UpdateCheckPolicy.specForAttempt(3)
+        assertEquals(3, third.attempt)
+        assertEquals(20_000, third.connectTimeoutMs)
+        assertEquals(25_000, third.readTimeoutMs)
+        assertEquals(0L, third.retryDelayAfterFailureMs)
+
+        val clampedLow = UpdateCheckPolicy.specForAttempt(0)
+        assertEquals(1, clampedLow.attempt)
+        val clampedHigh = UpdateCheckPolicy.specForAttempt(99)
+        assertEquals(3, clampedHigh.attempt)
+        assertEquals(0L, clampedHigh.retryDelayAfterFailureMs)
+    }
+
+    @Test
+    fun testRetryableErrorAndHttpStatusClassification() {
+        assertTrue(UpdateCheckPolicy.isRetryableHttpStatus(408))
+        assertTrue(UpdateCheckPolicy.isRetryableHttpStatus(429))
+        assertTrue(UpdateCheckPolicy.isRetryableHttpStatus(500))
+        assertTrue(UpdateCheckPolicy.isRetryableHttpStatus(502))
+        assertTrue(UpdateCheckPolicy.isRetryableHttpStatus(503))
+        assertTrue(UpdateCheckPolicy.isRetryableHttpStatus(504))
+
+        assertFalse(UpdateCheckPolicy.isRetryableHttpStatus(200))
+        assertFalse(UpdateCheckPolicy.isRetryableHttpStatus(302))
+        assertFalse(UpdateCheckPolicy.isRetryableHttpStatus(400))
+        assertFalse(UpdateCheckPolicy.isRetryableHttpStatus(401))
+        assertFalse(UpdateCheckPolicy.isRetryableHttpStatus(403))
+        assertFalse(UpdateCheckPolicy.isRetryableHttpStatus(404))
+
+        assertTrue(UpdateCheckPolicy.isRetryableError(SocketTimeoutException("connect timed out")))
+        assertTrue(UpdateCheckPolicy.isRetryableError(UnknownHostException("api.github.com")))
+        assertTrue(UpdateCheckPolicy.isRetryableError(ConnectException("failed to connect")))
+        assertTrue(UpdateCheckPolicy.isRetryableError(SSLException("handshake aborted")))
+        assertTrue(UpdateCheckPolicy.isRetryableError(EOFException("unexpected end of stream")))
+        assertTrue(UpdateCheckPolicy.isRetryableError(SocketException("Connection reset")))
+        assertTrue(UpdateCheckPolicy.isRetryableError(RuntimeException(IOException("wrapped"))))
+
+        assertFalse(UpdateCheckPolicy.isRetryableError(CancellationException("cancelled")))
+        assertFalse(UpdateCheckPolicy.isRetryableError(IllegalStateException("bad state")))
+        assertFalse(UpdateCheckPolicy.isRetryableError(RuntimeException(CancellationException("wrapped cancel"))))
+    }
+
+    @Test
+    fun testFailureMessagesAndRetryLogsAreReadableAndRedactionSafe() {
+        val connectTimeoutMsg = UpdateCheckPolicy.formatCheckErrorMessage(SocketTimeoutException("connect timed out"), 3)
+        val readTimeoutMsg = UpdateCheckPolicy.formatCheckErrorMessage(SocketTimeoutException("Read timed out"), 2)
+        val genericTimeoutMsg = UpdateCheckPolicy.formatCheckErrorMessage(SocketTimeoutException(), 1)
+        val dnsMsg = UpdateCheckPolicy.formatCheckErrorMessage(UnknownHostException("api.github.com"), 3)
+        val sslMsg = UpdateCheckPolicy.formatCheckErrorMessage(SSLException("TLS handshake failed"), 2)
+        val httpMsg = UpdateCheckPolicy.formatHttpErrorMessage(503, 3)
+        val retryLog = UpdateCheckPolicy.formatRetryLogDetail("检查更新", 1, 3, "连接 GitHub 超时", 400L)
+
+        assertEquals("连接 GitHub 超时（已重试 2 次）", connectTimeoutMsg)
+        assertEquals("等待 GitHub 响应超时（已重试 1 次）", readTimeoutMsg)
+        assertEquals("连接或读取 GitHub 超时", genericTimeoutMsg)
+        assertEquals("无法解析 GitHub 域名，请检查网络（已重试 2 次）", dnsMsg)
+        assertEquals("GitHub 安全连接握手失败（已重试 1 次）", sslMsg)
+        assertEquals("GitHub 请求失败 (HTTP 503，已重试 2 次)", httpMsg)
+        assertEquals("检查更新 第 1/3 次失败（连接 GitHub 超时），400ms 后重试", retryLog)
+
+        listOf(connectTimeoutMsg, readTimeoutMsg, genericTimeoutMsg, dnsMsg, sslMsg, httpMsg, retryLog).forEach { msg ->
+            assertEquals(msg, DiagnosticRedactor.redact(msg))
+        }
+
+        val leakyFallback = UpdateCheckPolicy.describeFailureReason(IllegalStateException("token=ghp_1234567890abcdefghij123456"))
+        assertFalse(leakyFallback.contains("ghp_1234567890"))
+    }
+
+    @Test
+    fun testRunWithRetryRecoversAfterTransientFailures() = runBlocking {
+        var attempts = 0
+        val delays = mutableListOf<Long>()
+        val retryEvents = mutableListOf<String>()
+
+        val outcome = UpdateManager.runWithRetry(
+            maxAttempts = 3,
+            delayFn = { delays.add(it) },
+            onRetry = { attempt, max, reason, _, nextDelayMs ->
+                retryEvents.add("$attempt/$max:$reason:$nextDelayMs")
+            }
+        ) { spec ->
+            attempts++
+            when (spec.attempt) {
+                1 -> throw SocketTimeoutException("connect timed out")
+                2 -> RetryStep.Retryable(reason = "GitHub 返回 HTTP 502", httpStatus = 502)
+                else -> RetryStep.Success("recovered")
+            }
+        }
+
+        assertEquals(3, attempts)
+        assertEquals(listOf(400L, 800L), delays)
+        assertEquals(
+            listOf("1/3:连接 GitHub 超时:400", "2/3:GitHub 返回 HTTP 502:800"),
+            retryEvents
+        )
+        assertEquals(RetryOutcome.Succeeded("recovered", 3), outcome)
+    }
+
+    @Test
+    fun testRunWithRetryStopsImmediatelyOnTerminalOrNonRetryableFailure() = runBlocking {
+        var terminalAttempts = 0
+        val terminalDelays = mutableListOf<Long>()
+        val terminalOutcome = UpdateManager.runWithRetry(
+            maxAttempts = 3,
+            delayFn = { terminalDelays.add(it) }
+        ) {
+            terminalAttempts++
+            RetryStep.Terminal("auth_401")
+        }
+        assertEquals(1, terminalAttempts)
+        assertTrue(terminalDelays.isEmpty())
+        assertEquals(RetryOutcome.Terminal("auth_401", 1), terminalOutcome)
+
+        var nonRetryableAttempts = 0
+        val nonRetryableOutcome = UpdateManager.runWithRetry<String>(
+            maxAttempts = 3,
+            delayFn = {}
+        ) {
+            nonRetryableAttempts++
+            throw IllegalStateException("bad payload")
+        }
+        assertEquals(1, nonRetryableAttempts)
+        assertTrue(nonRetryableOutcome is RetryOutcome.Exhausted)
+        assertEquals(1, (nonRetryableOutcome as RetryOutcome.Exhausted).attemptsUsed)
+
+        var exhaustedAttempts = 0
+        val exhaustedOutcome = UpdateManager.runWithRetry<String>(
+            maxAttempts = 3,
+            delayFn = {}
+        ) {
+            exhaustedAttempts++
+            throw SocketTimeoutException("Read timed out")
+        }
+        assertEquals(3, exhaustedAttempts)
+        assertTrue(exhaustedOutcome is RetryOutcome.Exhausted)
+        assertEquals(3, (exhaustedOutcome as RetryOutcome.Exhausted).attemptsUsed)
+        assertTrue(exhaustedOutcome.error is SocketTimeoutException)
+
+        var cancelled = false
+        try {
+            UpdateManager.runWithRetry<String>(maxAttempts = 3, delayFn = {}) {
+                throw CancellationException("user closed")
+            }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
     }
 }

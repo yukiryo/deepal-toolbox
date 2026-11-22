@@ -2,6 +2,7 @@ package dev.deepal.toolbox.update
 
 import android.content.Context
 import dev.deepal.toolbox.BuildConfig
+import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
@@ -10,16 +11,24 @@ import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
 
 data class ReleaseInfo(
     val tagName: String,
@@ -37,6 +46,118 @@ sealed class UpdateCheckResult {
     data class HasUpdate(val release: ReleaseInfo) : UpdateCheckResult()
     object NoUpdate : UpdateCheckResult()
     data class Error(val message: String, val throwable: Throwable? = null) : UpdateCheckResult()
+}
+
+data class RetryAttemptSpec(
+    val attempt: Int,
+    val maxAttempts: Int,
+    val connectTimeoutMs: Int,
+    val readTimeoutMs: Int,
+    val retryDelayAfterFailureMs: Long
+)
+
+object UpdateCheckPolicy {
+    const val DEFAULT_MAX_ATTEMPTS = 3
+
+    private val CONNECT_TIMEOUTS_MS = intArrayOf(12_000, 15_000, 20_000)
+    private val READ_TIMEOUTS_MS = intArrayOf(15_000, 20_000, 25_000)
+    private val RETRY_DELAYS_MS = longArrayOf(400L, 800L, 0L)
+
+    fun specForAttempt(attempt: Int, maxAttempts: Int = DEFAULT_MAX_ATTEMPTS): RetryAttemptSpec {
+        val boundedMax = maxAttempts.coerceAtLeast(1)
+        val boundedAttempt = attempt.coerceIn(1, boundedMax)
+        val index = (boundedAttempt - 1).coerceAtMost(CONNECT_TIMEOUTS_MS.lastIndex)
+        return RetryAttemptSpec(
+            attempt = boundedAttempt,
+            maxAttempts = boundedMax,
+            connectTimeoutMs = CONNECT_TIMEOUTS_MS[index],
+            readTimeoutMs = READ_TIMEOUTS_MS[index],
+            retryDelayAfterFailureMs = if (boundedAttempt < boundedMax) {
+                RETRY_DELAYS_MS[(boundedAttempt - 1).coerceAtMost(RETRY_DELAYS_MS.lastIndex)]
+            } else {
+                0L
+            }
+        )
+    }
+
+    fun isRetryableHttpStatus(statusCode: Int): Boolean =
+        statusCode == 408 || statusCode == 429 || statusCode in 500..599
+
+    fun isRetryableError(error: Throwable): Boolean {
+        val chain = generateSequence(error) { it.cause }.take(6).toList()
+        if (chain.any { it is CancellationException }) return false
+        return chain.any { it is InterruptedIOException || it is IOException }
+    }
+
+    fun describeFailureReason(error: Throwable): String {
+        val chain = generateSequence(error) { it.cause }.take(6).toList()
+        val timeout = chain.filterIsInstance<SocketTimeoutException>().firstOrNull()
+        if (timeout != null) {
+            val raw = (timeout.message ?: error.message).orEmpty()
+            return when {
+                raw.contains("connect", ignoreCase = true) -> "连接 GitHub 超时"
+                raw.contains("read", ignoreCase = true) -> "等待 GitHub 响应超时"
+                else -> "连接或读取 GitHub 超时"
+            }
+        }
+        return when {
+            chain.any { it is UnknownHostException } -> "无法解析 GitHub 域名，请检查网络"
+            chain.any { it is ConnectException } -> "无法建立到 GitHub 的连接"
+            chain.any { it is SSLException } -> "GitHub 安全连接握手失败"
+            chain.any { it is EOFException } -> "与 GitHub 的连接意外中断"
+            chain.any { it is SocketException } -> "网络连接异常中断"
+            else -> {
+                val rawMsg = (error.message ?: chain.last().message)?.trim().orEmpty()
+                val safeMsg = DiagnosticRedactor.redact(rawMsg).take(80)
+                if (safeMsg.isNotEmpty()) "连接 GitHub 失败：$safeMsg" else "网络异常"
+            }
+        }
+    }
+
+    fun formatCheckErrorMessage(error: Throwable, attemptsUsed: Int): String {
+        val reason = describeFailureReason(error)
+        return if (attemptsUsed > 1) {
+            "$reason（已重试 ${attemptsUsed - 1} 次）"
+        } else {
+            reason
+        }
+    }
+
+    fun formatHttpErrorMessage(statusCode: Int, attemptsUsed: Int): String =
+        if (attemptsUsed > 1) {
+            "GitHub 请求失败 (HTTP $statusCode，已重试 ${attemptsUsed - 1} 次)"
+        } else {
+            "GitHub 请求失败 (HTTP $statusCode)"
+        }
+
+    fun formatRetryLogDetail(
+        stageLabel: String,
+        attempt: Int,
+        maxAttempts: Int,
+        reason: String,
+        nextDelayMs: Long
+    ): String = "$stageLabel 第 $attempt/$maxAttempts 次失败（$reason），${nextDelayMs}ms 后重试"
+}
+
+internal sealed class RetryStep<out T> {
+    data class Success<T>(val value: T) : RetryStep<T>()
+    data class Terminal<T>(val value: T) : RetryStep<T>()
+    data class Retryable(
+        val reason: String,
+        val error: Throwable? = null,
+        val httpStatus: Int = 0
+    ) : RetryStep<Nothing>()
+}
+
+internal sealed class RetryOutcome<out T> {
+    data class Succeeded<T>(val value: T, val attemptsUsed: Int) : RetryOutcome<T>()
+    data class Terminal<T>(val value: T, val attemptsUsed: Int) : RetryOutcome<T>()
+    data class Exhausted(
+        val reason: String,
+        val error: Throwable?,
+        val httpStatus: Int,
+        val attemptsUsed: Int
+    ) : RetryOutcome<Nothing>()
 }
 
 object UpdateManager {
@@ -85,114 +206,85 @@ object UpdateManager {
             if (!checkingInFlight.compareAndSet(false, true)) {
                 return@withContext UpdateCheckResult.NoUpdate
             }
-            ToolboxDiagnostics.event("update", "check", DiagnosticResult.START, "开始检测 GitHub Release 更新；手动=$forceManual")
+            ToolboxDiagnostics.event(
+                "update",
+                "check",
+                DiagnosticResult.START,
+                "开始检测 GitHub Release 更新；手动=$forceManual；最大尝试=${UpdateCheckPolicy.DEFAULT_MAX_ATTEMPTS}"
+            )
             val token = UpdatePreferences.getToken(context)
             val apiUrl = "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/latest"
-            var conn: HttpsURLConnection? = null
             try {
-                currentCoroutineContext().ensureActive()
-                conn = (URL(apiUrl).openConnection() as HttpsURLConnection).apply {
-                    requestMethod = "GET"
-                    setRequestProperty("Accept", "application/vnd.github.v3+json")
-                    setRequestProperty("User-Agent", "DeepalToolbox-Updater/${BuildConfig.VERSION_NAME}")
-                    if (token.isNotBlank()) {
-                        setRequestProperty("Authorization", "Bearer $token")
+                val outcome = runWithRetry(
+                    maxAttempts = UpdateCheckPolicy.DEFAULT_MAX_ATTEMPTS,
+                    onRetry = { attempt, maxAttempts, reason, error, nextDelayMs ->
+                        logRetryEvent("check_retry", "检查更新", attempt, maxAttempts, reason, error, nextDelayMs)
                     }
-                    connectTimeout = 10000
-                    readTimeout = 10000
-                }
+                ) { spec ->
+                    var conn: HttpsURLConnection? = null
+                    try {
+                        conn = (URL(apiUrl).openConnection() as HttpsURLConnection).apply {
+                            requestMethod = "GET"
+                            useCaches = false
+                            setRequestProperty("Accept", "application/vnd.github.v3+json")
+                            setRequestProperty("User-Agent", "DeepalToolbox-Updater/${BuildConfig.VERSION_NAME}")
+                            if (token.isNotBlank()) {
+                                setRequestProperty("Authorization", "Bearer $token")
+                            }
+                            connectTimeout = spec.connectTimeoutMs
+                            readTimeout = spec.readTimeoutMs
+                        }
 
-                val responseCode = conn.responseCode
-                if (responseCode == 200) {
-                    val responseBody = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    val json = JSONObject(responseBody)
-                    val tagName = json.optString("tag_name", "")
-                    val name = json.optString("name", tagName)
-                    val body = json.optString("body", "暂无更新说明")
-                    val htmlUrl = json.optString("html_url", "https://github.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases")
-                    val assetsArray = json.optJSONArray("assets")
-
-                    var chosenAssetId = 0L
-                    var chosenAssetName = ""
-                    var chosenAssetSize = 0L
-                    var chosenAssetUrl = ""
-
-                    if (assetsArray != null) {
-                        for (i in 0 until assetsArray.length()) {
-                            val asset = assetsArray.optJSONObject(i) ?: continue
-                            val assetName = asset.optString("name", "")
-                            if (assetName.endsWith(".apk", ignoreCase = true)) {
-                                val id = asset.optLong("id", 0L)
-                                val size = asset.optLong("size", 0L)
-                                val url = asset.optString("browser_download_url", "")
-                                if (chosenAssetName.isEmpty() || assetName.contains("深蓝工具箱") || assetName.contains("toolbox")) {
-                                    chosenAssetId = id
-                                    chosenAssetName = assetName
-                                    chosenAssetSize = size
-                                    chosenAssetUrl = url
-                                    if (assetName.contains("深蓝工具箱") || assetName.contains("toolbox")) break
+                        val responseCode = conn.responseCode
+                        when {
+                            responseCode == 200 -> {
+                                val responseBody = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                parseReleaseAttempt(context, responseBody, forceManual, spec.attempt)
+                            }
+                            responseCode == 401 || responseCode == 403 || responseCode == 404 -> {
+                                val msg = if (token.isBlank()) {
+                                    "访问 GitHub 私有仓库需配置有效 Personal Access Token (PAT)"
+                                } else {
+                                    "GitHub 访问失败 (HTTP $responseCode)，请检查 PAT 权限"
                                 }
+                                ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
+                                RetryStep.Terminal(UpdateCheckResult.Error(msg))
+                            }
+                            UpdateCheckPolicy.isRetryableHttpStatus(responseCode) -> {
+                                RetryStep.Retryable(
+                                    reason = "GitHub 返回 HTTP $responseCode",
+                                    httpStatus = responseCode
+                                )
+                            }
+                            else -> {
+                                val msg = "GitHub 请求失败 (HTTP $responseCode)"
+                                ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
+                                RetryStep.Terminal(UpdateCheckResult.Error(msg))
                             }
                         }
+                    } finally {
+                        runCatching { conn?.disconnect() }
                     }
+                }
 
-                    if (chosenAssetName.isEmpty()) {
-                        val msg = "最新 Release 未找到可安装的 APK 产物"
-                        ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
-                        return@withContext UpdateCheckResult.Error(msg)
-                    }
-
-                    val cleanVersion = tagName.removePrefix("v").removePrefix("V").trim()
-                    UpdatePreferences.setLastCheckTime(context, System.currentTimeMillis())
-                    val releaseInfo = ReleaseInfo(
-                        tagName = tagName,
-                        versionName = cleanVersion,
-                        title = name,
-                        body = body,
-                        htmlUrl = htmlUrl,
-                        assetId = chosenAssetId,
-                        assetName = chosenAssetName,
-                        assetSize = chosenAssetSize,
-                        browserDownloadUrl = chosenAssetUrl
-                    )
-
-                    val hasNewer = isNewerVersion(tagName, BuildConfig.VERSION_NAME)
-                    if (!hasNewer) {
-                        ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "当前已是最新版本 (${BuildConfig.VERSION_NAME})")
-                        return@withContext UpdateCheckResult.NoUpdate
-                    }
-
-                    if (!forceManual) {
-                        val ignored = UpdatePreferences.getIgnoredVersion(context)
-                        if (isVersionIgnored(ignored, tagName)) {
-                            ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "发现新版本 $cleanVersion，但已被用户忽略")
-                            return@withContext UpdateCheckResult.NoUpdate
+                when (outcome) {
+                    is RetryOutcome.Succeeded -> outcome.value
+                    is RetryOutcome.Terminal -> outcome.value
+                    is RetryOutcome.Exhausted -> {
+                        val error = outcome.error
+                        if (error != null) {
+                            val msg = UpdateCheckPolicy.formatCheckErrorMessage(error, outcome.attemptsUsed)
+                            ToolboxDiagnostics.eventChain("update", "check", msg, error)
+                            UpdateCheckResult.Error(msg, error)
+                        } else {
+                            val msg = UpdateCheckPolicy.formatHttpErrorMessage(outcome.httpStatus, outcome.attemptsUsed)
+                            ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
+                            UpdateCheckResult.Error(msg)
                         }
                     }
-
-                    ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "发现新版本: $cleanVersion")
-                    return@withContext UpdateCheckResult.HasUpdate(releaseInfo)
-                } else if (responseCode == 401 || responseCode == 403 || responseCode == 404) {
-                    val msg = if (token.isBlank()) {
-                        "访问 GitHub 私有仓库需配置有效 Personal Access Token (PAT)"
-                    } else {
-                        "GitHub 访问失败 (HTTP $responseCode)，请检查 PAT 权限"
-                    }
-                    ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
-                    return@withContext UpdateCheckResult.Error(msg)
-                } else {
-                    val msg = "GitHub 请求失败 (HTTP $responseCode)"
-                    ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
-                    return@withContext UpdateCheckResult.Error(msg)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                ToolboxDiagnostics.eventChain("update", "check", "检查更新异常", e)
-                return@withContext UpdateCheckResult.Error("无法连接到 GitHub: ${e.message ?: "网络超时"}", e)
             } finally {
                 checkingInFlight.set(false)
-                try { conn?.disconnect() } catch (_: Throwable) {}
             }
         }
 
@@ -200,32 +292,215 @@ object UpdateManager {
         val token = UpdatePreferences.getToken(context)
         if (token.isNotBlank() && release.assetId > 0) {
             val assetUrl = "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/assets/${release.assetId}"
-            var conn: HttpsURLConnection? = null
-            try {
-                conn = (URL(assetUrl).openConnection() as HttpsURLConnection).apply {
-                    instanceFollowRedirects = false
-                    requestMethod = "GET"
-                    setRequestProperty("Accept", "application/octet-stream")
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("User-Agent", "DeepalToolbox-Updater/${BuildConfig.VERSION_NAME}")
-                    connectTimeout = 10000
-                    readTimeout = 10000
+            val outcome = runWithRetry(
+                maxAttempts = UpdateCheckPolicy.DEFAULT_MAX_ATTEMPTS,
+                onRetry = { attempt, maxAttempts, reason, error, nextDelayMs ->
+                    logRetryEvent("resolve_asset_retry", "获取 S3 直链", attempt, maxAttempts, reason, error, nextDelayMs)
                 }
-                val code = conn.responseCode
-                val location = conn.getHeaderField("Location")
-                if ((code == 302 || code == 301 || code == 307) && !location.isNullOrBlank()) {
-                    ToolboxDiagnostics.event("update", "resolve_asset", DiagnosticResult.SUCCESS, "成功获取 S3 预签名下载链接")
-                    return@withContext location
+            ) { spec ->
+                var conn: HttpsURLConnection? = null
+                try {
+                    conn = (URL(assetUrl).openConnection() as HttpsURLConnection).apply {
+                        instanceFollowRedirects = false
+                        useCaches = false
+                        requestMethod = "GET"
+                        setRequestProperty("Accept", "application/octet-stream")
+                        setRequestProperty("Authorization", "Bearer $token")
+                        setRequestProperty("User-Agent", "DeepalToolbox-Updater/${BuildConfig.VERSION_NAME}")
+                        connectTimeout = spec.connectTimeoutMs
+                        readTimeout = spec.readTimeoutMs
+                    }
+                    val code = conn.responseCode
+                    val location = conn.getHeaderField("Location")
+                    when {
+                        (code == 302 || code == 301 || code == 307) && !location.isNullOrBlank() -> {
+                            val attemptSuffix = if (spec.attempt > 1) "（第 ${spec.attempt} 次尝试成功）" else ""
+                            ToolboxDiagnostics.event("update", "resolve_asset", DiagnosticResult.SUCCESS, "成功获取 S3 预签名下载链接$attemptSuffix")
+                            RetryStep.Success(location)
+                        }
+                        UpdateCheckPolicy.isRetryableHttpStatus(code) -> {
+                            RetryStep.Retryable(reason = "HTTP $code", httpStatus = code)
+                        }
+                        else -> {
+                            ToolboxDiagnostics.event("update", "resolve_asset", DiagnosticResult.FAILURE, "获取 S3 直链失败 (HTTP $code)，回退使用原始链接")
+                            RetryStep.Terminal(release.browserDownloadUrl)
+                        }
+                    }
+                } finally {
+                    runCatching { conn?.disconnect() }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                ToolboxDiagnostics.eventChain("update", "resolve_asset", "获取 S3 直链异常，回退使用原始链接", e)
-            } finally {
-                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+
+            when (outcome) {
+                is RetryOutcome.Succeeded -> return@withContext outcome.value
+                is RetryOutcome.Terminal -> return@withContext outcome.value
+                is RetryOutcome.Exhausted -> {
+                    val detail = if (outcome.attemptsUsed > 1) {
+                        "获取 S3 直链在重试后仍失败（共尝试 ${outcome.attemptsUsed} 次），回退使用原始链接"
+                    } else {
+                        "获取 S3 直链异常，回退使用原始链接"
+                    }
+                    val error = outcome.error
+                    if (error != null) {
+                        ToolboxDiagnostics.eventChain("update", "resolve_asset", detail, error)
+                    } else {
+                        ToolboxDiagnostics.event("update", "resolve_asset", DiagnosticResult.FAILURE, "$detail (HTTP ${outcome.httpStatus})")
+                    }
+                }
             }
         }
         release.browserDownloadUrl
+    }
+
+    internal suspend fun <T> runWithRetry(
+        maxAttempts: Int = UpdateCheckPolicy.DEFAULT_MAX_ATTEMPTS,
+        delayFn: suspend (Long) -> Unit = { delay(it) },
+        onRetry: (attempt: Int, maxAttempts: Int, reason: String, error: Throwable?, nextDelayMs: Long) -> Unit = { _, _, _, _, _ -> },
+        block: suspend (RetryAttemptSpec) -> RetryStep<T>
+    ): RetryOutcome<T> {
+        val boundedMax = maxAttempts.coerceAtLeast(1)
+        var lastReason = "网络异常"
+        var lastError: Throwable? = null
+        var lastStatus = 0
+
+        for (attempt in 1..boundedMax) {
+            currentCoroutineContext().ensureActive()
+            val spec = UpdateCheckPolicy.specForAttempt(attempt, boundedMax)
+            val step = try {
+                block(spec)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!UpdateCheckPolicy.isRetryableError(e)) {
+                    return RetryOutcome.Exhausted(
+                        reason = UpdateCheckPolicy.describeFailureReason(e),
+                        error = e,
+                        httpStatus = 0,
+                        attemptsUsed = attempt
+                    )
+                }
+                RetryStep.Retryable(
+                    reason = UpdateCheckPolicy.describeFailureReason(e),
+                    error = e
+                )
+            }
+
+            when (step) {
+                is RetryStep.Success -> return RetryOutcome.Succeeded(step.value, attempt)
+                is RetryStep.Terminal -> return RetryOutcome.Terminal(step.value, attempt)
+                is RetryStep.Retryable -> {
+                    lastReason = step.reason
+                    lastError = step.error
+                    lastStatus = step.httpStatus
+                    if (attempt < boundedMax) {
+                        onRetry(attempt, boundedMax, step.reason, step.error, spec.retryDelayAfterFailureMs)
+                        if (spec.retryDelayAfterFailureMs > 0L) {
+                            delayFn(spec.retryDelayAfterFailureMs)
+                        }
+                    }
+                }
+            }
+        }
+
+        return RetryOutcome.Exhausted(
+            reason = lastReason,
+            error = lastError,
+            httpStatus = lastStatus,
+            attemptsUsed = boundedMax
+        )
+    }
+
+    private fun parseReleaseAttempt(
+        context: Context,
+        responseBody: String,
+        forceManual: Boolean,
+        attempt: Int
+    ): RetryStep<UpdateCheckResult> {
+        val json = JSONObject(responseBody)
+        val tagName = json.optString("tag_name", "")
+        val name = json.optString("name", tagName)
+        val body = json.optString("body", "暂无更新说明")
+        val htmlUrl = json.optString("html_url", "https://github.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases")
+        val assetsArray = json.optJSONArray("assets")
+
+        var chosenAssetId = 0L
+        var chosenAssetName = ""
+        var chosenAssetSize = 0L
+        var chosenAssetUrl = ""
+
+        if (assetsArray != null) {
+            for (i in 0 until assetsArray.length()) {
+                val asset = assetsArray.optJSONObject(i) ?: continue
+                val assetName = asset.optString("name", "")
+                if (assetName.endsWith(".apk", ignoreCase = true)) {
+                    val id = asset.optLong("id", 0L)
+                    val size = asset.optLong("size", 0L)
+                    val url = asset.optString("browser_download_url", "")
+                    if (chosenAssetName.isEmpty() || assetName.contains("深蓝工具箱") || assetName.contains("toolbox")) {
+                        chosenAssetId = id
+                        chosenAssetName = assetName
+                        chosenAssetSize = size
+                        chosenAssetUrl = url
+                        if (assetName.contains("深蓝工具箱") || assetName.contains("toolbox")) break
+                    }
+                }
+            }
+        }
+
+        if (chosenAssetName.isEmpty()) {
+            val msg = "最新 Release 未找到可安装的 APK 产物"
+            ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
+            return RetryStep.Terminal(UpdateCheckResult.Error(msg))
+        }
+
+        val cleanVersion = tagName.removePrefix("v").removePrefix("V").trim()
+        UpdatePreferences.setLastCheckTime(context, System.currentTimeMillis())
+        val releaseInfo = ReleaseInfo(
+            tagName = tagName,
+            versionName = cleanVersion,
+            title = name,
+            body = body,
+            htmlUrl = htmlUrl,
+            assetId = chosenAssetId,
+            assetName = chosenAssetName,
+            assetSize = chosenAssetSize,
+            browserDownloadUrl = chosenAssetUrl
+        )
+
+        val attemptSuffix = if (attempt > 1) "（第 $attempt 次尝试成功）" else ""
+        val hasNewer = isNewerVersion(tagName, BuildConfig.VERSION_NAME)
+        if (!hasNewer) {
+            ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "当前已是最新版本 (${BuildConfig.VERSION_NAME})$attemptSuffix")
+            return RetryStep.Success(UpdateCheckResult.NoUpdate)
+        }
+
+        if (!forceManual) {
+            val ignored = UpdatePreferences.getIgnoredVersion(context)
+            if (isVersionIgnored(ignored, tagName)) {
+                ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "发现新版本 $cleanVersion，但已被用户忽略$attemptSuffix")
+                return RetryStep.Success(UpdateCheckResult.NoUpdate)
+            }
+        }
+
+        ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "发现新版本: $cleanVersion$attemptSuffix")
+        return RetryStep.Success(UpdateCheckResult.HasUpdate(releaseInfo))
+    }
+
+    private fun logRetryEvent(
+        stage: String,
+        stageLabel: String,
+        attempt: Int,
+        maxAttempts: Int,
+        reason: String,
+        error: Throwable?,
+        nextDelayMs: Long
+    ) {
+        val detail = UpdateCheckPolicy.formatRetryLogDetail(stageLabel, attempt, maxAttempts, reason, nextDelayMs)
+        if (error != null) {
+            ToolboxDiagnostics.eventChain("update", stage, detail, error)
+        } else {
+            ToolboxDiagnostics.event("update", stage, DiagnosticResult.FAILURE, detail)
+        }
     }
 
     suspend fun downloadUpdate(
