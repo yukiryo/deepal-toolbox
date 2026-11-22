@@ -2,6 +2,31 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.17] - 2026-11-22
+
+### 新增与优化
+
+- **合并左侧边栏首页入口、按需锁定滑动并优化日夜切换动画**：
+  - `Motion.kt`：`MotionPolicy` 新增 `DURATION_THEME_REVEAL_MS = 420L`、`DURATION_THEME_ICON_MS = 280L`、`shouldAllowSidebarScroll(contentHeightPx, viewportHeightPx)` 及 `circularRevealMaxRadius(widthPx, heightPx, centerX, centerY)`；`ToolboxMotion` 新增 `THEME_REVEAL` 插值器。
+  - `ViewKit.kt`：新增 `ConditionalScrollView`（基于 `isFillViewport = true` 与 `MotionPolicy.shouldAllowSidebarScroll`，仅在侧栏内容高度严格超出可视高度时允许纵向触摸/滚轮滚动并开启滚动条与 `OVER_SCROLL_IF_CONTENT_SCROLLS`；能完全显示时彻底禁滑、`OVER_SCROLL_NEVER` 并阻止触控拦截与拉伸变形）。
+  - `MainActivity.kt`：移除重复的 `HOME_DESTINATION` 独立菜单行及双 `NavigationView`，改由 `ConditionalScrollView` 承载统一侧栏；将顶部「深蓝工具箱」品牌展示与「工具箱」首页入口合并为 `createMergedBrandNavItem()`（`40dp` 圆形图标 + `深蓝工具箱` + `工具箱首页 · v...`，点击返回首页并在首页选中时亮起 `deepal_secondary_container` 胶囊高亮态），下方衔接 6 个工具条目及弹性留白吸底的「关于」入口；点击按钮翻转明暗前截取当前 `snackbarHost` 快照并记录按钮位置与系统栏颜色，重建新壳层后在底层垫入旧图并对新界面执行以切换按钮为圆心的 `ViewAnimationUtils.createCircularReveal` 圆形波纹扩散（支持快速连点安全取消与 `Bitmap.recycle()`，异常自动回退 Crossfade），同步驱动按钮旋转弹性变身与系统栏底色/反色平滑渐变；系统外部触发昼夜改变时同样提供快照交叉淡入；明暗未翻转时原地执行按钮微缩旋出/旋正弹性切换动画。
+  - `MotionPolicyTest.kt`：新增 `sidebarScrollEnabledOnlyWhenContentExceedsViewport` 与 `circularRevealMaxRadiusCoversFarthestCorner` 2 项单元测试（共 8 项）。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 12 套共 116/116 全部通过（`HudLyricsBridgeTest` 27、`AutoScaleRuntimeTest` 15、`UpdateManagerTest` 12、`ApkInstallerTest` 11、`PreferencesRuleTest` 10、`AppPickerTest` 8、`HudDisplayOptionsTest` 8、`MotionPolicyTest` 8、`ScalePolicyTest` 7、`GitHubProxyTest` 4、`DiagnosticsTest` 3、`LandscapePolicyTest` 3）。
+- `:app:lintVitalRelease`、`:app:assembleRelease` 零报错零告警；`scripts\verify-android.ps1` 与包内容/DEX 核对全部通过（`dev.deepal.toolbox`、`versionCode=52`、`versionName=0.5.17`、minSdk 26 / targetSdk 36、正圆透明底自适应主图标与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、官方 v2/v3 签名 `CN=Deepal Toolbox`、DEX 包含 `ConditionalScrollView`、`shouldAllowSidebarScroll`、`circularRevealMaxRadius`、`createMergedBrandNavItem`、`captureThemeSnapshot`、`startThemeTransition`、`startSystemBarTransition`）。
+- 正式包大小 `10,692,927` 字节，SHA256 `AA7331B319291E75C98C9D3E89CD323C1B5DB2E6C485C62B5D397AB4C3FC8FE9`，已同步至 `outputs\深蓝工具箱-Android.apk` 与 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮 `0.5.17` 尚未运行 MuMu 模拟器实测或深蓝 L06 实车验收；合并后的左侧边栏品牌/首页入口高亮与点击、侧栏内容能完全显示时禁滑与超屏（如 200% 大字或窄屏）滚动表现、日夜模式切换圆形波纹扩散/系统栏渐变/快速连点与图标弹性切换动画，以及既有更新直连重试、夜间模式持久化和横屏多选热更新等真机/实车表现均待实机/实车验证。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,692,927 字节 | `AA7331B319291E75C98C9D3E89CD323C1B5DB2E6C485C62B5D397AB4C3FC8FE9` |
+| `深蓝工具箱-使用说明.md` | 10,754 字节 | `CFA034F74AC50D4341A73C7FF90BEB5B645DE1573DA0BF1A30027D028B016851` |
+| `深蓝工具箱-Android-对应源码.zip` | 6,086,442 字节 | `D93B8100ED16C4EDF943953003A96AFE5B66257FEB74CAC1AC6727A2C30617CF` |
+
 ## [0.5.16] - 2026-11-22
 
 ### 修复与优化
