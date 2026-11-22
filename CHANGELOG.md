@@ -2,6 +2,31 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.16] - 2026-11-22
+
+### 修复与优化
+
+- **优化应用内检查更新与下载链接解析的直连超时与自动重试**：
+  - 鉴于本仓库为 GitHub 私有仓库、检查更新需携带用户 PAT 且内置 5 个公共下载节点不支持 GitHub API，确认采用「方案三：仅优化检查更新直连超时与自动重试」，确保 PAT 绝不外发第三方节点。
+  - `UpdateManager.kt` 新增纯 Kotlin 策略对象 `UpdateCheckPolicy`（默认 `DEFAULT_MAX_ATTEMPTS = 3`，即首次 + 最多 2 次自动重试；渐进连接/读取超时 `12s/15s` → `15s/20s` → `20s/25s`；重试退避 `400ms` → `800ms`），明确区分可重试网络异常（`SocketTimeoutException`、`UnknownHostException`、`ConnectException`、`SSLException`、`EOFException`、`SocketException`、`IOException`）及瞬态 HTTP 状态（`408`/`429`/`5xx`）与不可重试终态（`401`/`403`/`404`、APK 资源缺失、`CancellationException`）。
+  - `checkUpdate` 与 `resolveDownloadUrl` 统一复用 `runWithRetry` 自动重试并禁用 HTTP 缓存、每次尝试独立释放连接，细化中文超时/断连报错提示（含尝试次数）及 `ToolboxDiagnostics` 脱敏重试/成功/失败日志（绝不记录 PAT 或 S3 临时直链）。
+  - `UpdateManagerTest.kt` 新增 5 项单元测试（共 12 项），覆盖渐进超时/退避参数、错误与 HTTP 状态分类、中文报错与重试日志及 `DiagnosticRedactor` 脱敏、瞬态超时重试恢复、终态/非可重试异常/取消立即停止。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 12 套共 114/114 全部通过（`HudLyricsBridgeTest` 27、`AutoScaleRuntimeTest` 15、`UpdateManagerTest` 12、`ApkInstallerTest` 11、`PreferencesRuleTest` 10、`AppPickerTest` 8、`HudDisplayOptionsTest` 8、`ScalePolicyTest` 7、`MotionPolicyTest` 6、`GitHubProxyTest` 4、`DiagnosticsTest` 3、`LandscapePolicyTest` 3）。
+- `:app:lintVitalRelease`、`:app:assembleRelease` 零报错零告警；`scripts\verify-android.ps1` 与包内容/DEX 核对全部通过（`dev.deepal.toolbox`、`versionCode=51`、`versionName=0.5.16`、minSdk 26 / targetSdk 36、正圆透明底自适应主图标 `ic_launcher_background=#00000000` 与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、官方 v2/v3 签名 `CN=Deepal Toolbox`、DEX 包含 `UpdateCheckPolicy`、`RetryAttemptSpec`、`RetryStep`、`RetryOutcome`、`describeFailureReason`、`isRetryableHttpStatus`、`UpdateManager.runWithRetry`）。
+- 正式包大小 `10,685,575` 字节，SHA256 `7D184315DF66990F182F8FC1074FEDB13899E1A2F35AA3588E1000949DDD6002`，已同步至 `outputs\深蓝工具箱-Android.apk` 与 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮 `0.5.16` 尚未运行 MuMu 模拟器实测或深蓝 L06 实车验收；检查更新与 S3 下载链接解析在真实弱网、超时自动重试恢复、`408`/`429`/`5xx` 或断连重试提示以及真机安装升级与运行期导出日志尚未实测（同步保留 0.5.15 夜间模式、0.5.14 横屏多选热更新及既有自动缩放/HUD/安装/改包实车待验证边界）。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,685,575 字节 | `7D184315DF66990F182F8FC1074FEDB13899E1A2F35AA3588E1000949DDD6002` |
+| `深蓝工具箱-使用说明.md` | 9,912 字节 | `0105781F900D7A10745489572F71B9E6B8018F2322C7DEDB2AFD2BA3B86EA1C3` |
+| `深蓝工具箱-Android-对应源码.zip` | 6,078,418 字节 | `DA760D9EBD31ED20BB2B2FB83A4DC2B2389C9E44FCE823ED95E794BE152EA47C` |
+
 ## [0.5.15] - 2026-11-22
 
 ### 新增与变更
