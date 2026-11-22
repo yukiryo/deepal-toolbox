@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$Output = "outputs\深蓝工具箱-Android-对应源码.zip")
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -48,6 +48,7 @@ $outputPath = Join-Path $projectRoot $Output
 if (Test-Path -LiteralPath $outputPath) {
     Remove-Item -LiteralPath $outputPath -Force
 }
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::Open(
     $outputPath,
@@ -55,10 +56,8 @@ $archive = [System.IO.Compression.ZipFile]::Open(
 )
 try {
     foreach ($file in Get-ChildItem -LiteralPath $stagingFull -Recurse -File) {
-        $relative = [System.IO.Path]::GetRelativePath(
-            $stagingFull,
-            $file.FullName
-        ).Replace('\', '/')
+        $basePrefix = $stagingFull.TrimEnd('\') + '\'
+        $relative = $file.FullName.Substring($basePrefix.Length).Replace('\', '/')
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $archive,
             $file.FullName,
