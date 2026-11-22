@@ -20,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -38,12 +39,44 @@ data class AppEntry(
     val label: String
 )
 
+class AppMultiSelectionState(
+    private val allApps: List<AppEntry>,
+    initialSelectedPackages: Set<String> = emptySet()
+) {
+    private val validPackages = allApps.asSequence().map { it.packageName }.toSet()
+    private val selected = LinkedHashSet<String>().apply {
+        initialSelectedPackages.forEach { pkg ->
+            if (pkg in validPackages) add(pkg)
+        }
+    }
+
+    val selectedCount: Int
+        get() = selected.size
+
+    fun isSelected(packageName: String): Boolean = packageName in selected
+
+    fun toggle(packageName: String): Boolean {
+        if (packageName !in validPackages) return false
+        return if (selected.add(packageName)) {
+            true
+        } else {
+            selected.remove(packageName)
+            false
+        }
+    }
+
+    fun selectedPackages(): Set<String> = selected.toSet()
+
+    fun selectedApps(): List<AppEntry> = allApps.filter { it.packageName in selected }
+}
+
 object AppPickerDialog {
     private class RowHolder(
         val iconView: ImageView,
         val badgeView: MaterialTextView,
         val labelView: MaterialTextView,
         val packageView: MaterialTextView,
+        val checkBox: MaterialCheckBox?,
         var boundPackage: String = ""
     )
 
@@ -55,13 +88,68 @@ object AppPickerDialog {
         }
     }
 
+    fun computeListHeightDp(windowHeightDp: Float): Float =
+        (windowHeightDp - 240f).coerceIn(120f, 360f)
+
+    fun formatStatusText(
+        totalCount: Int,
+        filteredCount: Int,
+        query: String,
+        selectedCount: Int,
+        multiSelect: Boolean
+    ): String {
+        val base = when {
+            filteredCount == 0 -> "未找到匹配应用"
+            query.trim().isEmpty() -> "共 ${totalCount} 个应用"
+            multiSelect -> "找到 ${filteredCount} 个匹配"
+            else -> "找到 ${filteredCount} 个匹配应用"
+        }
+        return if (multiSelect) "$base · 已选 ${selectedCount} 个" else base
+    }
+
+    fun confirmButtonText(selectedCount: Int): String =
+        if (selectedCount > 0) "确定（$selectedCount）" else "确定"
+
     fun create(
         context: Context,
         title: String,
         apps: List<AppEntry>,
         onSelected: (AppEntry) -> Unit
+    ): AlertDialog = buildDialog(
+        context = context,
+        title = title,
+        apps = apps,
+        multiState = null,
+        onSingleSelected = onSelected,
+        onMultiConfirmed = null
+    )
+
+    fun createMulti(
+        context: Context,
+        title: String,
+        apps: List<AppEntry>,
+        initialSelectedPackages: Set<String> = emptySet(),
+        onConfirmed: (List<AppEntry>) -> Unit
+    ): AlertDialog = buildDialog(
+        context = context,
+        title = title,
+        apps = apps,
+        multiState = AppMultiSelectionState(apps, initialSelectedPackages),
+        onSingleSelected = null,
+        onMultiConfirmed = onConfirmed
+    )
+
+    private fun buildDialog(
+        context: Context,
+        title: String,
+        apps: List<AppEntry>,
+        multiState: AppMultiSelectionState?,
+        onSingleSelected: ((AppEntry) -> Unit)?,
+        onMultiConfirmed: ((List<AppEntry>) -> Unit)?
     ): AlertDialog {
         var filteredApps = apps.toList()
+        var currentQuery = ""
+        val isMulti = multiState != null
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -94,7 +182,6 @@ object AppPickerDialog {
             setTextAppearance(TextStyles.BodySmall)
             setTextColor(ContextCompat.getColor(context, R.color.deepal_on_surface_variant))
             setPadding(context.dp(4f), context.dp(8f), context.dp(4f), context.dp(6f))
-            text = "共 ${apps.size} 个应用"
         }
         root.addView(
             statusText,
@@ -105,9 +192,9 @@ object AppPickerDialog {
             setTextAppearance(TextStyles.BodyMedium)
             setTextColor(ContextCompat.getColor(context, R.color.deepal_on_surface_variant))
             gravity = Gravity.CENTER
-            text = "未找到匹配的应用"
+            setPadding(0, context.dp(32f), 0, context.dp(32f))
+            text = "没有匹配的应用，请尝试其他关键词"
             visibility = View.GONE
-            setPadding(0, context.dp(36f), 0, context.dp(36f))
         }
         root.addView(
             emptyText,
@@ -122,8 +209,8 @@ object AppPickerDialog {
 
         val displayHeight = context.resources.displayMetrics.heightPixels
         val density = context.resources.displayMetrics.density
-        val heightDp = displayHeight / density
-        val listHeightDp = if (heightDp > 600f) 360f else 260f
+        val heightDp = if (density > 0f) displayHeight / density else 480f
+        val listHeightDp = computeListHeightDp(heightDp)
         root.addView(
             listView,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dp(listHeightDp))
@@ -131,9 +218,30 @@ object AppPickerDialog {
 
         var dialogRef: AlertDialog? = null
         val iconScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                iconScope.cancel()
+            }
+        })
         val iconCache = ConcurrentHashMap<String, Drawable>()
         val missingIcons = ConcurrentHashMap.newKeySet<String>()
         val packageManager = context.applicationContext.packageManager
+
+        fun refreshHeaderAndConfirm() {
+            val selectedCount = multiState?.selectedCount ?: 0
+            statusText.text = formatStatusText(
+                totalCount = apps.size,
+                filteredCount = filteredApps.size,
+                query = currentQuery,
+                selectedCount = selectedCount,
+                multiSelect = isMulti
+            )
+            if (multiState != null) {
+                dialogRef?.getButton(AlertDialog.BUTTON_POSITIVE)?.text = confirmButtonText(selectedCount)
+            }
+        }
+        refreshHeaderAndConfirm()
 
         val adapter = object : BaseAdapter() {
             override fun getCount(): Int = filteredApps.size
@@ -206,14 +314,39 @@ object AppPickerDialog {
                         }
                     )
                     row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                    holder = RowHolder(iconView, badgeView, labelView, packageView)
+                    val checkBox = if (isMulti) {
+                        MaterialCheckBox(parent.context).apply {
+                            isClickable = false
+                            isFocusable = false
+                        }.also { box ->
+                            row.addView(
+                                box,
+                                LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply {
+                                    marginStart = parent.context.dp(8f)
+                                }
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    holder = RowHolder(iconView, badgeView, labelView, packageView, checkBox)
                     row.tag = holder
                 }
 
+                val rebound = holder.boundPackage != item.packageName
                 holder.boundPackage = item.packageName
                 holder.badgeView.text = item.label.trim().firstOrNull()?.uppercase() ?: "?"
                 holder.labelView.text = item.label
                 holder.packageView.text = item.packageName
+                if (multiState != null && holder.checkBox != null) {
+                    holder.checkBox.isChecked = multiState.isSelected(item.packageName)
+                    if (rebound) {
+                        holder.checkBox.jumpDrawablesToCurrentState()
+                    }
+                }
                 holder.iconView.animate().cancel()
                 holder.badgeView.animate().cancel()
                 holder.iconView.alpha = 1f
@@ -263,8 +396,14 @@ object AppPickerDialog {
                     }
                 }
                 row.setOnClickListener {
-                    dialogRef?.dismiss()
-                    onSelected(item)
+                    if (multiState != null) {
+                        val checked = multiState.toggle(item.packageName)
+                        holder.checkBox?.isChecked = checked
+                        refreshHeaderAndConfirm()
+                    } else {
+                        dialogRef?.dismiss()
+                        onSingleSelected?.invoke(item)
+                    }
                 }
                 return row
             }
@@ -274,8 +413,8 @@ object AppPickerDialog {
         searchEdit.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val query = s?.toString()?.trim().orEmpty()
-                filteredApps = filterApps(apps, query)
+                currentQuery = s?.toString()?.trim().orEmpty()
+                filteredApps = filterApps(apps, currentQuery)
                 adapter.notifyDataSetChanged()
                 if (filteredApps.isEmpty()) {
                     if (emptyText.visibility != View.VISIBLE) {
@@ -283,26 +422,32 @@ object AppPickerDialog {
                     }
                     emptyText.visibility = View.VISIBLE
                     listView.visibility = View.GONE
-                    statusText.text = "未找到匹配应用"
                 } else {
                     if (emptyText.visibility == View.VISIBLE) {
                         root.beginSmoothLayoutChange(durationMs = 190L)
                     }
                     emptyText.visibility = View.GONE
                     listView.visibility = View.VISIBLE
-                    statusText.text = if (query.isEmpty()) "共 ${apps.size} 个应用" else "找到 ${filteredApps.size} 个匹配应用"
                 }
+                refreshHeaderAndConfirm()
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
 
-        val dialog = MaterialAlertDialogBuilder(context)
+        val builder = MaterialAlertDialogBuilder(context)
             .setTitle(title)
             .setView(root)
             .setNegativeButton("取消", null)
             .setOnDismissListener { iconScope.cancel() }
-            .create()
-
+        if (multiState != null) {
+            builder.setPositiveButton(confirmButtonText(multiState.selectedCount)) { _, _ ->
+                onMultiConfirmed?.invoke(multiState.selectedApps())
+            }
+        }
+        val dialog = builder.create()
+        if (multiState != null) {
+            dialog.setOnShowListener { refreshHeaderAndConfirm() }
+        }
         dialogRef = dialog
         return dialog
     }

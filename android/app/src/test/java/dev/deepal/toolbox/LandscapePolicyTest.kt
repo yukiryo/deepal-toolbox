@@ -1,6 +1,8 @@
 package dev.deepal.toolbox
 
+import dev.deepal.toolbox.landscape.ForceLandscapeService
 import dev.deepal.toolbox.landscape.LandscapePolicy
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,7 +16,7 @@ class LandscapePolicyTest {
                 overlayGranted = true,
                 usageGranted = false,
                 screenUsable = true,
-                targetPackage = null,
+                targetPackages = emptySet(),
                 foregroundPackage = null
             )
         )
@@ -24,7 +26,7 @@ class LandscapePolicyTest {
                 overlayGranted = true,
                 usageGranted = true,
                 screenUsable = false,
-                targetPackage = null,
+                targetPackages = emptySet(),
                 foregroundPackage = null
             )
         )
@@ -34,21 +36,72 @@ class LandscapePolicyTest {
                 overlayGranted = false,
                 usageGranted = true,
                 screenUsable = true,
-                targetPackage = null,
+                targetPackages = emptySet(),
                 foregroundPackage = null
             )
         )
     }
 
     @Test
-    fun selectedAppModeRequiresMatchUsageAndUsableScreen() {
+    fun selectedAppModeAppliesWhenForegroundMatchesAnyTargetPackage() {
+        val targets = setOf("com.example.video", "com.example.reader", "com.example.map")
         assertTrue(
             LandscapePolicy.shouldApplyOverlay(
                 scope = 1,
                 overlayGranted = true,
                 usageGranted = true,
                 screenUsable = true,
-                targetPackage = "com.example.video",
+                targetPackages = targets,
+                foregroundPackage = "com.example.video"
+            )
+        )
+        assertTrue(
+            LandscapePolicy.shouldApplyOverlay(
+                scope = 1,
+                overlayGranted = true,
+                usageGranted = true,
+                screenUsable = true,
+                targetPackages = targets,
+                foregroundPackage = "com.example.map"
+            )
+        )
+        assertFalse(
+            LandscapePolicy.shouldApplyOverlay(
+                scope = 1,
+                overlayGranted = true,
+                usageGranted = true,
+                screenUsable = true,
+                targetPackages = targets,
+                foregroundPackage = "com.other.app"
+            )
+        )
+        assertFalse(
+            LandscapePolicy.shouldApplyOverlay(
+                scope = 1,
+                overlayGranted = true,
+                usageGranted = true,
+                screenUsable = true,
+                targetPackages = targets,
+                foregroundPackage = null
+            )
+        )
+        assertFalse(
+            LandscapePolicy.shouldApplyOverlay(
+                scope = 1,
+                overlayGranted = true,
+                usageGranted = true,
+                screenUsable = true,
+                targetPackages = targets,
+                foregroundPackage = "   "
+            )
+        )
+        assertFalse(
+            LandscapePolicy.shouldApplyOverlay(
+                scope = 1,
+                overlayGranted = true,
+                usageGranted = true,
+                screenUsable = true,
+                targetPackages = emptySet(),
                 foregroundPackage = "com.example.video"
             )
         )
@@ -58,18 +111,8 @@ class LandscapePolicyTest {
                 overlayGranted = true,
                 usageGranted = true,
                 screenUsable = false,
-                targetPackage = "com.example.video",
+                targetPackages = targets,
                 foregroundPackage = "com.example.video"
-            )
-        )
-        assertFalse(
-            LandscapePolicy.shouldApplyOverlay(
-                scope = 1,
-                overlayGranted = true,
-                usageGranted = true,
-                screenUsable = true,
-                targetPackage = "com.example.video",
-                foregroundPackage = "com.other.app"
             )
         )
         assertFalse(
@@ -78,9 +121,21 @@ class LandscapePolicyTest {
                 overlayGranted = true,
                 usageGranted = false,
                 screenUsable = true,
-                targetPackage = "com.example.video",
+                targetPackages = targets,
                 foregroundPackage = "com.example.video"
             )
         )
+    }
+
+    @Test
+    fun normalizeTargetPackagesTrimsFiltersAndDeduplicates() {
+        val normalized = ForceLandscapeService.normalizeTargetPackages(
+            listOf(" com.example.video ", "", "   ", "com.example.reader", "com.example.video", "com.example.map ")
+        )
+        assertEquals(
+            listOf("com.example.video", "com.example.reader", "com.example.map"),
+            normalized
+        )
+        assertEquals(emptyList<String>(), ForceLandscapeService.normalizeTargetPackages(null))
     }
 }

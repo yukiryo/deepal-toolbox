@@ -1,8 +1,10 @@
 package dev.deepal.toolbox
 
 import dev.deepal.toolbox.ui.AppEntry
+import dev.deepal.toolbox.ui.AppMultiSelectionState
 import dev.deepal.toolbox.ui.AppPickerDialog
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,5 +48,71 @@ class AppPickerTest {
     fun filterNoMatchReturnsEmpty() {
         val matched = AppPickerDialog.filterApps(sampleApps, "notfoundxyz")
         assertTrue(matched.isEmpty())
+    }
+
+    @Test
+    fun multiSelectPreservesSelectionAcrossSearchAndOutputsOriginalOrder() {
+        val state = AppMultiSelectionState(
+            allApps = sampleApps,
+            initialSelectedPackages = setOf(
+                "dev.deepal.toolbox",
+                "com.tencent.qqmusic",
+                "com.missing.uninstalled"
+            )
+        )
+        assertEquals(2, state.selectedCount)
+        assertTrue(state.isSelected("com.tencent.qqmusic"))
+        assertTrue(state.isSelected("dev.deepal.toolbox"))
+        assertFalse(state.isSelected("com.missing.uninstalled"))
+
+        val musicFiltered = AppPickerDialog.filterApps(sampleApps, "网易")
+        assertEquals(1, musicFiltered.size)
+        assertTrue(state.toggle(musicFiltered[0].packageName))
+
+        val qqFiltered = AppPickerDialog.filterApps(sampleApps, "qq")
+        assertEquals(1, qqFiltered.size)
+        assertFalse(state.toggle(qqFiltered[0].packageName))
+
+        val restoredAll = AppPickerDialog.filterApps(sampleApps, "")
+        assertEquals(5, restoredAll.size)
+        assertEquals(2, state.selectedCount)
+        assertEquals(
+            listOf(
+                AppEntry("com.netease.cloudmusic", "网易云音乐"),
+                AppEntry("dev.deepal.toolbox", "深蓝工具箱")
+            ),
+            state.selectedApps()
+        )
+    }
+
+    @Test
+    fun multiSelectAllowsClearingAllSelections() {
+        val state = AppMultiSelectionState(
+            allApps = sampleApps,
+            initialSelectedPackages = setOf("com.kugou.android")
+        )
+        assertEquals(1, state.selectedCount)
+        assertFalse(state.toggle("com.kugou.android"))
+        assertEquals(0, state.selectedCount)
+        assertTrue(state.selectedApps().isEmpty())
+        assertEquals("确定", AppPickerDialog.confirmButtonText(state.selectedCount))
+    }
+
+    @Test
+    fun multiSelectListHeightAndStatusTextAdaptToViewport() {
+        assertEquals(120f, AppPickerDialog.computeListHeightDp(360f), 0.01f)
+        assertEquals(120f, AppPickerDialog.computeListHeightDp(280f), 0.01f)
+        assertEquals(240f, AppPickerDialog.computeListHeightDp(480f), 0.01f)
+        assertEquals(360f, AppPickerDialog.computeListHeightDp(720f), 0.01f)
+
+        assertEquals(
+            "共 5 个应用 · 已选 2 个",
+            AppPickerDialog.formatStatusText(5, 5, "", 2, multiSelect = true)
+        )
+        assertEquals(
+            "找到 1 个匹配 · 已选 2 个",
+            AppPickerDialog.formatStatusText(5, 1, "网易", 2, multiSelect = true)
+        )
+        assertEquals("确定（2）", AppPickerDialog.confirmButtonText(2))
     }
 }

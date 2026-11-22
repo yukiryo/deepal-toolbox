@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.UserManager
 import dev.deepal.toolbox.autoscale.AutoScaleRule
+import dev.deepal.toolbox.landscape.LandscapeApp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -23,8 +24,7 @@ data class ToolboxSettingsSnapshot(
     val bootAutoScaleDesired: Boolean,
     val landscapeEnabled: Boolean,
     val landscapeScope: Int,
-    val landscapePackage: String?,
-    val landscapeLabel: String?,
+    val landscapeApps: List<LandscapeApp>,
     val autoScaleEnabled: Boolean,
     val autoScaleRules: List<AutoScaleRule>,
     val hudLyricsEnabled: Boolean
@@ -119,8 +119,7 @@ object ToolboxPreferences {
             },
             landscapeEnabled = landscapePrefs.getBoolean("desiredEnabled", false),
             landscapeScope = landscapePrefs.getInt("scope", 0),
-            landscapePackage = landscapePrefs.getString("package", null),
-            landscapeLabel = landscapePrefs.getString("label", null),
+            landscapeApps = readLandscapeApps(landscapePrefs),
             autoScaleEnabled = autoPrefs.getBoolean("enabled", false),
             autoScaleRules = readAutoScaleRules(autoPrefs),
             hudLyricsEnabled = hudPrefs.getBoolean("enabled", false)
@@ -137,8 +136,7 @@ object ToolboxPreferences {
             bootAutoScaleDesired = false,
             landscapeEnabled = false,
             landscapeScope = 0,
-            landscapePackage = null,
-            landscapeLabel = null,
+            landscapeApps = emptyList(),
             autoScaleEnabled = false,
             autoScaleRules = emptyList(),
             hudLyricsEnabled = false
@@ -204,11 +202,46 @@ object ToolboxPreferences {
     fun setLandscapeEnabled(context: Context, enabled: Boolean): Boolean =
         landscape(context).edit().putBoolean("desiredEnabled", enabled).commit()
 
-    fun setLandscapeSelection(context: Context, scope: Int, packageName: String, label: String): Boolean =
+    fun parseLandscapeAppsJson(raw: String): List<LandscapeApp> = runCatching {
+        val array = JSONArray(raw)
+        val seen = HashSet<String>()
+        (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val packageName = if (item.isNull("packageName")) "" else item.optString("packageName", "").trim()
+            if (packageName.isEmpty() || !seen.add(packageName)) return@mapNotNull null
+            val rawLabel = if (item.isNull("appLabel")) "" else item.optString("appLabel", "")
+            val label = rawLabel.trim().ifEmpty { packageName }
+            LandscapeApp(packageName = packageName, label = label)
+        }
+    }.getOrDefault(emptyList())
+
+    fun landscapeAppsToJson(apps: List<LandscapeApp>): String {
+        val array = JSONArray()
+        val seen = HashSet<String>()
+        apps.forEach { app ->
+            val packageName = app.packageName.trim()
+            if (packageName.isEmpty() || !seen.add(packageName)) return@forEach
+            val label = app.label.trim().ifEmpty { packageName }
+            array.put(
+                JSONObject()
+                    .put("packageName", packageName)
+                    .put("appLabel", label)
+            )
+        }
+        return array.toString()
+    }
+
+    fun readLandscapeApps(prefs: SharedPreferences): List<LandscapeApp> = runCatching {
+        val raw = prefs.getString("appsJson", null)
+        if (raw.isNullOrBlank()) emptyList() else parseLandscapeAppsJson(raw)
+    }.getOrDefault(emptyList())
+
+    fun setLandscapeSelection(context: Context, scope: Int, apps: List<LandscapeApp>): Boolean =
         landscape(context).edit()
             .putInt("scope", scope)
-            .putString("package", packageName)
-            .putString("label", label)
+            .putString("appsJson", landscapeAppsToJson(apps))
+            .remove("package")
+            .remove("label")
             .commit()
 
     fun setHudLyricsEnabled(context: Context, enabled: Boolean): Boolean =

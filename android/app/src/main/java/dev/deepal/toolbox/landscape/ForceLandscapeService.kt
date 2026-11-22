@@ -1,6 +1,8 @@
 package dev.deepal.toolbox.landscape
 
 import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -28,19 +30,24 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class LandscapeApp(
+    val packageName: String,
+    val label: String
+)
+
 internal object LandscapePolicy {
     fun shouldApplyOverlay(
         scope: Int,
         overlayGranted: Boolean,
         usageGranted: Boolean,
         screenUsable: Boolean,
-        targetPackage: String?,
+        targetPackages: Set<String>,
         foregroundPackage: String?
     ): Boolean {
         if (!overlayGranted || !screenUsable) return false
         if (scope == 0) return true
-        if (!usageGranted || targetPackage.isNullOrBlank()) return false
-        return foregroundPackage == targetPackage
+        if (!usageGranted || targetPackages.isEmpty()) return false
+        return !foregroundPackage.isNullOrBlank() && foregroundPackage in targetPackages
     }
 }
 
@@ -49,8 +56,7 @@ class ForceLandscapeService : Service() {
         const val ACTION_START = "dev.deepal.toolbox.landscape.START"
         const val ACTION_STOP = "dev.deepal.toolbox.landscape.STOP"
         const val EXTRA_SCOPE = "scope"
-        const val EXTRA_PACKAGE = "package"
-        const val EXTRA_LABEL = "label"
+        const val EXTRA_PACKAGES = "packages"
         private const val NOTIFICATION_ID = 4101
         private const val TICK_MS = 750L
 
@@ -58,11 +64,18 @@ class ForceLandscapeService : Service() {
         var running: Boolean = false
             private set
 
+        internal fun normalizeTargetPackages(packages: Iterable<String>?): List<String> =
+            packages?.asSequence()
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?.toList()
+                .orEmpty()
+
         fun start(
             context: Context,
             scope: Int = 0,
-            packageName: String? = null,
-            label: String? = null,
+            targetPackages: List<String> = emptyList(),
             persist: Boolean = true
         ): Boolean {
             if (!Settings.canDrawOverlays(context)) {
@@ -83,7 +96,8 @@ class ForceLandscapeService : Service() {
                 )
                 return false
             }
-            if (scope == 1 && packageName.isNullOrBlank()) {
+            val cleanedPackages = normalizeTargetPackages(targetPackages)
+            if (scope == 1 && cleanedPackages.isEmpty()) {
                 ToolboxDiagnostics.event(
                     "landscape",
                     "start_requested",
@@ -96,14 +110,13 @@ class ForceLandscapeService : Service() {
                 if (persist) ToolboxPreferences.setLandscapeEnabled(context, true)
                 val intent = Intent(context, ForceLandscapeService::class.java).setAction(ACTION_START)
                     .putExtra(EXTRA_SCOPE, scope)
-                    .putExtra(EXTRA_PACKAGE, packageName)
-                    .putExtra(EXTRA_LABEL, label)
+                    .putStringArrayListExtra(EXTRA_PACKAGES, ArrayList(cleanedPackages))
                 context.startForegroundService(intent)
                 ToolboxDiagnostics.event(
                     "landscape",
                     "start_requested",
                     DiagnosticResult.START,
-                    "范围=${if (scope == 1) "指定应用" else "全局"}；目标应用计数=${if (packageName.isNullOrBlank()) 0 else 1}"
+                    "范围=${if (scope == 1) "指定应用" else "全局"}；目标应用计数=${cleanedPackages.size}"
                 )
                 true
             }.onFailure { error ->
@@ -160,8 +173,8 @@ class ForceLandscapeService : Service() {
     private var monitorJob: Job? = null
     private var overlay: View? = null
     private var scope = 0
-    private var targetPackage: String? = null
-    private var targetLabel: String? = null
+    private var targetPackages: Set<String> = emptySet()
+    private var foregroundActive = false
     private var lastApplied = false
     private var lastFailure = ""
     private var lastKnownForeground: String? = null
@@ -178,50 +191,73 @@ class ForceLandscapeService : Service() {
             return START_NOT_STICKY
         }
         return try {
-            scope = intent.getIntExtra(EXTRA_SCOPE, 0)
-            targetPackage = intent.getStringExtra(EXTRA_PACKAGE)
-            targetLabel = intent.getStringExtra(EXTRA_LABEL)
-            ServiceNotifications.ensureChannel(
-                this,
-                ServiceNotifications.LANDSCAPE_CHANNEL,
-                "横屏锁定",
-                "横屏监测状态和停止入口"
-            )
-            val notification = ServiceNotifications.build(
-                context = this,
-                channel = ServiceNotifications.LANDSCAPE_CHANNEL,
-                title = if (scope == 1) "分应用横屏监测中" else "全局横屏已开启",
-                text = if (scope == 1) "进入选定应用时自动横屏，离开后恢复" else "点击停止并恢复交还方向控制",
-                stopAction = ACTION_STOP,
-                target = ForceLandscapeService::class.java,
-                notificationId = NOTIFICATION_ID
-            )
-            ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
-            running = true
-            lastKnownForeground = null
+            val nextScope = intent.getIntExtra(EXTRA_SCOPE, 0)
+            val nextPackages = normalizeTargetPackages(intent.getStringArrayListExtra(EXTRA_PACKAGES)).toSet()
+            val hotUpdate = running && foregroundActive
+            scope = nextScope
+            targetPackages = nextPackages
+            if (scope == 0 || !hotUpdate) {
+                lastKnownForeground = null
+            }
+            lastFailure = ""
+            val notification = buildStatusNotification(scope, targetPackages.size)
+            if (hotUpdate) {
+                getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
+            } else {
+                ServiceNotifications.ensureChannel(
+                    this,
+                    ServiceNotifications.LANDSCAPE_CHANNEL,
+                    "横屏锁定",
+                    "横屏监测状态和停止入口"
+                )
+                ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
+                foregroundActive = true
+                running = true
+            }
+            if (scope == 1 && targetPackages.isEmpty()) {
+                ToolboxDiagnostics.event("landscape", "permission_state", DiagnosticResult.FAILURE, "未选择目标应用")
+                finish(startId)
+                return START_NOT_STICKY
+            }
             ToolboxDiagnostics.event(
                 "landscape",
-                "foreground_started",
+                if (hotUpdate) "config_updated" else "foreground_started",
                 DiagnosticResult.SUCCESS,
-                "范围=${if (scope == 1) "指定应用" else "全局"}；权限=已确认"
+                if (hotUpdate) {
+                    "范围=${if (scope == 1) "指定应用" else "全局"}；目标应用计数=${targetPackages.size}"
+                } else {
+                    "范围=${if (scope == 1) "指定应用" else "全局"}；目标应用计数=${targetPackages.size}；权限=已确认"
+                }
             )
             monitorJob?.cancel()
             monitorJob = serviceScope.launch { monitorLoop(startId) }
             START_NOT_STICKY
         } catch (error: Throwable) {
             running = false
+            foregroundActive = false
             ToolboxDiagnostics.eventChain("landscape", "foreground_started", "横屏前台服务启动失败", error)
             finish(startId)
             START_NOT_STICKY
         }
     }
 
+    private fun buildStatusNotification(currentScope: Int, appCount: Int): Notification =
+        ServiceNotifications.build(
+            context = this,
+            channel = ServiceNotifications.LANDSCAPE_CHANNEL,
+            title = if (currentScope == 1) "分应用横屏监测中（${appCount} 个应用）" else "全局横屏已开启",
+            text = if (currentScope == 1) "进入选定应用时自动横屏，离开后恢复" else "点击停止并恢复交还方向控制",
+            stopAction = ACTION_STOP,
+            target = ForceLandscapeService::class.java,
+            notificationId = NOTIFICATION_ID
+        )
+
     private suspend fun monitorLoop(startId: Int) {
         while (serviceScope.isActive && running) {
             try {
                 val overlayGranted = Settings.canDrawOverlays(this)
                 val usage = usageGranted(this)
-                val usable = overlayGranted && (scope == 0 || usage)
+                val usable = overlayGranted && (scope == 0 || (usage && targetPackages.isNotEmpty()))
                 val screenUsable = isScreenUsable()
                 val foreground = if (scope == 1 && usable && screenUsable) {
                     withContext(Dispatchers.IO) { foregroundPackage() }
@@ -231,7 +267,7 @@ class ForceLandscapeService : Service() {
                     overlayGranted = overlayGranted,
                     usageGranted = usage,
                     screenUsable = screenUsable,
-                    targetPackage = targetPackage,
+                    targetPackages = targetPackages,
                     foregroundPackage = foreground
                 )
                 if (shouldApply && !lastApplied) attachOverlay()
@@ -239,7 +275,7 @@ class ForceLandscapeService : Service() {
                 val failure = when {
                     !overlayGranted -> "悬浮窗权限已关闭"
                     scope == 1 && !usage -> "使用情况访问已关闭"
-                    scope == 1 && targetPackage.isNullOrBlank() -> "未选择目标应用"
+                    scope == 1 && targetPackages.isEmpty() -> "未选择目标应用"
                     scope == 1 && screenUsable && foreground == null -> "暂时无法识别前台应用"
                     else -> ""
                 }
@@ -342,6 +378,7 @@ class ForceLandscapeService : Service() {
         serviceScope.cancel()
         detachOverlay()
         running = false
+        foregroundActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         ToolboxDiagnostics.event("landscape", "foreground_stopped", DiagnosticResult.SUCCESS, "横屏服务结束")
         super.onDestroy()
@@ -353,6 +390,7 @@ class ForceLandscapeService : Service() {
         monitorJob?.cancel()
         detachOverlay()
         running = false
+        foregroundActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
     }

@@ -1,6 +1,7 @@
 package dev.deepal.toolbox
 
 import dev.deepal.toolbox.autoscale.AutoScaleRule
+import dev.deepal.toolbox.landscape.LandscapeApp
 import dev.deepal.toolbox.prefs.BootPolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import org.junit.Assert.assertEquals
@@ -32,6 +33,54 @@ class PreferencesRuleTest {
         val serialized = ToolboxPreferences.rulesToJson(parsed)
         assertTrue(serialized.contains("com.app.one"))
         assertTrue(serialized.contains("com.app.two"))
+    }
+
+    @Test
+    fun parseLandscapeAppsJsonFiltersDeduplicatesAndFallsBack() {
+        val json = """[
+            {"packageName":"  com.app.video  ","appLabel":"视频"},
+            {"packageName":"   ","appLabel":"空白包名"},
+            {"packageName":"com.app.video","appLabel":"重复视频"},
+            {"packageName":"com.app.map"},
+            {"packageName":"com.app.music","appLabel":null}
+        ]"""
+        val parsed = ToolboxPreferences.parseLandscapeAppsJson(json)
+        assertEquals(
+            listOf(
+                LandscapeApp("com.app.video", "视频"),
+                LandscapeApp("com.app.map", "com.app.map"),
+                LandscapeApp("com.app.music", "com.app.music")
+            ),
+            parsed
+        )
+    }
+
+    @Test
+    fun parseLandscapeAppsJsonHandlesMalformedInputs() {
+        assertEquals(emptyList<LandscapeApp>(), ToolboxPreferences.parseLandscapeAppsJson(""))
+        assertEquals(emptyList<LandscapeApp>(), ToolboxPreferences.parseLandscapeAppsJson("{not-json"))
+        assertEquals(emptyList<LandscapeApp>(), ToolboxPreferences.parseLandscapeAppsJson("{}"))
+        assertEquals(emptyList<LandscapeApp>(), ToolboxPreferences.parseLandscapeAppsJson("[123, null, {}]"))
+    }
+
+    @Test
+    fun landscapeAppsToJsonDeduplicatesAndRoundTrips() {
+        val serialized = ToolboxPreferences.landscapeAppsToJson(
+            listOf(
+                LandscapeApp(" com.app.one ", "应用一"),
+                LandscapeApp("", "无效"),
+                LandscapeApp("com.app.one", "应用一重复"),
+                LandscapeApp("com.app.two", "   ")
+            )
+        )
+        val roundTrip = ToolboxPreferences.parseLandscapeAppsJson(serialized)
+        assertEquals(
+            listOf(
+                LandscapeApp("com.app.one", "应用一"),
+                LandscapeApp("com.app.two", "com.app.two")
+            ),
+            roundTrip
+        )
     }
 
     @Test

@@ -154,14 +154,30 @@ class BootRestoreService : Service() {
                 results += "保持后台=已请求"
             }
             if (snapshot.landscapeEnabled) {
-                ForceLandscapeService.start(
-                    this,
-                    snapshot.landscapeScope,
-                    snapshot.landscapePackage,
-                    snapshot.landscapeLabel,
-                    persist = false
-                )
-                results += "横屏=已请求"
+                val targetPackages = snapshot.landscapeApps.map { it.packageName }.filter { it.isNotBlank() }
+                if (snapshot.landscapeScope == 1 && targetPackages.isEmpty()) {
+                    results += "横屏=无已选应用，跳过"
+                    ToolboxDiagnostics.event(
+                        "boot-start",
+                        "landscape_restore_skipped",
+                        DiagnosticResult.FAILURE,
+                        "分应用横屏无已选应用，跳过恢复"
+                    )
+                } else {
+                    val started = ForceLandscapeService.start(
+                        context = this,
+                        scope = snapshot.landscapeScope,
+                        targetPackages = targetPackages,
+                        persist = false
+                    )
+                    results += if (started) "横屏=已请求" else "横屏=请求失败"
+                    ToolboxDiagnostics.event(
+                        "boot-start",
+                        "landscape_restore",
+                        if (started) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                        "范围=${if (snapshot.landscapeScope == 1) "指定应用" else "全局"}；目标应用计数=${targetPackages.size}；已请求=$started"
+                    )
+                }
             }
             if (snapshot.bootAutoScaleDesired) {
                 val rules = snapshot.autoScaleRules
