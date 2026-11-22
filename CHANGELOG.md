@@ -2,6 +2,31 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.15] - 2026-11-22
+
+### 新增与变更
+
+- **顶部工具栏右上角新增「夜间模式」一键切换按钮（默认跟随系统）**：
+  - `Preferences.kt` 新增纯 Kotlin 策略对象 `NightModePolicy`（`MODE_SYSTEM = 0`、`MODE_LIGHT = 1`、`MODE_DARK = 2`），提供合法值归一 `normalize`、自适应三态循环 `nextMode`（处于「跟随系统」时按系统当前明暗即刻切换相反主题）、`appCompatNightMode` 映射与中文标签 `label`；`ToolboxSettingsSnapshot` 与 `ToolboxPreferences` 复用 `display` 偏好文件新增 `nightMode` 持久化读写。
+  - `ToolboxApplication.kt` 在 Direct Boot 未解锁阶段安全设置为跟随系统，解锁后第一时间同步读取 `snapshot.nightMode` 并向 `environment` 启动诊断事件追加 `夜间模式=${snapshot.nightMode}`。
+  - `MainActivity.kt` 在右上角 `DISPLAY_MENU_ID`（“界面大小”）左侧新增 `NIGHT_MODE_MENU_ID = 201`，配套新增 `ic_theme_auto.xml`、`ic_theme_light.xml`、`ic_theme_dark.xml` 三套 24dp 正圆对称矢量图标；通过 `applicationContext.resources.configuration.uiMode` 判别真实系统夜色状态，防重入协调 `onConfigurationChanged` 与 `rebuildShell(crossfade = true)`，保持包装上下文 `uiMode` 并在 `updateSystemBars` 显式同步状态栏/导航栏底色与文字反色，重建后弹出模式提示条并写入 `display / night_mode` 与 `display / shell` 脱敏诊断日志。
+  - `PreferencesRuleTest.kt` 新增 3 项 `NightModePolicy` 单元测试（覆盖 `normalize`、系统日/夜态完整三态循环与非法值回落、AppCompat 常量与中文标签映射）。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 12 套共 109/109 全部通过（`HudLyricsBridgeTest` 27、`AutoScaleRuntimeTest` 15、`ApkInstallerTest` 11、`PreferencesRuleTest` 10、`AppPickerTest` 8、`HudDisplayOptionsTest` 8、`ScalePolicyTest` 7、`UpdateManagerTest` 7、`MotionPolicyTest` 6、`GitHubProxyTest` 4、`DiagnosticsTest` 3、`LandscapePolicyTest` 3）。
+- `:app:lintVitalRelease`、`:app:assembleRelease` 零报错零告警；`scripts\verify-android.ps1` 与资源/DEX 核对全部通过（`versionCode=50`、`versionName=0.5.15`、正圆透明底自适应主图标与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、官方 v2/v3 签名 `CN=Deepal Toolbox`、包含 `ic_theme_auto`/`ic_theme_light`/`ic_theme_dark` 资源及 DEX 中的 `NightModePolicy` 与相关方法）。
+- 正式包大小 `10,676,235` 字节，SHA256 `7B1CFDBC1C4518BC5B912B3906A7067FB2C9B0760500F16BD742906AA4E9DB7D`，已同步至 `outputs\深蓝工具箱-Android.apk` 与 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮探测本机 MuMu 模拟器实例均未启动（`is_android_started: false`，独立 ADB `5041` 无在线设备），因此尚未进行模拟器实测及深蓝 L06 实车运行验收；夜间模式按钮位置观感、三态切换与提示条、状态栏/导航栏反色、跨页与重启持久化、运行期诊断日志及既有横屏多选/自动缩放/HUD/安装/改包实车项均待实机/实车验证。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,676,235 字节 | `7B1CFDBC1C4518BC5B912B3906A7067FB2C9B0760500F16BD742906AA4E9DB7D` |
+| `深蓝工具箱-使用说明.md` | 9,096 字节 | `A38A4122A43F4111A09D2406440AAEBFB204B52D4415FDEE2B48830308A43C15` |
+| `深蓝工具箱-Android-对应源码.zip` | 6,071,241 字节 | `234CA36D6075BA888CD88F706F69C764F93E605756936710E0A7165AD7EA84BE` |
+
 ## [0.5.14] - 2026-11-22
 
 ### 新增与变更
