@@ -2,10 +2,12 @@ package dev.deepal.toolbox
 
 import android.app.Application
 import android.os.Build
+import androidx.appcompat.app.AppCompatDelegate
 import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
+import dev.deepal.toolbox.prefs.NightModePolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 
 class ToolboxApplication : Application() {
@@ -13,17 +15,19 @@ class ToolboxApplication : Application() {
         super.onCreate()
         installCrashDiagnostics()
         if (!ToolboxPreferences.isUserUnlocked(applicationContext)) {
+            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
             ToolboxPreferences.recordBootStage(applicationContext, "app_locked_boot")
             return
         }
         ToolboxDiagnostics.initialize(applicationContext)
         HudGateway.attachDiagnostics()
         val snapshot = ToolboxPreferences.readSnapshot(applicationContext)
+        AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(snapshot.nightMode))
         ToolboxDiagnostics.event(
             module = "app",
             stage = "environment",
             result = DiagnosticResult.SUCCESS,
-            detail = "版本=${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}；Android=${Build.VERSION.SDK_INT}；配置已读取：界面=${snapshot.displayScalePercent}、后台=${snapshot.backgroundEnabled}、开机=${snapshot.bootStartEnabled}、横屏=${snapshot.landscapeEnabled}、自动缩放=${snapshot.autoScaleEnabled}、HUD=${snapshot.hudLyricsEnabled}"
+            detail = "版本=${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}；Android=${Build.VERSION.SDK_INT}；配置已读取：界面=${snapshot.displayScalePercent}、后台=${snapshot.backgroundEnabled}、开机=${snapshot.bootStartEnabled}、横屏=${snapshot.landscapeEnabled}、自动缩放=${snapshot.autoScaleEnabled}、HUD=${snapshot.hudLyricsEnabled}、夜间模式=${snapshot.nightMode}"
         )
         ToolboxPreferences.recordBootStage(applicationContext, "app_unlocked")
         val autoScaleRules = ToolboxPreferences.readAutoScaleRules(

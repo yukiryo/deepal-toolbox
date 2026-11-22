@@ -3,6 +3,7 @@ package dev.deepal.toolbox
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.landscape.LandscapeApp
 import dev.deepal.toolbox.prefs.BootPolicy
+import dev.deepal.toolbox.prefs.NightModePolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -123,5 +124,67 @@ class PreferencesRuleTest {
         )
         assertEquals("BOOT_COMPLETED (2023-11-14 22:13:20)", formatted)
         assertNull(BootPolicy.formatSignal("   ", 1_700_000_000_000L))
+    }
+
+    @Test
+    fun nightModePolicyNormalizesValidAndInvalidValues() {
+        assertEquals(NightModePolicy.MODE_SYSTEM, NightModePolicy.normalize(NightModePolicy.MODE_SYSTEM))
+        assertEquals(NightModePolicy.MODE_LIGHT, NightModePolicy.normalize(NightModePolicy.MODE_LIGHT))
+        assertEquals(NightModePolicy.MODE_DARK, NightModePolicy.normalize(NightModePolicy.MODE_DARK))
+        assertEquals(NightModePolicy.MODE_SYSTEM, NightModePolicy.normalize(-1))
+        assertEquals(NightModePolicy.MODE_SYSTEM, NightModePolicy.normalize(3))
+        assertEquals(NightModePolicy.MODE_SYSTEM, NightModePolicy.normalize(99))
+    }
+
+    @Test
+    fun nightModePolicyCyclesThreeStatesInDayAndNightSystemModes() {
+        assertEquals(
+            NightModePolicy.MODE_DARK,
+            NightModePolicy.nextMode(NightModePolicy.MODE_SYSTEM, systemCurrentlyNight = false)
+        )
+        assertEquals(
+            NightModePolicy.MODE_LIGHT,
+            NightModePolicy.nextMode(NightModePolicy.MODE_DARK, systemCurrentlyNight = false)
+        )
+        assertEquals(
+            NightModePolicy.MODE_SYSTEM,
+            NightModePolicy.nextMode(NightModePolicy.MODE_LIGHT, systemCurrentlyNight = false)
+        )
+        assertEquals(
+            NightModePolicy.MODE_SYSTEM,
+            NightModePolicy.nextMode(99, systemCurrentlyNight = false)
+        )
+
+        assertEquals(
+            NightModePolicy.MODE_LIGHT,
+            NightModePolicy.nextMode(NightModePolicy.MODE_SYSTEM, systemCurrentlyNight = true)
+        )
+        assertEquals(
+            NightModePolicy.MODE_DARK,
+            NightModePolicy.nextMode(NightModePolicy.MODE_LIGHT, systemCurrentlyNight = true)
+        )
+        assertEquals(
+            NightModePolicy.MODE_SYSTEM,
+            NightModePolicy.nextMode(NightModePolicy.MODE_DARK, systemCurrentlyNight = true)
+        )
+        assertEquals(
+            NightModePolicy.MODE_SYSTEM,
+            NightModePolicy.nextMode(-1, systemCurrentlyNight = true)
+        )
+    }
+
+    @Test
+    fun nightModePolicyMapsAppCompatConstantsAndLabels() {
+        assertEquals(-1, NightModePolicy.appCompatNightMode(NightModePolicy.MODE_SYSTEM))
+        assertEquals(1, NightModePolicy.appCompatNightMode(NightModePolicy.MODE_LIGHT))
+        assertEquals(2, NightModePolicy.appCompatNightMode(NightModePolicy.MODE_DARK))
+        assertEquals(-1, NightModePolicy.appCompatNightMode(-99))
+        assertEquals(-1, NightModePolicy.appCompatNightMode(42))
+
+        assertEquals("跟随系统", NightModePolicy.label(NightModePolicy.MODE_SYSTEM))
+        assertEquals("浅色模式", NightModePolicy.label(NightModePolicy.MODE_LIGHT))
+        assertEquals("深色模式", NightModePolicy.label(NightModePolicy.MODE_DARK))
+        assertEquals("跟随系统", NightModePolicy.label(-1))
+        assertEquals("跟随系统", NightModePolicy.label(99))
     }
 }

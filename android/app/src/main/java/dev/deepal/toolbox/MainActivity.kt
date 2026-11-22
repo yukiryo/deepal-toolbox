@@ -25,6 +25,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -46,6 +47,7 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.landscape.ForceLandscapeService
+import dev.deepal.toolbox.prefs.NightModePolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.prefs.ToolboxSettingsSnapshot
 import dev.deepal.toolbox.tools.AboutPage
@@ -98,6 +100,7 @@ private const val HOME_DESTINATION = 100
 private const val ABOUT_DESTINATION = 101
 private const val FIRST_TOOL_DESTINATION = 1000
 private const val DISPLAY_MENU_ID = 200
+private const val NIGHT_MODE_MENU_ID = 201
 
 private data class ToolDefinition(
     val id: String,
@@ -138,7 +141,11 @@ class MainActivity : AppCompatActivity() {
     private var currentToolId: String? = null
     private var requestedScale = 0
     private var scalePercent = 100
+    private var requestedNightMode = NightModePolicy.MODE_SYSTEM
     private var lastDisplayDiagnosticKey: String? = null
+    private var shellBuilt = false
+    private var shellBuildGeneration = 0
+    private var pendingNightModeCrossfade = false
     private var startupUpdateHandled = false
     private var onExportBusyChanged: ((Boolean) -> Unit)? = null
     private var pendingDiagnosticFile: File? = null
@@ -191,6 +198,8 @@ class MainActivity : AppCompatActivity() {
         ToolboxDiagnostics.event("app", "activity", DiagnosticResult.SUCCESS, "主界面创建")
         MainActivity.ensureBackgroundProtection(this)
         requestedScale = ToolboxPreferences.getDisplayScalePercent(this)
+        requestedNightMode = ToolboxPreferences.getNightMode(this)
+        AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(requestedNightMode))
         skipInitialHomeResumeRefresh = true
         rebuildShell()
         if (UpdatePreferences.isCheckOnStartup(this)) {
@@ -214,7 +223,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        rebuildShell()
+        if (!shellBuilt) return
+        val crossfade = pendingNightModeCrossfade
+        pendingNightModeCrossfade = false
+        rebuildShell(crossfade = crossfade)
     }
 
     override fun onResume() {
@@ -266,6 +278,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun rebuildShell(crossfade: Boolean = false) {
+        shellBuilt = true
+        shellBuildGeneration++
         ToolboxMotion.logProfileOnce(this)
         cancelSidebarAnimation()
         val reopenDrawer = drawer?.isDrawerVisible(GravityCompat.START) == true
@@ -279,7 +293,13 @@ class MainActivity : AppCompatActivity() {
         scalePercent = DisplayScalePolicy.effectiveScalePercent(requestedScale, shortSide)
         val uiDensityDpi = referenceDpi * scalePercent / 100
         val displayContext = android.view.ContextThemeWrapper(this, R.style.Theme_Deepal)
-        displayContext.applyOverrideConfiguration(Configuration().apply { densityDpi = uiDensityDpi })
+        // Preserve runtime AppCompat night mode when overriding density on a fresh wrapper.
+        displayContext.applyOverrideConfiguration(
+            Configuration().apply {
+                densityDpi = uiDensityDpi
+                uiMode = configuration.uiMode
+            }
+        )
         uiContext = displayContext
         val uiDensity = uiContext.resources.displayMetrics.density
         windowWidthDp = widthPixels / uiDensity
@@ -290,14 +310,15 @@ class MainActivity : AppCompatActivity() {
         drawer = null
 
         val highDpiCar = DisplayScalePolicy.isHighDpiCar(configuration.densityDpi)
-        val displayKey = "${configuration.densityDpi}|$referenceDpi|$requestedScale|$scalePercent|$uiDensityDpi|${windowWidthDp.roundToInt()}x${windowHeightDp.roundToInt()}"
+        val isNight = isUiCurrentlyNight()
+        val displayKey = "${configuration.densityDpi}|$referenceDpi|$requestedScale|$scalePercent|$uiDensityDpi|${windowWidthDp.roundToInt()}x${windowHeightDp.roundToInt()}|$requestedNightMode|$isNight"
         if (displayKey != lastDisplayDiagnosticKey) {
             lastDisplayDiagnosticKey = displayKey
             ToolboxDiagnostics.event(
                 "display",
                 "shell",
                 DiagnosticResult.SUCCESS,
-                "系统=${configuration.densityDpi}dpi，基准=${referenceDpi}dpi，请求=${requestedScale}，生效=${scalePercent}%，实际=${uiDensityDpi}dpi，窗口=${windowWidthDp.roundToInt()}x${windowHeightDp.roundToInt()}dp，高DPI隐藏系统栏=$highDpiCar"
+                "系统=${configuration.densityDpi}dpi，基准=${referenceDpi}dpi，请求=${requestedScale}，生效=${scalePercent}%，实际=${uiDensityDpi}dpi，窗口=${windowWidthDp.roundToInt()}x${windowHeightDp.roundToInt()}dp，高DPI隐藏系统栏=$highDpiCar，主题=${NightModePolicy.label(requestedNightMode)}，夜间=$isNight"
             )
         }
 
@@ -325,18 +346,29 @@ class MainActivity : AppCompatActivity() {
             navigationIcon?.setTintList(android.content.res.ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
             navigationContentDescription = "打开导航菜单"
             setNavigationOnClickListener { toggleNavigation() }
-            menu.add(0, DISPLAY_MENU_ID, 0, "界面大小").apply {
+            menu.add(0, NIGHT_MODE_MENU_ID, 0, nightModeAccessibilityLabel(requestedNightMode)).apply {
+                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            }
+            updateNightModeMenuItem(this)
+            menu.add(0, DISPLAY_MENU_ID, 1, "界面大小").apply {
                 setIcon(R.drawable.ic_text_size)
-                icon?.setTintList(ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
+                icon?.mutate()?.setTintList(ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
                 setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                 contentDescription = "界面大小"
             }
             setOnMenuItemClickListener { item ->
-                if (item.itemId == DISPLAY_MENU_ID) {
-                    toolbar.findViewById<View>(DISPLAY_MENU_ID)?.pulseSubtle(1.12f)
-                    showDisplaySize()
-                    true
-                } else false
+                when (item.itemId) {
+                    NIGHT_MODE_MENU_ID -> {
+                        toggleNightMode()
+                        true
+                    }
+                    DISPLAY_MENU_ID -> {
+                        toolbar.findViewById<View>(DISPLAY_MENU_ID)?.pulseSubtle(1.12f)
+                        showDisplaySize()
+                        true
+                    }
+                    else -> false
+                }
             }
         }
         root.addView(toolbar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -762,9 +794,63 @@ class MainActivity : AppCompatActivity() {
         updateSystemBars(window, window.decorView)
     }
 
+    private fun isSystemCurrentlyNight(): Boolean =
+        (applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun isUiCurrentlyNight(): Boolean =
+        (uiContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun nightModeIconRes(mode: Int): Int = when (NightModePolicy.normalize(mode)) {
+        NightModePolicy.MODE_LIGHT -> R.drawable.ic_theme_light
+        NightModePolicy.MODE_DARK -> R.drawable.ic_theme_dark
+        else -> R.drawable.ic_theme_auto
+    }
+
+    private fun nightModeAccessibilityLabel(mode: Int): String =
+        "主题模式：${NightModePolicy.label(mode)}"
+
+    private fun updateNightModeMenuItem(targetToolbar: MaterialToolbar = toolbar) {
+        val item = targetToolbar.menu.findItem(NIGHT_MODE_MENU_ID) ?: return
+        val label = nightModeAccessibilityLabel(requestedNightMode)
+        item.title = label
+        val iconDrawable = ContextCompat.getDrawable(uiContext, nightModeIconRes(requestedNightMode))?.mutate()
+        iconDrawable?.setTintList(ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
+        item.icon = iconDrawable
+        item.contentDescription = label
+    }
+
+    private fun toggleNightMode() {
+        val prev = requestedNightMode
+        val nextMode = NightModePolicy.nextMode(prev, isSystemCurrentlyNight())
+        requestedNightMode = nextMode
+        ToolboxPreferences.setNightMode(this, nextMode)
+        logAction(
+            "display",
+            "night_mode",
+            "切换夜间模式：${NightModePolicy.label(prev)} -> ${NightModePolicy.label(nextMode)}",
+            DiagnosticResult.SUCCESS
+        )
+        val generationBefore = shellBuildGeneration
+        pendingNightModeCrossfade = true
+        AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(nextMode))
+        pendingNightModeCrossfade = false
+        if (shellBuildGeneration == generationBefore) {
+            updateNightModeMenuItem()
+            toolbar.findViewById<View>(NIGHT_MODE_MENU_ID)?.pulseSubtle(1.12f)
+        }
+        showMessage("已切换为${NightModePolicy.label(nextMode)}")
+    }
+
     private fun updateSystemBars(window: Window, view: View) {
+        val isNight = isUiCurrentlyNight()
+        window.statusBarColor = uiContext.colorOf(R.color.deepal_surface)
+        window.navigationBarColor = uiContext.colorOf(R.color.deepal_surface)
         val controller = WindowCompat.getInsetsController(window, view) ?: return
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = !isNight
+        controller.isAppearanceLightNavigationBars = !isNight
         if (DisplayScalePolicy.isHighDpiCar(resources.configuration.densityDpi)) controller.hide(WindowInsetsCompat.Type.systemBars())
         else controller.show(WindowInsetsCompat.Type.systemBars())
     }

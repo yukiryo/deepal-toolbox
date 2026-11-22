@@ -27,8 +27,39 @@ data class ToolboxSettingsSnapshot(
     val landscapeApps: List<LandscapeApp>,
     val autoScaleEnabled: Boolean,
     val autoScaleRules: List<AutoScaleRule>,
-    val hudLyricsEnabled: Boolean
+    val hudLyricsEnabled: Boolean,
+    val nightMode: Int = NightModePolicy.MODE_SYSTEM
 )
+
+object NightModePolicy {
+    const val MODE_SYSTEM = 0
+    const val MODE_LIGHT = 1
+    const val MODE_DARK = 2
+
+    fun normalize(mode: Int): Int = when (mode) {
+        MODE_SYSTEM, MODE_LIGHT, MODE_DARK -> mode
+        else -> MODE_SYSTEM
+    }
+
+    fun nextMode(currentMode: Int, systemCurrentlyNight: Boolean): Int = when (currentMode) {
+        MODE_SYSTEM -> if (systemCurrentlyNight) MODE_LIGHT else MODE_DARK
+        MODE_DARK -> if (systemCurrentlyNight) MODE_SYSTEM else MODE_LIGHT
+        MODE_LIGHT -> if (systemCurrentlyNight) MODE_DARK else MODE_SYSTEM
+        else -> MODE_SYSTEM
+    }
+
+    fun appCompatNightMode(mode: Int): Int = when (normalize(mode)) {
+        MODE_LIGHT -> 1
+        MODE_DARK -> 2
+        else -> -1
+    }
+
+    fun label(mode: Int): String = when (normalize(mode)) {
+        MODE_LIGHT -> "浅色模式"
+        MODE_DARK -> "深色模式"
+        else -> "跟随系统"
+    }
+}
 
 object BootPolicy {
     private val signalTimeFormatter =
@@ -93,6 +124,17 @@ object ToolboxPreferences {
         display(context).edit().putInt("scalePercent", scalePercent).apply()
     }
 
+    fun getNightMode(context: Context): Int = runCatching {
+        NightModePolicy.normalize(
+            display(context).getInt("nightMode", NightModePolicy.MODE_SYSTEM)
+        )
+    }.getOrDefault(NightModePolicy.MODE_SYSTEM)
+
+    fun setNightMode(context: Context, mode: Int) {
+        val normalized = NightModePolicy.normalize(mode)
+        display(context).edit().putInt("nightMode", normalized).apply()
+    }
+
     fun readSnapshot(context: Context): ToolboxSettingsSnapshot = runCatching {
         val displayPrefs = display(context)
         val backgroundPrefs = background(context)
@@ -122,7 +164,10 @@ object ToolboxPreferences {
             landscapeApps = readLandscapeApps(landscapePrefs),
             autoScaleEnabled = autoPrefs.getBoolean("enabled", false),
             autoScaleRules = readAutoScaleRules(autoPrefs),
-            hudLyricsEnabled = hudPrefs.getBoolean("enabled", false)
+            hudLyricsEnabled = hudPrefs.getBoolean("enabled", false),
+            nightMode = NightModePolicy.normalize(
+                displayPrefs.getInt("nightMode", NightModePolicy.MODE_SYSTEM)
+            )
         )
     }.getOrElse {
         ToolboxSettingsSnapshot(
@@ -139,7 +184,8 @@ object ToolboxPreferences {
             landscapeApps = emptyList(),
             autoScaleEnabled = false,
             autoScaleRules = emptyList(),
-            hudLyricsEnabled = false
+            hudLyricsEnabled = false,
+            nightMode = NightModePolicy.MODE_SYSTEM
         )
     }
 
