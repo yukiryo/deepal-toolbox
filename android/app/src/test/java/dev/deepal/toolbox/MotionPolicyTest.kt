@@ -69,4 +69,22 @@ class MotionPolicyTest {
         assertFalse(MotionPolicy.shouldCoalescePendingText(hasPending = true, nowMs = 1200L, deadlineMs = 1095L))
         assertFalse(MotionPolicy.shouldCoalescePendingText(hasPending = true, nowMs = 1000L, deadlineMs = 0L))
     }
+
+    @Test
+    fun sidebarScrollEnabledOnlyWhenContentExceedsViewport() {
+        assertFalse(MotionPolicy.shouldAllowSidebarScroll(contentHeightPx = 600, viewportHeightPx = 600))
+        assertFalse(MotionPolicy.shouldAllowSidebarScroll(contentHeightPx = 599, viewportHeightPx = 600))
+        assertTrue(MotionPolicy.shouldAllowSidebarScroll(contentHeightPx = 601, viewportHeightPx = 600))
+        assertFalse(MotionPolicy.shouldAllowSidebarScroll(contentHeightPx = 400, viewportHeightPx = 0))
+        assertFalse(MotionPolicy.shouldAllowSidebarScroll(contentHeightPx = 400, viewportHeightPx = -10))
+    }
+
+    @Test
+    fun circularRevealMaxRadiusCoversFarthestCorner() {
+        assertEquals(0f, MotionPolicy.circularRevealMaxRadius(0, 100, 50f, 50f), 0.001f)
+        assertEquals(0f, MotionPolicy.circularRevealMaxRadius(100, 0, 50f, 50f), 0.001f)
+        assertEquals(5f, MotionPolicy.circularRevealMaxRadius(3, 4, 0f, 0f), 0.001f)
+        assertEquals(5f, MotionPolicy.circularRevealMaxRadius(6, 8, 3f, 4f), 0.001f)
+        assertEquals(5f, MotionPolicy.circularRevealMaxRadius(3, 4, 3f, 4f), 0.001f)
+    }
 }

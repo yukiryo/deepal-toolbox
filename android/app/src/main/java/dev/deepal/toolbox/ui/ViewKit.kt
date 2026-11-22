@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -16,6 +17,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -706,3 +708,52 @@ fun diagnosticMessage(result: Result<*>, successPrefix: String): String = result
     onSuccess = { value -> "$successPrefix${value?.let { "：$it" }.orEmpty()}" },
     onFailure = { error -> safeError(error) }
 )
+
+/**
+ * 仅在内容实际超出可视高度时允许纵向滑动，避免侧栏完整可见时出现无效拖拽或橡皮筋拉伸。
+ */
+class ConditionalScrollView(context: Context) : ScrollView(context) {
+    init {
+        isFillViewport = true
+        overScrollMode = View.OVER_SCROLL_NEVER
+        isVerticalScrollBarEnabled = false
+    }
+
+    fun isScrollNeeded(): Boolean {
+        val child = getChildAt(0) ?: return false
+        val viewportHeight = height - paddingTop - paddingBottom
+        return MotionPolicy.shouldAllowSidebarScroll(child.height, viewportHeight)
+    }
+
+    private fun syncScrollCapability() {
+        val needed = isScrollNeeded()
+        val targetOverScroll = if (needed) View.OVER_SCROLL_IF_CONTENT_SCROLLS else View.OVER_SCROLL_NEVER
+        if (overScrollMode != targetOverScroll) {
+            overScrollMode = targetOverScroll
+        }
+        if (isVerticalScrollBarEnabled != needed) {
+            isVerticalScrollBarEnabled = needed
+        }
+        if (!needed && scrollY != 0) {
+            scrollTo(0, 0)
+        }
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        syncScrollCapability()
+    }
+
+    override fun canScrollVertically(direction: Int): Boolean =
+        isScrollNeeded() && super.canScrollVertically(direction)
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean =
+        if (isScrollNeeded()) super.onInterceptTouchEvent(ev) else false
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean =
+        if (isScrollNeeded()) super.onTouchEvent(ev) else false
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+        if (isScrollNeeded()) super.onGenericMotionEvent(event) else false
+}

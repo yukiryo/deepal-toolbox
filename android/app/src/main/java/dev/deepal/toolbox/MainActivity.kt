@@ -2,20 +2,28 @@ package dev.deepal.toolbox
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewAnimationUtils
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -39,8 +47,8 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.navigation.NavigationView
 import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
@@ -59,6 +67,7 @@ import dev.deepal.toolbox.tools.HudLyricsPage
 import dev.deepal.toolbox.tools.SplitApkPage
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.CardStyle
+import dev.deepal.toolbox.ui.ConditionalScrollView
 import dev.deepal.toolbox.ui.DisplayScalePolicy
 import dev.deepal.toolbox.ui.MotionPolicy
 import dev.deepal.toolbox.ui.PageDirection
@@ -66,7 +75,6 @@ import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.ToolboxMotion
-import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.attachPressFeedback
@@ -77,6 +85,7 @@ import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.iconPlate
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.pulseSubtle
+import dev.deepal.toolbox.ui.roundedRipple
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.setTitleAnimated
 import dev.deepal.toolbox.ui.staggerRevealPageContent
@@ -123,9 +132,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var snackbarHost: CoordinatorLayout
     private lateinit var toolbar: MaterialToolbar
     private lateinit var content: FrameLayout
-    private lateinit var navigation: NavigationView
-    private lateinit var footerNavigation: NavigationView
     private lateinit var drawerPanel: LinearLayout
+    private val sidebarNavItems = mutableListOf<SidebarNavItem>()
     private var drawer: DrawerLayout? = null
     private var permanentDrawer = false
     private var sidebarExpanded = true
@@ -146,6 +154,13 @@ class MainActivity : AppCompatActivity() {
     private var shellBuilt = false
     private var shellBuildGeneration = 0
     private var pendingNightModeCrossfade = false
+    private var pendingThemeTransition: ThemeTransitionSnapshot? = null
+    private var activeThemeRevealAnimator: Animator? = null
+    private var activeThemeSystemBarAnimator: ValueAnimator? = null
+    private var activeThemeSnapshotView: ImageView? = null
+    private var activeThemeSnapshotBitmap: Bitmap? = null
+    private var activeThemePreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
+    private var activeThemePreDrawHost: View? = null
     private var startupUpdateHandled = false
     private var onExportBusyChanged: ((Boolean) -> Unit)? = null
     private var pendingDiagnosticFile: File? = null
@@ -222,10 +237,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        val prevUiNight = ::uiContext.isInitialized && isUiCurrentlyNight()
+        val incomingNight = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        if (shellBuilt && pendingThemeTransition == null && prevUiNight != incomingNight && ::snackbarHost.isInitialized) {
+            pendingThemeTransition = captureThemeSnapshot(snackbarHost, useCircularReveal = false)
+        }
         super.onConfigurationChanged(newConfig)
-        if (!shellBuilt) return
+        if (!shellBuilt) {
+            pendingThemeTransition?.bitmap?.recycle()
+            pendingThemeTransition = null
+            return
+        }
         val crossfade = pendingNightModeCrossfade
         pendingNightModeCrossfade = false
+        val newNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        if (pendingThemeTransition != null && newNight == prevUiNight) {
+            pendingThemeTransition?.bitmap?.recycle()
+            pendingThemeTransition = null
+        }
         rebuildShell(crossfade = crossfade)
     }
 
@@ -268,6 +297,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cancelSidebarAnimation()
+        cancelThemeTransition()
         toolPage?.let { page -> if (page.isBusy) page.cancel() else page.dispose() }
         toolPage = null
         pendingApkSelection?.cancel("页面已关闭")
@@ -280,6 +310,9 @@ class MainActivity : AppCompatActivity() {
     private fun rebuildShell(crossfade: Boolean = false) {
         shellBuilt = true
         shellBuildGeneration++
+        val themeTransition = pendingThemeTransition
+        pendingThemeTransition = null
+        cancelThemeTransition()
         ToolboxMotion.logProfileOnce(this)
         cancelSidebarAnimation()
         val reopenDrawer = drawer?.isDrawerVisible(GravityCompat.START) == true
@@ -432,86 +465,232 @@ class MainActivity : AppCompatActivity() {
         )
         setContentView(snackbarHost)
         updateSystemBars(window, snackbarHost)
-        if (crossfade && ToolboxMotion.isMotionEnabled(uiContext)) {
-            snackbarHost.alpha = 0f
-            snackbarHost.scaleX = 0.985f
-            snackbarHost.scaleY = 0.985f
-            snackbarHost.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(MotionPolicy.DURATION_SHORT_MS)
-                .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
-                .start()
+        if (themeTransition != null && ToolboxMotion.isMotionEnabled(uiContext)) {
+            startThemeTransition(snackbarHost, themeTransition)
+        } else {
+            themeTransition?.bitmap?.recycle()
+            if (crossfade && ToolboxMotion.isMotionEnabled(uiContext)) {
+                snackbarHost.alpha = 0f
+                snackbarHost.scaleX = 0.985f
+                snackbarHost.scaleY = 0.985f
+                snackbarHost.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(MotionPolicy.DURATION_SHORT_MS)
+                    .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
+                    .start()
+            }
         }
 
         toolPage?.let { page ->
             page.refreshLayout()
             renderTool(animate = false)
-        } ?: renderHome(animate = isInitialMount && !crossfade)
+        } ?: renderHome(animate = isInitialMount && !crossfade && themeTransition == null)
         if (reopenDrawer) drawer?.openDrawer(GravityCompat.START, false)
     }
 
     private fun createNavigationPanel(): LinearLayout = LinearLayout(uiContext).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(uiContext.colorOf(R.color.deepal_surface_container_low))
-        navigation = NavigationView(uiContext).apply {
-            styleNavigationView(this)
-            val header = LinearLayout(uiContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(uiContext.dp(24f), uiContext.dp(20f), uiContext.dp(24f), uiContext.dp(16f))
-                val badge = uiContext.iconPlate(
-                    iconRes = R.drawable.ic_toolbox,
-                    boxSizeDp = 40f,
-                    iconSizeDp = 22f,
-                    cornerDp = 20f,
-                    backgroundColor = R.color.deepal_primary,
-                    iconTint = R.color.deepal_on_primary
-                )
-                addView(badge, LinearLayout.LayoutParams(uiContext.dp(40f), uiContext.dp(40f)).apply {
-                    marginEnd = uiContext.dp(12f)
-                })
-                val textCol = LinearLayout(uiContext).apply { orientation = LinearLayout.VERTICAL }
-                textCol.addView(uiContext.text("深蓝工具箱", TextStyles.TitleMedium, TextTone.PRIMARY))
-                textCol.addView(uiContext.text("v${BuildConfig.VERSION_NAME}", TextStyles.BodySmall, TextTone.SECONDARY))
-                addView(textCol)
-            }
-            addHeaderView(header)
-            menu.add(0, HOME_DESTINATION, 0, "工具箱").setIcon(R.drawable.ic_toolbox)
-            TOOLS.forEachIndexed { index, tool ->
-                menu.add(0, FIRST_TOOL_DESTINATION + index, index + 1, tool.title).setIcon(tool.icon)
-            }
-            menu.setGroupCheckable(0, true, false)
-            setNavigationItemSelectedListener { item -> navigateTo(item.itemId); true }
-        }
-        addView(navigation, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        uiContext.addDivider(this, verticalMarginDp = 4)
-        footerNavigation = NavigationView(uiContext).apply {
-            styleNavigationView(this)
-            menu.add(0, ABOUT_DESTINATION, 0, "关于").setIcon(R.drawable.ic_info)
-            menu.setGroupCheckable(0, true, false)
-            setNavigationItemSelectedListener { item -> navigateTo(item.itemId); true }
-        }
-        addView(footerNavigation, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    }
+        sidebarNavItems.clear()
 
-    private fun styleNavigationView(nav: NavigationView) {
-        val checkedStates = arrayOf(
-            intArrayOf(android.R.attr.state_checked),
-            intArrayOf()
+        val listContainer = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, uiContext.dp(12f), 0, uiContext.dp(12f))
+        }
+
+        listContainer.addView(
+            createMergedBrandNavItem(),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = uiContext.dp(12f)
+                marginEnd = uiContext.dp(12f)
+            }
         )
-        val itemColors = ColorStateList(
-            checkedStates,
-            intArrayOf(
-                uiContext.colorOf(R.color.deepal_on_secondary_container),
-                uiContext.colorOf(R.color.deepal_on_surface_variant)
+        addSidebarDivider(listContainer)
+
+        TOOLS.forEachIndexed { index, tool ->
+            listContainer.addView(
+                createSidebarMenuItem(FIRST_TOOL_DESTINATION + index, tool.title, tool.icon),
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = uiContext.dp(12f)
+                    marginEnd = uiContext.dp(12f)
+                    if (index > 0) topMargin = uiContext.dp(4f)
+                }
+            )
+        }
+
+        // Keep "About" anchored at the bottom when items fit, and collapse to 0px when scrolling is needed.
+        listContainer.addView(
+            View(uiContext),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        addSidebarDivider(listContainer)
+        listContainer.addView(
+            createSidebarMenuItem(ABOUT_DESTINATION, "关于", R.drawable.ic_info),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = uiContext.dp(12f)
+                marginEnd = uiContext.dp(12f)
+            }
+        )
+
+        val scrollView = ConditionalScrollView(uiContext).apply {
+            addView(
+                listContainer,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        addView(
+            scrollView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
             )
         )
-        nav.itemMaxLines = 2
-        nav.setBackgroundColor(Color.TRANSPARENT)
-        nav.itemIconTintList = itemColors
-        nav.itemTextColor = itemColors
+    }
+
+    private fun addSidebarDivider(parent: LinearLayout) {
+        parent.addView(
+            View(uiContext).apply {
+                setBackgroundColor(uiContext.colorOf(R.color.deepal_outline_variant))
+                alpha = 0.35f
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, uiContext.dp(1f)).apply {
+                marginStart = uiContext.dp(16f)
+                marginEnd = uiContext.dp(16f)
+                topMargin = uiContext.dp(8f)
+                bottomMargin = uiContext.dp(8f)
+            }
+        )
+    }
+
+    private fun createMergedBrandNavItem(): View {
+        val row = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = uiContext.dp(56f)
+            setPadding(uiContext.dp(12f), uiContext.dp(10f), uiContext.dp(12f), uiContext.dp(10f))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "深蓝工具箱，工具箱首页，v${BuildConfig.VERSION_NAME}"
+            attachPressFeedback(0.975f)
+            setOnClickListener { navigateTo(HOME_DESTINATION) }
+        }
+        val badgeIcon = ImageView(uiContext).apply {
+            setImageResource(R.drawable.ic_toolbox)
+        }
+        val badgeSize = uiContext.dp(40f)
+        val badgeIconSize = uiContext.dp(22f)
+        val badgeContainer = FrameLayout(uiContext).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(uiContext.colorOf(R.color.deepal_primary))
+            }
+            addView(badgeIcon, FrameLayout.LayoutParams(badgeIconSize, badgeIconSize, Gravity.CENTER))
+        }
+        row.addView(
+            badgeContainer,
+            LinearLayout.LayoutParams(badgeSize, badgeSize).apply { marginEnd = uiContext.dp(12f) }
+        )
+        val textCol = LinearLayout(uiContext).apply { orientation = LinearLayout.VERTICAL }
+        val titleView = uiContext.text("深蓝工具箱", TextStyles.TitleMedium, TextTone.PRIMARY).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val subtitleView = uiContext.text("工具箱首页 · v${BuildConfig.VERSION_NAME}", TextStyles.BodySmall, TextTone.SECONDARY).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        textCol.addView(titleView)
+        textCol.addView(subtitleView)
+        row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        sidebarNavItems.add(
+            SidebarNavItem(
+                destination = HOME_DESTINATION,
+                container = row,
+                titleView = titleView,
+                subtitleView = subtitleView,
+                badgeContainer = badgeContainer,
+                badgeIcon = badgeIcon
+            )
+        )
+        return row
+    }
+
+    private fun createSidebarMenuItem(destination: Int, title: String, iconRes: Int): View {
+        val row = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = uiContext.dp(48f)
+            setPadding(uiContext.dp(20f), uiContext.dp(10f), uiContext.dp(16f), uiContext.dp(10f))
+            isClickable = true
+            isFocusable = true
+            contentDescription = title
+            attachPressFeedback(0.975f)
+            setOnClickListener { navigateTo(destination) }
+        }
+        val iconView = ImageView(uiContext).apply {
+            setImageResource(iconRes)
+        }
+        val iconSize = uiContext.dp(24f)
+        row.addView(
+            iconView,
+            LinearLayout.LayoutParams(iconSize, iconSize).apply { marginEnd = uiContext.dp(20f) }
+        )
+        val titleView = uiContext.text(title, TextStyles.LabelLarge, TextTone.SECONDARY).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        row.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        sidebarNavItems.add(
+            SidebarNavItem(
+                destination = destination,
+                container = row,
+                titleView = titleView,
+                iconView = iconView
+            )
+        )
+        return row
+    }
+
+    private fun applySidebarItemStyle(item: SidebarNavItem, selected: Boolean) {
+        item.container.isSelected = selected
+        val pillBg = if (selected) uiContext.colorOf(R.color.deepal_secondary_container) else Color.TRANSPARENT
+        item.container.background = uiContext.roundedRipple(pillBg, cornerDp = 999f)
+        if (item.badgeContainer != null) {
+            val badgeBg = uiContext.colorOf(if (selected) R.color.deepal_primary else R.color.deepal_primary_container)
+            val badgeFg = uiContext.colorOf(if (selected) R.color.deepal_on_primary else R.color.deepal_on_primary_container)
+            (item.badgeContainer.background as? GradientDrawable)?.setColor(badgeBg)
+            item.badgeIcon?.imageTintList = ColorStateList.valueOf(badgeFg)
+            item.titleView.setTextColor(
+                uiContext.colorOf(if (selected) R.color.deepal_on_secondary_container else R.color.deepal_on_surface)
+            )
+            item.titleView.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            item.subtitleView?.setTextColor(
+                uiContext.colorOf(if (selected) R.color.deepal_on_secondary_container else R.color.deepal_on_surface_variant)
+            )
+            item.subtitleView?.alpha = if (selected) 0.85f else 1f
+        } else {
+            val fgColor = uiContext.colorOf(
+                if (selected) R.color.deepal_on_secondary_container else R.color.deepal_on_surface_variant
+            )
+            item.iconView?.imageTintList = ColorStateList.valueOf(fgColor)
+            item.titleView.setTextColor(fgColor)
+            item.titleView.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
     }
 
     private fun navigateTo(destination: Int) {
@@ -539,10 +718,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateNavigationSelection() {
         val selected = selectedDestination()
-        for (index in 0 until navigation.menu.size()) {
-            navigation.menu.getItem(index).isChecked = navigation.menu.getItem(index).itemId == selected
+        sidebarNavItems.forEach { item ->
+            applySidebarItemStyle(item, item.destination == selected)
         }
-        footerNavigation.menu.findItem(ABOUT_DESTINATION)?.isChecked = selected == ABOUT_DESTINATION
     }
 
     private fun toggleNavigation() {
@@ -822,6 +1000,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleNightMode() {
+        cancelThemeTransition()
+        val oldHost = if (::snackbarHost.isInitialized) snackbarHost else null
+        pendingThemeTransition = captureThemeSnapshot(oldHost, useCircularReveal = true)
+
         val prev = requestedNightMode
         val nextMode = NightModePolicy.nextMode(prev, isSystemCurrentlyNight())
         requestedNightMode = nextMode
@@ -837,11 +1019,311 @@ class MainActivity : AppCompatActivity() {
         AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(nextMode))
         pendingNightModeCrossfade = false
         if (shellBuildGeneration == generationBefore) {
-            updateNightModeMenuItem()
-            toolbar.findViewById<View>(NIGHT_MODE_MENU_ID)?.pulseSubtle(1.12f)
+            pendingThemeTransition?.bitmap?.recycle()
+            pendingThemeTransition = null
+            animateNightModeButtonIconChange()
         }
         showMessage("已切换为${NightModePolicy.label(nextMode)}")
     }
+
+    private fun captureThemeSnapshot(host: View?, useCircularReveal: Boolean): ThemeTransitionSnapshot? {
+        if (host == null || !host.isLaidOut || host.width <= 0 || host.height <= 0 || !ToolboxMotion.isMotionEnabled(uiContext)) {
+            return null
+        }
+        val bitmap = runCatching {
+            Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888).also { bmp ->
+                host.draw(Canvas(bmp))
+            }
+        }.getOrNull() ?: return null
+
+        val btn = if (useCircularReveal) toolbar.findViewById<View>(NIGHT_MODE_MENU_ID) else null
+        val centerX: Float
+        val centerY: Float
+        if (btn != null && btn.isAttachedToWindow && btn.width > 0 && btn.height > 0) {
+            val hostLoc = IntArray(2)
+            val btnLoc = IntArray(2)
+            host.getLocationInWindow(hostLoc)
+            btn.getLocationInWindow(btnLoc)
+            centerX = (btnLoc[0] - hostLoc[0]) + btn.width / 2f
+            centerY = (btnLoc[1] - hostLoc[1]) + btn.height / 2f
+        } else {
+            centerX = host.width / 2f
+            centerY = host.height / 2f
+        }
+        return ThemeTransitionSnapshot(
+            bitmap = bitmap,
+            revealCenterX = centerX,
+            revealCenterY = centerY,
+            previousBarColor = if (DisplayScalePolicy.isHighDpiCar(resources.configuration.densityDpi)) {
+                uiContext.colorOf(R.color.deepal_surface)
+            } else {
+                window.statusBarColor
+            },
+            previousLightBars = !isUiCurrentlyNight(),
+            useCircularReveal = useCircularReveal
+        )
+    }
+
+    private fun startSystemBarTransition(newHost: View, transition: ThemeTransitionSnapshot) {
+        if (DisplayScalePolicy.isHighDpiCar(resources.configuration.densityDpi)) return
+        val targetBarColor = uiContext.colorOf(R.color.deepal_surface)
+        val targetIsNight = isUiCurrentlyNight()
+        if (transition.previousBarColor == targetBarColor && transition.previousLightBars == !targetIsNight) return
+        window.statusBarColor = transition.previousBarColor
+        window.navigationBarColor = transition.previousBarColor
+        WindowCompat.getInsetsController(window, newHost)?.let { controller ->
+            controller.isAppearanceLightStatusBars = transition.previousLightBars
+            controller.isAppearanceLightNavigationBars = transition.previousLightBars
+        }
+        var barsAppearanceSwitched = false
+        val evaluator = ArgbEvaluator()
+        activeThemeSystemBarAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = MotionPolicy.DURATION_THEME_REVEAL_MS
+            interpolator = ToolboxMotion.THEME_REVEAL
+            addUpdateListener { anim ->
+                if (isFinishing || isDestroyed) {
+                    anim.cancel()
+                    return@addUpdateListener
+                }
+                val fraction = anim.animatedValue as Float
+                val color = evaluator.evaluate(fraction, transition.previousBarColor, targetBarColor) as Int
+                window.statusBarColor = color
+                window.navigationBarColor = color
+                if (!barsAppearanceSwitched && fraction >= 0.45f) {
+                    barsAppearanceSwitched = true
+                    WindowCompat.getInsetsController(window, newHost)?.let { controller ->
+                        controller.isAppearanceLightStatusBars = !targetIsNight
+                        controller.isAppearanceLightNavigationBars = !targetIsNight
+                    }
+                }
+            }
+            start()
+        }
+    }
+
+    private fun startThemeTransition(newHost: CoordinatorLayout, transition: ThemeTransitionSnapshot) {
+        val contentRoot = findViewById<ViewGroup>(android.R.id.content)
+        if (contentRoot == null) {
+            transition.bitmap.recycle()
+            return
+        }
+        val snapshotView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            setImageBitmap(transition.bitmap)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        activeThemeSnapshotView = snapshotView
+        activeThemeSnapshotBitmap = transition.bitmap
+
+        if (!transition.useCircularReveal) {
+            contentRoot.addView(
+                snapshotView,
+                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            )
+            startSystemBarTransition(newHost, transition)
+            startSnapshotCrossfade(snapshotView)
+            return
+        }
+
+        contentRoot.addView(
+            snapshotView,
+            0,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        val preDrawListener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (activeThemePreDrawListener === this) {
+                    activeThemePreDrawListener = null
+                    activeThemePreDrawHost = null
+                }
+                newHost.viewTreeObserver.removeOnPreDrawListener(this)
+                if (isFinishing || isDestroyed || activeThemeSnapshotView !== snapshotView || !newHost.isAttachedToWindow) {
+                    cleanupThemeTransition()
+                    return true
+                }
+                val width = newHost.width
+                val height = newHost.height
+                if (width <= 0 || height <= 0) {
+                    cleanupThemeTransition()
+                    return true
+                }
+                animateToolbarThemeButtonEntrance()
+                startSystemBarTransition(newHost, transition)
+                val cx = transition.revealCenterX.coerceIn(0f, width.toFloat())
+                val cy = transition.revealCenterY.coerceIn(0f, height.toFloat())
+                val startRadius = uiContext.dp(18f).toFloat()
+                val endRadius = MotionPolicy.circularRevealMaxRadius(width, height, cx, cy).coerceAtLeast(startRadius)
+                val revealStarted = runCatching {
+                    val reveal = ViewAnimationUtils.createCircularReveal(
+                        newHost,
+                        cx.roundToInt(),
+                        cy.roundToInt(),
+                        startRadius,
+                        endRadius
+                    ).apply {
+                        duration = MotionPolicy.DURATION_THEME_REVEAL_MS
+                        interpolator = ToolboxMotion.THEME_REVEAL
+                        addListener(object : AnimatorListenerAdapter() {
+                            private var finished = false
+
+                            override fun onAnimationEnd(animation: Animator) {
+                                if (finished) return
+                                finished = true
+                                if (activeThemeRevealAnimator === animation) {
+                                    activeThemeRevealAnimator = null
+                                    cleanupThemeTransition()
+                                }
+                            }
+
+                            override fun onAnimationCancel(animation: Animator) {
+                                if (finished) return
+                                finished = true
+                                if (activeThemeRevealAnimator === animation) {
+                                    activeThemeRevealAnimator = null
+                                    cleanupThemeTransition()
+                                }
+                            }
+                        })
+                    }
+                    activeThemeRevealAnimator = reveal
+                    reveal.start()
+                }.isSuccess
+                if (!revealStarted) {
+                    (snapshotView.parent as? ViewGroup)?.removeView(snapshotView)
+                    contentRoot.addView(
+                        snapshotView,
+                        ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    )
+                    startSnapshotCrossfade(snapshotView)
+                }
+                return true
+            }
+        }
+        activeThemePreDrawListener = preDrawListener
+        activeThemePreDrawHost = newHost
+        newHost.viewTreeObserver.addOnPreDrawListener(preDrawListener)
+    }
+
+    private fun startSnapshotCrossfade(snapshotView: ImageView) {
+        snapshotView.animate().cancel()
+        snapshotView.animate()
+            .alpha(0f)
+            .setDuration(MotionPolicy.DURATION_MEDIUM_MS)
+            .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
+            .withEndAction {
+                if (activeThemeSnapshotView === snapshotView) {
+                    cleanupThemeTransition()
+                }
+            }
+            .start()
+    }
+
+    private fun animateToolbarThemeButtonEntrance() {
+        val buttonView = toolbar.findViewById<View>(NIGHT_MODE_MENU_ID) ?: return
+        if (!buttonView.isAttachedToWindow || !ToolboxMotion.isMotionEnabled(uiContext)) return
+        buttonView.animate().cancel()
+        buttonView.scaleX = 0.68f
+        buttonView.scaleY = 0.68f
+        buttonView.rotation = -42f
+        buttonView.alpha = 0.6f
+        buttonView.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .rotation(0f)
+            .alpha(1f)
+            .setDuration(MotionPolicy.DURATION_THEME_ICON_MS)
+            .setInterpolator(ToolboxMotion.SPRING_RELEASE)
+            .start()
+    }
+
+    private fun animateNightModeButtonIconChange() {
+        val buttonView = toolbar.findViewById<View>(NIGHT_MODE_MENU_ID)
+        if (buttonView == null || !buttonView.isAttachedToWindow || !buttonView.isLaidOut || !ToolboxMotion.isMotionEnabled(uiContext)) {
+            updateNightModeMenuItem()
+            return
+        }
+        buttonView.animate().cancel()
+        buttonView.animate()
+            .scaleX(0.68f)
+            .scaleY(0.68f)
+            .rotation(28f)
+            .alpha(0.25f)
+            .setDuration(95L)
+            .setInterpolator(ToolboxMotion.EMPHASIZED_ACCELERATE)
+            .withEndAction {
+                if (isFinishing || isDestroyed) return@withEndAction
+                updateNightModeMenuItem()
+                if (!buttonView.isAttachedToWindow) {
+                    buttonView.scaleX = 1f
+                    buttonView.scaleY = 1f
+                    buttonView.rotation = 0f
+                    buttonView.alpha = 1f
+                    return@withEndAction
+                }
+                buttonView.rotation = -28f
+                buttonView.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .rotation(0f)
+                    .alpha(1f)
+                    .setDuration(MotionPolicy.DURATION_THEME_ICON_MS)
+                    .setInterpolator(ToolboxMotion.SPRING_RELEASE)
+                    .start()
+            }
+            .start()
+    }
+
+    private fun cancelThemeTransition() {
+        activeThemePreDrawListener?.let { listener ->
+            activeThemePreDrawHost?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
+        }
+        activeThemePreDrawListener = null
+        activeThemePreDrawHost = null
+        val reveal = activeThemeRevealAnimator
+        activeThemeRevealAnimator = null
+        reveal?.cancel()
+        val barAnim = activeThemeSystemBarAnimator
+        activeThemeSystemBarAnimator = null
+        barAnim?.cancel()
+        activeThemeSnapshotView?.animate()?.cancel()
+        cleanupThemeTransition()
+    }
+
+    private fun cleanupThemeTransition() {
+        val barAnim = activeThemeSystemBarAnimator
+        activeThemeSystemBarAnimator = null
+        barAnim?.cancel()
+        if (::snackbarHost.isInitialized && ::uiContext.isInitialized && !isFinishing && !isDestroyed) {
+            updateSystemBars(window, snackbarHost)
+        }
+        activeThemeSnapshotView?.let { view ->
+            (view.parent as? ViewGroup)?.removeView(view)
+        }
+        activeThemeSnapshotView = null
+        activeThemeSnapshotBitmap?.let { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        activeThemeSnapshotBitmap = null
+    }
+
+    private data class SidebarNavItem(
+        val destination: Int,
+        val container: View,
+        val titleView: MaterialTextView,
+        val subtitleView: MaterialTextView? = null,
+        val iconView: ImageView? = null,
+        val badgeContainer: FrameLayout? = null,
+        val badgeIcon: ImageView? = null
+    )
+
+    private data class ThemeTransitionSnapshot(
+        val bitmap: Bitmap,
+        val revealCenterX: Float,
+        val revealCenterY: Float,
+        val previousBarColor: Int,
+        val previousLightBars: Boolean,
+        val useCircularReveal: Boolean
+    )
 
     private fun updateSystemBars(window: Window, view: View) {
         val isNight = isUiCurrentlyNight()

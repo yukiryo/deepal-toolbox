@@ -24,6 +24,9 @@ import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.roundToLong
 
 enum class PageDirection {
@@ -42,6 +45,8 @@ object MotionPolicy {
     const val DURATION_PAGE_EXIT_MS = 160L
     const val DURATION_PAGE_ENTER_MS = 300L
     const val DURATION_SIDEBAR_MS = 280L
+    const val DURATION_THEME_REVEAL_MS = 420L
+    const val DURATION_THEME_ICON_MS = 280L
     const val STAGGER_STEP_MS = 26L
     const val MAX_STAGGER_ITEMS = 8
     const val MAX_STAGGER_DELAY_MS = 190L
@@ -91,6 +96,16 @@ object MotionPolicy {
         nowMs: Long,
         deadlineMs: Long
     ): Boolean = hasPending && deadlineMs > 0L && nowMs < deadlineMs
+
+    fun shouldAllowSidebarScroll(contentHeightPx: Int, viewportHeightPx: Int): Boolean =
+        viewportHeightPx > 0 && contentHeightPx > viewportHeightPx
+
+    fun circularRevealMaxRadius(widthPx: Int, heightPx: Int, centerX: Float, centerY: Float): Float {
+        if (widthPx <= 0 || heightPx <= 0) return 0f
+        val maxDx = max(abs(centerX), abs(widthPx.toFloat() - centerX))
+        val maxDy = max(abs(centerY), abs(heightPx.toFloat() - centerY))
+        return hypot(maxDx, maxDy)
+    }
 }
 
 object ToolboxMotion {
@@ -98,6 +113,7 @@ object ToolboxMotion {
     val EMPHASIZED_ACCELERATE: Interpolator = PathInterpolator(0.3f, 0.0f, 0.8f, 0.15f)
     val STANDARD: Interpolator = PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f)
     val SPRING_RELEASE: Interpolator = PathInterpolator(0.18f, 1.12f, 0.32f, 1.0f)
+    val THEME_REVEAL: Interpolator = PathInterpolator(0.32f, 0.0f, 0.18f, 1.0f)
 
     @Volatile
     private var lastLoggedProfile: String? = null
