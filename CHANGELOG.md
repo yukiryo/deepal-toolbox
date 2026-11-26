@@ -2,6 +2,32 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.18] - 2026-11-26
+
+### 修复与优化
+
+- **「应用自动缩放」与「强制锁定横屏」自动移除已卸载应用并展示普通提示条**：
+  - 修复自动缩放列表中存在已卸载应用时，点击「添加应用」、调整缩放比例或启用开关会因 `getApplicationInfo` 抛出 `NameNotFoundException` 而阻断保存的问题。
+  - `AutoScaleRules.kt` / `AutoScaleBridge.kt` / `AutoScaleController.kt`：新增纯逻辑过滤函数 `pruneInstalledRules` 与公开清理入口 `AutoScaleController.pruneUninstalledRules(context)`；改造 `configureRules`、`setRule`、`removeRule`、`setEnabled` 自动剔除已卸载旧规则（保留仍已安装但暂时被停用或无启动入口的规则），当列表变空时自动停用并同步调用 `ToolboxPreferences.setAutoScaleDesired(context, false)` 清除开机恢复意图（`setEnabled(true)` 清理后变空时提示 `原已保存的应用均已卸载，请重新添加应用`）；严格守住防误删红线，不在 1.2 秒后台轮询 `AutoScaleBridge.refresh()` 与 `BootRestoreService` 中自动删规则。
+  - `ForceLandscapeService.kt`：在 `LandscapePolicy` 新增同构纯逻辑函数 `pruneInstalledApps` 及运行态决策 `resolvePruneOutcome`，并在 `ForceLandscapeService.Companion` 新增 `pruneUninstalledSelection(context)`；发现已卸载应用时保持 `scope` 写回保留列表，指定应用模式（`scope == 1`）下列表清空时自动停用服务、非空且运行中时热更新目标包集合。
+  - `AppPickerDialog.kt` / `AutoScalePage.kt` / `ForceLandscapePage.kt`：新增纯函数 `formatPrunedAppsNotice(labels, autoStoppedNote)`；在页面进入、恢复前台（`RESUMED`）以及点击「添加应用」「选择应用」「启用/开启」时自动清理已卸载记录并同步刷新列表，移除时通过 `activity.showMessage` 展示一次普通提示条（空列表停用时附带 `列表为空，已自动停用`），同步写入 `ToolboxDiagnostics`（`autoscale` / `landscape` 模块 `prune_uninstalled` 与 `prune_notice`）脱敏日志。
+  - 补充 `AutoScaleRuntimeTest`（+3，共 18 项）、`AppPickerTest`（+3，共 11 项）与 `LandscapePolicyTest`（+2，共 5 项）宿主单元测试。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 12 套共 124/124 全部通过（`HudLyricsBridgeTest` 27、`AutoScaleRuntimeTest` 18、`UpdateManagerTest` 12、`ApkInstallerTest` 11、`AppPickerTest` 11、`PreferencesRuleTest` 10、`HudDisplayOptionsTest` 8、`MotionPolicyTest` 8、`ScalePolicyTest` 7、`LandscapePolicyTest` 5、`GitHubProxyTest` 4、`DiagnosticsTest` 3）。
+- `:app:lintVitalRelease`、`:app:assembleRelease` 零报错；`scripts\verify-android.ps1` 与包内容/DEX 核对全部通过（`dev.deepal.toolbox`、`versionCode=53`、`versionName=0.5.18`、minSdk 26 / targetSdk 36、正圆透明底自适应主图标与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、官方 v2/v3 签名 `CN=Deepal Toolbox`、DEX 包含 `pruneUninstalledRules`、`pruneUninstalledSelection`、`formatPrunedAppsNotice`、`pruneInstalledRules`、`pruneInstalledApps`）。
+- 正式包大小 `10,702,735` 字节，SHA256 `6ED0A1A2B68BAEC2B66E54DE5819D13FD1164F85372D6BBA6018E707A7436871`，已同步至 `outputs\深蓝工具箱-Android.apk` 与 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮 `0.5.18` 尚未运行 MuMu 模拟器实测（独立 ADB `5041` 下无在线设备）或深蓝 L06 实车验收；真实卸载应用后进入或切回前台的自动移除、普通提示条展示、列表清空自动停用、横屏运行中热更新、导出诊断日志以及既有 0.5.17 侧栏合并/按需滚动与日夜切换动画、0.5.16 更新直连重试、0.5.15 夜间模式持久化等真机/实车表现均待实机/实车验证。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,702,735 字节 | `6ED0A1A2B68BAEC2B66E54DE5819D13FD1164F85372D6BBA6018E707A7436871` |
+| `深蓝工具箱-使用说明.md` | 11,002 字节 | `42DF43549A644D72051F9DEE3778CF6DB085F71FFD3889B6985EDC581C255228` |
+| `深蓝工具箱-Android-对应源码.zip` | 见 outputs/SHA256.txt | 见 outputs/SHA256.txt |
+
 ## [0.5.17] - 2026-11-22
 
 ### 新增与优化
