@@ -36,6 +36,18 @@ data class LandscapeApp(
 )
 
 internal object LandscapePolicy {
+    enum class PruneServiceAction {
+        NONE,
+        STOP,
+        HOT_UPDATE
+    }
+
+    data class LandscapePruneOutcome(
+        val kept: List<LandscapeApp>,
+        val removed: List<LandscapeApp>,
+        val serviceAction: PruneServiceAction
+    )
+
     fun shouldApplyOverlay(
         scope: Int,
         overlayGranted: Boolean,
@@ -48,6 +60,36 @@ internal object LandscapePolicy {
         if (scope == 0) return true
         if (!usageGranted || targetPackages.isEmpty()) return false
         return !foregroundPackage.isNullOrBlank() && foregroundPackage in targetPackages
+    }
+
+    fun pruneInstalledApps(
+        apps: List<LandscapeApp>,
+        isInstalled: (String) -> Boolean
+    ): Pair<List<LandscapeApp>, List<LandscapeApp>> {
+        val kept = ArrayList<LandscapeApp>(apps.size)
+        val removed = ArrayList<LandscapeApp>()
+        for (app in apps) {
+            if (isInstalled(app.packageName)) kept.add(app) else removed.add(app)
+        }
+        return kept to removed
+    }
+
+    fun resolvePruneOutcome(
+        apps: List<LandscapeApp>,
+        scope: Int,
+        serviceRunning: Boolean,
+        desiredEnabled: Boolean,
+        isInstalled: (String) -> Boolean
+    ): LandscapePruneOutcome {
+        val (kept, removed) = pruneInstalledApps(apps, isInstalled)
+        val action = when {
+            removed.isEmpty() -> PruneServiceAction.NONE
+            scope != 1 -> PruneServiceAction.NONE
+            kept.isEmpty() && (serviceRunning || desiredEnabled) -> PruneServiceAction.STOP
+            kept.isNotEmpty() && serviceRunning -> PruneServiceAction.HOT_UPDATE
+            else -> PruneServiceAction.NONE
+        }
+        return LandscapePruneOutcome(kept = kept, removed = removed, serviceAction = action)
     }
 }
 
@@ -167,6 +209,65 @@ class ForceLandscapeService : Service() {
                 .distinctBy { it.first }
                 .sortedBy { it.second }
         }.getOrDefault(emptyList())
+
+        fun pruneUninstalledSelection(context: Context): List<LandscapeApp> {
+            val appContext = context.applicationContext
+            ToolboxDiagnostics.initialize(appContext)
+            return runCatching {
+                val prefs = ToolboxPreferences.landscape(appContext)
+                val apps = ToolboxPreferences.readLandscapeApps(prefs)
+                if (apps.isEmpty()) return@runCatching emptyList()
+                val scope = prefs.getInt("scope", 0)
+                val desiredEnabled = prefs.getBoolean("desiredEnabled", false)
+                val outcome = LandscapePolicy.resolvePruneOutcome(
+                    apps = apps,
+                    scope = scope,
+                    serviceRunning = running,
+                    desiredEnabled = desiredEnabled,
+                    isInstalled = { pkg ->
+                        runCatching { appContext.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
+                    }
+                )
+                if (outcome.removed.isEmpty()) return@runCatching emptyList()
+                val saved = ToolboxPreferences.setLandscapeSelection(appContext, scope, outcome.kept)
+                if (!saved) {
+                    ToolboxDiagnostics.event(
+                        "landscape",
+                        "prune_uninstalled",
+                        DiagnosticResult.FAILURE,
+                        "保存清理后的横屏应用列表失败；待移除数=${outcome.removed.size}"
+                    )
+                    return@runCatching emptyList()
+                }
+                val syncNote = when (outcome.serviceAction) {
+                    LandscapePolicy.PruneServiceAction.STOP -> {
+                        val stopped = stop(appContext)
+                        "空列表停用=$stopped"
+                    }
+                    LandscapePolicy.PruneServiceAction.HOT_UPDATE -> {
+                        val updated = start(
+                            context = appContext,
+                            scope = scope,
+                            targetPackages = outcome.kept.map { it.packageName },
+                            persist = false
+                        )
+                        "运行态热更新=$updated"
+                    }
+                    LandscapePolicy.PruneServiceAction.NONE -> "运行态同步=无需变更"
+                }
+                val removedPackages = outcome.removed.joinToString(",") { it.packageName }
+                ToolboxDiagnostics.event(
+                    "landscape",
+                    "prune_uninstalled",
+                    DiagnosticResult.SUCCESS,
+                    "已自动移除未安装横屏应用：移除数=${outcome.removed.size}；保留数=${outcome.kept.size}；" +
+                        "包名=$removedPackages；$syncNote"
+                )
+                outcome.removed
+            }.onFailure { error ->
+                ToolboxDiagnostics.eventChain("landscape", "prune_uninstalled", "清理未安装横屏应用失败", error)
+            }.getOrDefault(emptyList())
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

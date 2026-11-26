@@ -110,6 +110,26 @@ object AppPickerDialog {
     fun confirmButtonText(selectedCount: Int): String =
         if (selectedCount > 0) "确定（$selectedCount）" else "确定"
 
+    fun formatPrunedAppsNotice(labels: List<String>, autoStoppedNote: String? = null): String? {
+        val cleaned = labels.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        if (cleaned.isEmpty()) return null
+        val summary = when (cleaned.size) {
+            1 -> cleaned[0]
+            2 -> "${cleaned[0]}、${cleaned[1]}"
+            else -> "${cleaned[0]}、${cleaned[1]} 等 ${cleaned.size} 个"
+        }
+        val note = autoStoppedNote?.trim().orEmpty()
+        return if (note.isNotEmpty()) {
+            "已自动移除已卸载应用：$summary（$note）"
+        } else {
+            "已自动移除已卸载应用：$summary"
+        }
+    }
+
     fun create(
         context: Context,
         title: String,

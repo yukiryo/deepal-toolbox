@@ -440,6 +440,106 @@ class AutoScaleRuntimeTest {
         }
     }
 
+    @Test
+    fun pruneInstalledRulesSeparatesInstalledAndUninstalledPreservingOrder() {
+        val emptyResult = pruneInstalledRules(emptyList()) { true }
+        assertEquals(emptyList<AutoScaleRule>(), emptyResult.first)
+        assertEquals(emptyList<AutoScaleRule>(), emptyResult.second)
+
+        val rules = listOf(
+            AutoScaleRule("qa.app.keep1", "保留一", 125),
+            AutoScaleRule("qa.app.gone1", "已卸载一", 150),
+            AutoScaleRule("qa.app.disabled", "已停用但仍安装", 80),
+            AutoScaleRule("qa.app.gone2", "已卸载二", 75)
+        )
+        val installed = setOf("qa.app.keep1", "qa.app.disabled")
+        val (kept, removed) = pruneInstalledRules(rules) { it in installed }
+        assertEquals(
+            listOf(
+                AutoScaleRule("qa.app.keep1", "保留一", 125),
+                AutoScaleRule("qa.app.disabled", "已停用但仍安装", 80)
+            ),
+            kept
+        )
+        assertEquals(
+            listOf(
+                AutoScaleRule("qa.app.gone1", "已卸载一", 150),
+                AutoScaleRule("qa.app.gone2", "已卸载二", 75)
+            ),
+            removed
+        )
+
+        val (allKept, noneRemoved) = pruneInstalledRules(rules) { true }
+        assertEquals(rules, allKept)
+        assertTrue(noneRemoved.isEmpty())
+
+        val (noneKept, allRemoved) = pruneInstalledRules(rules) { false }
+        assertTrue(noneKept.isEmpty())
+        assertEquals(rules, allRemoved)
+    }
+
+    @Test
+    fun resolveAutoScalePruneOutcomeHandlesEmptyDisableAndPartialRetention() {
+        val rules = listOf(
+            AutoScaleRule("qa.app.a", "应用A", 120),
+            AutoScaleRule("qa.app.b", "应用B", 90)
+        )
+
+        val noChange = resolveAutoScalePruneOutcome(rules, currentEnabled = true) { true }
+        assertEquals(rules, noChange.kept)
+        assertTrue(noChange.removed.isEmpty())
+        assertTrue(noChange.nextEnabled)
+        assertFalse(noChange.shouldClearBootDesired)
+
+        val partialWhileEnabled = resolveAutoScalePruneOutcome(rules, currentEnabled = true) { it == "qa.app.b" }
+        assertEquals(listOf(rules[1]), partialWhileEnabled.kept)
+        assertEquals(listOf(rules[0]), partialWhileEnabled.removed)
+        assertTrue(partialWhileEnabled.nextEnabled)
+        assertFalse(partialWhileEnabled.shouldClearBootDesired)
+
+        val partialWhileDisabled = resolveAutoScalePruneOutcome(rules, currentEnabled = false) { it == "qa.app.b" }
+        assertEquals(listOf(rules[1]), partialWhileDisabled.kept)
+        assertEquals(listOf(rules[0]), partialWhileDisabled.removed)
+        assertFalse(partialWhileDisabled.nextEnabled)
+        assertFalse(partialWhileDisabled.shouldClearBootDesired)
+
+        val allRemovedWhileEnabled = resolveAutoScalePruneOutcome(rules, currentEnabled = true) { false }
+        assertTrue(allRemovedWhileEnabled.kept.isEmpty())
+        assertEquals(rules, allRemovedWhileEnabled.removed)
+        assertFalse(allRemovedWhileEnabled.nextEnabled)
+        assertTrue(allRemovedWhileEnabled.shouldClearBootDesired)
+
+        val allRemovedWhileDisabled = resolveAutoScalePruneOutcome(rules, currentEnabled = false) { false }
+        assertTrue(allRemovedWhileDisabled.kept.isEmpty())
+        assertEquals(rules, allRemovedWhileDisabled.removed)
+        assertFalse(allRemovedWhileDisabled.nextEnabled)
+        assertTrue(allRemovedWhileDisabled.shouldClearBootDesired)
+
+        val originallyEmpty = resolveAutoScalePruneOutcome(emptyList(), currentEnabled = false) { false }
+        assertTrue(originallyEmpty.kept.isEmpty())
+        assertTrue(originallyEmpty.removed.isEmpty())
+        assertFalse(originallyEmpty.nextEnabled)
+        assertFalse(originallyEmpty.shouldClearBootDesired)
+    }
+
+    @Test
+    fun autoScaleRulesFilterInstalledDropsMissingAndKeepsInstalled() {
+        val parsed = AutoScaleRules.parse(
+            "[{\"packageName\":\"qa.app.a\",\"appLabel\":\"应用A\",\"scalePercent\":150}," +
+                "{\"packageName\":\"qa.app.b\",\"appLabel\":\"应用B\",\"scalePercent\":75}]"
+        )
+        val (kept, removed) = parsed.filterInstalled { it == "qa.app.b" }
+        assertEquals(1, kept.values.size)
+        assertEquals("qa.app.b", kept.first()!!.packageName)
+        assertEquals(75, kept.first()!!.scalePercent)
+        assertEquals(1, removed.size)
+        assertEquals("qa.app.a", removed[0].packageName)
+
+        val (allDropped, droppedList) = parsed.filterInstalled { false }
+        assertTrue(allDropped.isEmpty())
+        assertEquals(2, droppedList.size)
+    }
+
     private fun feedbackCase(
         connected: Boolean,
         acknowledged: Boolean,

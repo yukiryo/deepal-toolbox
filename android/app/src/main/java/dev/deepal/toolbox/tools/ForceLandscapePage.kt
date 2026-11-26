@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
@@ -245,19 +246,58 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         overlayGranted = Settings.canDrawOverlays(activity)
         usageGranted = ForceLandscapeService.usageGranted(activity)
         val prefs = ToolboxPreferences.landscape(activity)
+        selectedScope = prefs.getInt("scope", 0).let { if (it == 1) 1 else 0 }
+        selectedApps = ToolboxPreferences.readLandscapeApps(prefs)
         enabled = prefs.getBoolean("desiredEnabled", false)
+    }
+
+    private suspend fun pruneUninstalledAndNotify(): Boolean {
+        val appContext = activity.applicationContext
+        val (wasScope, wasActive, removed) = withContext(Dispatchers.IO) {
+            val prefs = ToolboxPreferences.landscape(appContext)
+            val scopeBefore = prefs.getInt("scope", 0)
+            val activeBefore = prefs.getBoolean("desiredEnabled", false) || ForceLandscapeService.running
+            Triple(scopeBefore, activeBefore, ForceLandscapeService.pruneUninstalledSelection(appContext))
+        }
+        if (removed.isEmpty() || disposed) return false
+        logAction("landscape", "prune_notice", "界面同步移除未安装应用：${removed.size} 个", DiagnosticResult.SUCCESS)
+        readState()
+        updateControls()
+        val autoStoppedNote = if (wasScope == 1 && wasActive && selectedApps.isEmpty() && !enabled) {
+            "列表为空，已自动停用"
+        } else {
+            null
+        }
+        val labels = removed.map { it.label.ifBlank { it.packageName } }
+        AppPickerDialog.formatPrunedAppsNotice(labels, autoStoppedNote)?.let { notice ->
+            activity.showMessage(notice)
+        }
+        return true
     }
 
     private fun startPolling() {
         pollJob?.cancel()
         pollJob = scope.launch {
-            while (true) {
-                delay(1000)
-                if (disposed) break
-                if (!isBusy) {
-                    readState()
-                    updateControls()
+            var initialCheckDone = false
+            while (!disposed) {
+                if (initialCheckDone) {
+                    delay(1000)
+                    if (disposed) break
                 }
+                if (!isBusy) {
+                    val shouldPrune = !initialCheckDone ||
+                        activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    val pruned = if (shouldPrune) {
+                        pruneUninstalledAndNotify()
+                    } else {
+                        false
+                    }
+                    if (!pruned && initialCheckDone && !disposed && !isBusy) {
+                        readState()
+                        updateControls()
+                    }
+                }
+                initialCheckDone = true
             }
         }
     }
@@ -271,6 +311,15 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             var dialogToShow: AlertDialog? = null
             var showGeneration = requestedGeneration
             try {
+                try {
+                    pruneUninstalledAndNotify()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    logResult("landscape", "prune_notice", "选择应用前清理已卸载应用", Result.failure<Unit>(error))
+                }
+                if (disposed || requestedGeneration != dialogGeneration) return@launch
+                readState()
                 val apps = withContext(Dispatchers.IO) { ForceLandscapeService.launchableApps(activity) }
                 if (disposed || requestedGeneration != dialogGeneration) return@launch
                 if (apps.isEmpty()) {
@@ -535,6 +584,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun toggleService() {
+        if (disposed || isBusy) return
         val next = !enabled
         if (next && !overlayGranted) {
             actionError = "请先允许显示在其他应用上层，再开启横屏锁定。"
@@ -549,37 +599,56 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         isBusy = true
         updateControls()
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (next) {
-                        val targetPackages = if (selectedScope == 1) selectedApps.map { it.packageName } else emptyList()
-                        val started = ForceLandscapeService.start(
-                            context = activity,
-                            scope = selectedScope,
-                            targetPackages = targetPackages,
-                            persist = true
-                        )
-                        if (!started) throw IllegalStateException("横屏服务未能启动，请检查权限后重试。")
-                    } else {
-                        val stopped = ForceLandscapeService.stop(activity)
-                        if (!stopped) throw IllegalStateException("停止横屏服务失败，请重试。")
+            try {
+                if (next && selectedScope == 1) {
+                    val pruned = pruneUninstalledAndNotify()
+                    if (disposed) return@launch
+                    readState()
+                    if (selectedApps.isEmpty()) {
+                        actionError = if (pruned) {
+                            "原已选择的应用均已卸载，请重新选择应用。"
+                        } else {
+                            "请先选择要自动横屏的应用。"
+                        }
+                        return@launch
                     }
                 }
-            }
-            logResult("landscape", "service", if (next) "开启横屏锁定" else "停用并恢复", result)
-            result.fold(
-                onSuccess = {
-                    actionError = null
-                    ToolboxPreferences.setLandscapeEnabled(activity, next)
-                    enabled = next
-                },
-                onFailure = { err ->
-                    actionError = err.message ?: "横屏状态切换失败，请重试。"
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (next) {
+                            val targetPackages = if (selectedScope == 1) selectedApps.map { it.packageName } else emptyList()
+                            val started = ForceLandscapeService.start(
+                                context = activity,
+                                scope = selectedScope,
+                                targetPackages = targetPackages,
+                                persist = true
+                            )
+                            if (!started) throw IllegalStateException("横屏服务未能启动，请检查权限后重试。")
+                        } else {
+                            val stopped = ForceLandscapeService.stop(activity)
+                            if (!stopped) throw IllegalStateException("停止横屏服务失败，请重试。")
+                        }
+                    }
                 }
-            )
-            isBusy = false
-            readState()
-            updateControls()
+                if (disposed) return@launch
+                logResult("landscape", "service", if (next) "开启横屏锁定" else "停用并恢复", result)
+                result.fold(
+                    onSuccess = {
+                        actionError = null
+                        ToolboxPreferences.setLandscapeEnabled(activity, next)
+                        enabled = next
+                    },
+                    onFailure = { err ->
+                        actionError = err.message ?: "横屏状态切换失败，请重试。"
+                    }
+                )
+            } finally {
+                if (!disposed) {
+                    isBusy = false
+                    readState()
+                    updateControls()
+                }
+            }
         }
     }
 

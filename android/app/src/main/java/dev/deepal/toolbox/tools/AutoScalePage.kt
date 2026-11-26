@@ -6,6 +6,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
+import androidx.lifecycle.Lifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
@@ -395,22 +396,32 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             while (!disposed) {
                 val requestedEpoch = operationEpoch
                 if (!isBusy) {
-                    val snapshot = withContext(Dispatchers.IO) {
-                        runCatching {
-                            AutoScaleController.state(activity.applicationContext) to
-                                ShizukuGateway.state(activity.applicationContext)
-                        }
+                    val pruned = if (
+                        activeSliderDrags == 0 &&
+                        (!receivedState || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                    ) {
+                        pruneUninstalledAndNotify()
+                    } else {
+                        false
                     }
-                    snapshot.fold(
-                        onSuccess = { (nextState, nextShizuku) ->
-                            if (!disposed && !isBusy && requestedEpoch == operationEpoch) {
-                                applyState(nextState, nextShizuku)
+                    if (!pruned && !disposed && !isBusy && requestedEpoch == operationEpoch) {
+                        val snapshot = withContext(Dispatchers.IO) {
+                            runCatching {
+                                AutoScaleController.state(activity.applicationContext) to
+                                    ShizukuGateway.state(activity.applicationContext)
                             }
-                        },
-                        onFailure = { error ->
-                            logResult(MODULE, "poll", "读取自动缩放状态", Result.failure<Unit>(error))
                         }
-                    )
+                        snapshot.fold(
+                            onSuccess = { (nextState, nextShizuku) ->
+                                if (!disposed && !isBusy && requestedEpoch == operationEpoch) {
+                                    applyState(nextState, nextShizuku)
+                                }
+                            },
+                            onFailure = { error ->
+                                logResult(MODULE, "poll", "读取自动缩放状态", Result.failure<Unit>(error))
+                            }
+                        )
+                    }
                 }
                 delay(POLL_INTERVAL_MS)
             }
@@ -442,6 +453,14 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         runOperation("添加应用", "apps") {
             requirePlatform()
             val requestedGeneration = dialogGeneration
+            try {
+                pruneUninstalledAndNotify()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                logResult(MODULE, "prune_notice", "添加应用前清理已卸载规则", Result.failure<Unit>(error))
+            }
+            if (disposed || requestedGeneration != dialogGeneration) return@runOperation
             val found = withContext(Dispatchers.IO) {
                 AutoScaleController.launchableApps(activity.applicationContext)
             }
@@ -546,8 +565,12 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         logAction(MODULE, "enable", "点击启用自动缩放", DiagnosticResult.START)
         runOperation("启用自动缩放", "enable") {
             requirePlatform()
+            val pruned = pruneUninstalledAndNotify()
             val current = readCurrentState()
             if (current.rules.isEmpty()) {
+                if (pruned) {
+                    throw IllegalStateException("原已保存的应用均已卸载，请重新添加应用")
+                }
                 throw IllegalStateException("请先添加应用并保存缩放比例。")
             }
             if (!current.supported) {
@@ -614,6 +637,41 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             refreshStateAfterOperation()
             logAction(MODULE, "restore", "立即恢复", DiagnosticResult.SUCCESS)
         }
+    }
+
+    private suspend fun pruneUninstalledAndNotify(): Boolean {
+        val appContext = activity.applicationContext
+        val (wasEnabledOrDesired, removed) = withContext(Dispatchers.IO) {
+            val enabledBefore = ToolboxPreferences.autoScale(appContext).getBoolean("enabled", false) ||
+                ToolboxPreferences.autoScaleBootDesired(appContext)
+            enabledBefore to AutoScaleController.pruneUninstalledRules(appContext)
+        }
+        if (removed.isEmpty() || disposed) return false
+        logAction(MODULE, "prune_notice", "界面同步移除未安装应用：${removed.size} 个", DiagnosticResult.SUCCESS)
+        val refreshed = withContext(Dispatchers.IO) {
+            runCatching {
+                AutoScaleController.state(appContext) to ShizukuGateway.state(appContext)
+            }
+        }
+        if (disposed) return true
+        refreshed.fold(
+            onSuccess = { (nextState, nextShizuku) ->
+                applyState(nextState, nextShizuku)
+            },
+            onFailure = { error ->
+                logResult(MODULE, "prune_notice", "读取清理后自动缩放状态", Result.failure<Unit>(error))
+            }
+        )
+        val autoStoppedNote = if (wasEnabledOrDesired && state.rules.isEmpty() && !state.enabled && !bootDesired()) {
+            "列表为空，已自动停用"
+        } else {
+            null
+        }
+        val labels = removed.map { it.label.ifBlank { it.packageName } }
+        AppPickerDialog.formatPrunedAppsNotice(labels, autoStoppedNote)?.let { notice ->
+            activity.showMessage(notice)
+        }
+        return true
     }
 
     private suspend fun readCurrentState(): AutoScaleState {

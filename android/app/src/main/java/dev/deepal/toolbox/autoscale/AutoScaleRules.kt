@@ -90,6 +90,15 @@ internal class AutoScaleRules private constructor(val values: List<Rule>) {
         return null
     }
 
+    fun filterInstalled(isInstalled: (String) -> Boolean): Pair<AutoScaleRules, List<Rule>> {
+        val kept = ArrayList<Rule>(values.size)
+        val removed = ArrayList<Rule>()
+        for (rule in values) {
+            if (isInstalled(rule.packageName)) kept.add(rule) else removed.add(rule)
+        }
+        return AutoScaleRules(kept) to removed
+    }
+
     fun json(): JSONArray {
         val array = JSONArray()
         for (rule in values) {

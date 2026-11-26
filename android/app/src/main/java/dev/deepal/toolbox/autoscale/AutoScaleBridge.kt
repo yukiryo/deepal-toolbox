@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.SharedPreferences
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.Binder
@@ -15,7 +14,9 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.RemoteException
 import android.os.SystemClock
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.prefs.ToolboxPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
@@ -608,24 +609,65 @@ object AutoScaleBridge {
         }
     }
 
+    internal fun readRules(c: Context): List<AutoScaleRule> {
+        ensure(c)
+        val snapshot = settings()
+        return AutoScaleRules.parse(snapshot.rulesJson).values.map {
+            AutoScaleRule(it.packageName, it.appLabel, it.scalePercent)
+        }
+    }
+
+    internal fun prunePersistedRules(c: Context, removedPackages: Set<String>): AutoScalePruneOutcome {
+        ensure(c)
+        if (removedPackages.isEmpty()) {
+            val current = readRules(c)
+            val enabled = settings().enabled
+            return AutoScalePruneOutcome(current, emptyList(), enabled && current.isNotEmpty(), false)
+        }
+        val outcome: AutoScalePruneOutcome
+        val newRevision = UUID.randomUUID().toString()
+        synchronized(LOCK) {
+            val snapshot = settings()
+            val current = AutoScaleRules.parse(snapshot.rulesJson).values.map {
+                AutoScaleRule(it.packageName, it.appLabel, it.scalePercent)
+            }
+            outcome = resolveAutoScalePruneOutcome(
+                rules = current,
+                currentEnabled = snapshot.enabled,
+                isInstalled = { pkg -> pkg !in removedPackages }
+            )
+            if (outcome.removed.isEmpty()) return outcome
+            val keptRules = AutoScaleRules.parse(ToolboxPreferences.rulesToJson(outcome.kept))
+            val first = keptRules.first()
+            val preferences = store()
+            preferences.edit()
+                .putString("rulesJson", keptRules.json().toString())
+                .putString("packageName", first?.packageName ?: "")
+                .putString("appLabel", first?.appLabel ?: "")
+                .putInt("scalePercent", first?.scalePercent ?: 100)
+                .putBoolean("enabled", outcome.nextEnabled)
+                .putString("revision", newRevision)
+                .apply()
+            if (snapshot.enabled && !outcome.nextEnabled) {
+                restoreRevision = newRevision
+            }
+        }
+        worker.execute { refresh() }
+        return outcome
+    }
+
     fun configureRules(c: Context, rulesJson: String, enabled: Boolean): String {
         ensure(c)
         event("configure_request", "enabled=$enabled")
         try {
-            val rules = AutoScaleRules.parse(rulesJson)
-            rules.rejectOwner(c.packageName)
+            val parsed = AutoScaleRules.parse(rulesJson)
+            parsed.rejectOwner(c.packageName)
+            val app = context ?: c.applicationContext
+            val (rules, removed) = parsed.filterInstalled { pkg -> isPackageInstalled(app, pkg) }
             val requestedEnabled = enabled && !rules.isEmpty()
             if (requestedEnabled) {
                 if (Build.VERSION.SDK_INT < 34) {
                     throw IllegalStateException("需要 Android 14 或更高版本")
-                }
-                for (rule in rules.values) {
-                    val appInfo: ApplicationInfo = c.packageManager.getApplicationInfo(rule.packageName, 0)
-                    if (!appInfo.enabled ||
-                        c.packageManager.getLaunchIntentForPackage(rule.packageName) == null
-                    ) {
-                        throw IllegalArgumentException("目标应用不可启动：" + rule.appLabel)
-                    }
                 }
                 if (!Shizuku.pingBinder() ||
                     Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
@@ -635,7 +677,9 @@ object AutoScaleBridge {
             }
             val first = rules.first()
             val preferences = store()
+            val newRevision = UUID.randomUUID().toString()
             synchronized(LOCK) {
+                val wasEnabled = preferences.getBoolean("enabled", false)
                 preferences.edit()
                     .putString("rulesJson", rules.json().toString())
                     .putString("packageName", first?.packageName ?: "")
@@ -646,12 +690,28 @@ object AutoScaleBridge {
                         "pendingRestore",
                         preferences.getBoolean("pendingRestore", false) || requestedEnabled
                     )
-                    .putString("revision", UUID.randomUUID().toString())
+                    .putString("revision", newRevision)
                     .apply()
+                if (wasEnabled && !requestedEnabled) {
+                    restoreRevision = newRevision
+                }
+            }
+            if (removed.isNotEmpty()) {
+                val emptyDisabled = rules.isEmpty()
+                if (emptyDisabled) {
+                    ToolboxPreferences.setAutoScaleDesired(app, false)
+                }
+                ToolboxDiagnostics.event(
+                    "autoscale",
+                    "prune_uninstalled",
+                    DiagnosticResult.SUCCESS,
+                    "保存配置时已自动移除未安装应用：移除数=${removed.size}；保留数=${rules.values.size}；" +
+                        "包名=${removed.joinToString(",") { it.packageName }}；空列表停用=$emptyDisabled"
+                )
             }
             event(
                 "configure_saved",
-                "revision=" + shortRevision(preferences.getString("revision", ""))
+                "revision=" + shortRevision(newRevision)
             )
             lastError = ""
             worker.execute { refresh() }

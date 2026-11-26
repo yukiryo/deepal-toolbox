@@ -5,6 +5,7 @@ import dev.deepal.toolbox.ui.AppMultiSelectionState
 import dev.deepal.toolbox.ui.AppPickerDialog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -114,5 +115,59 @@ class AppPickerTest {
             AppPickerDialog.formatStatusText(5, 1, "网易", 2, multiSelect = true)
         )
         assertEquals("确定（2）", AppPickerDialog.confirmButtonText(2))
+    }
+
+    @Test
+    fun formatPrunedAppsNoticeReturnsNullWhenEmptyOrBlank() {
+        assertNull(AppPickerDialog.formatPrunedAppsNotice(emptyList()))
+        assertNull(AppPickerDialog.formatPrunedAppsNotice(listOf("", "   ", "\t"), "列表为空，已自动停用"))
+    }
+
+    @Test
+    fun formatPrunedAppsNoticeFormatsSingleTwoAndManyApps() {
+        assertEquals(
+            "已自动移除已卸载应用：QQ音乐",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("QQ音乐"))
+        )
+        assertEquals(
+            "已自动移除已卸载应用：QQ音乐、网易云音乐",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("QQ音乐", "网易云音乐"))
+        )
+        assertEquals(
+            "已自动移除已卸载应用：QQ音乐、网易云音乐 等 3 个",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("QQ音乐", "网易云音乐", "酷狗音乐"))
+        )
+        assertEquals(
+            "已自动移除已卸载应用：QQ音乐、网易云音乐 等 4 个",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("QQ音乐", "网易云音乐", "酷狗音乐", "高德地图车机版"))
+        )
+    }
+
+    @Test
+    fun formatPrunedAppsNoticeTrimsDeduplicatesAndAppendsStopNote() {
+        assertEquals(
+            "已自动移除已卸载应用：QQ音乐、网易云音乐",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("  QQ音乐 ", "", "  ", "QQ音乐", " 网易云音乐", "网易云音乐  "))
+        )
+        assertEquals(
+            "已自动移除已卸载应用：高德地图",
+            AppPickerDialog.formatPrunedAppsNotice(listOf(" 高德地图 ", "高德地图"))
+        )
+        assertEquals(
+            "已自动移除已卸载应用：A、B 等 3 个",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("A", " A ", "B", "", "C", "B"))
+        )
+        assertEquals(
+            "已自动移除已卸载应用：QQ音乐（列表为空，已自动停用）",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("QQ音乐"), "列表为空，已自动停用")
+        )
+        assertEquals(
+            "已自动移除已卸载应用：QQ音乐、网易云音乐 等 3 个（列表为空，已自动停用）",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("QQ音乐", "网易云音乐", "酷狗音乐"), " 列表为空，已自动停用 ")
+        )
+        assertEquals(
+            "已自动移除已卸载应用：QQ音乐",
+            AppPickerDialog.formatPrunedAppsNotice(listOf("QQ音乐"), "   ")
+        )
     }
 }

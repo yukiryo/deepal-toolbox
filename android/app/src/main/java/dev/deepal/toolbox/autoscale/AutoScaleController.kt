@@ -15,6 +15,46 @@ data class AutoScaleRule(
     val percent: Int
 )
 
+fun pruneInstalledRules(
+    rules: List<AutoScaleRule>,
+    isInstalled: (String) -> Boolean
+): Pair<List<AutoScaleRule>, List<AutoScaleRule>> {
+    val kept = ArrayList<AutoScaleRule>(rules.size)
+    val removed = ArrayList<AutoScaleRule>()
+    for (rule in rules) {
+        if (isInstalled(rule.packageName)) kept.add(rule) else removed.add(rule)
+    }
+    return kept to removed
+}
+
+internal data class AutoScalePruneOutcome(
+    val kept: List<AutoScaleRule>,
+    val removed: List<AutoScaleRule>,
+    val nextEnabled: Boolean,
+    val shouldClearBootDesired: Boolean
+)
+
+internal fun resolveAutoScalePruneOutcome(
+    rules: List<AutoScaleRule>,
+    currentEnabled: Boolean,
+    isInstalled: (String) -> Boolean
+): AutoScalePruneOutcome {
+    val (kept, removed) = pruneInstalledRules(rules, isInstalled)
+    val nextEnabled = currentEnabled && kept.isNotEmpty()
+    val shouldClearBootDesired = removed.isNotEmpty() && kept.isEmpty()
+    return AutoScalePruneOutcome(
+        kept = kept,
+        removed = removed,
+        nextEnabled = nextEnabled,
+        shouldClearBootDesired = shouldClearBootDesired
+    )
+}
+
+internal fun isPackageInstalled(context: Context, packageName: String): Boolean =
+    runCatching {
+        context.packageManager.getApplicationInfo(packageName, 0)
+    }.isSuccess
+
 data class AutoScaleState(
     val supported: Boolean,
     val enabled: Boolean,
@@ -68,43 +108,147 @@ object AutoScaleController {
         ToolboxDiagnostics.eventChain(MODULE, "apps", "读取可添加应用失败", error)
     }.getOrDefault(emptyList())
 
+    fun pruneUninstalledRules(context: Context): List<AutoScaleRule> {
+        val appContext = context.applicationContext
+        ToolboxDiagnostics.initialize(appContext)
+        return runCatching {
+            val currentRules = AutoScaleBridge.readRules(appContext)
+            if (currentRules.isEmpty()) return@runCatching emptyList()
+            val (_, removed) = pruneInstalledRules(currentRules) { pkg ->
+                isPackageInstalled(appContext, pkg)
+            }
+            if (removed.isEmpty()) return@runCatching emptyList()
+            val removedPackages = removed.map(AutoScaleRule::packageName).toSet()
+            val persisted = AutoScaleBridge.prunePersistedRules(appContext, removedPackages)
+            if (persisted.removed.isEmpty()) return@runCatching emptyList()
+            if (persisted.shouldClearBootDesired) {
+                ToolboxPreferences.setAutoScaleDesired(appContext, false)
+            }
+            logPrunedRules(
+                removed = persisted.removed,
+                keptCount = persisted.kept.size,
+                disabledByEmpty = persisted.shouldClearBootDesired
+            )
+            persisted.removed
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain(MODULE, "prune_uninstalled", "清理未安装自动缩放应用失败", error)
+        }.getOrDefault(emptyList())
+    }
+
     fun setRule(context: Context, packageName: String, label: String, percent: Int): Result<Unit> = runCatching {
         require(packageName.isNotBlank()) { "请选择要缩放的应用" }
         require(packageName != context.packageName) { "不能缩放工具箱自己" }
         require(percent in 25..200) { "缩放比例需要在 25%–200%" }
-        val current = state(context)
-        val rules = current.rules.toMutableList()
+        val appContext = context.applicationContext
+        val current = state(appContext)
+        val (keptExisting, removedExisting) = pruneInstalledRules(current.rules) { pkg ->
+            isPackageInstalled(appContext, pkg)
+        }
+        if (!isPackageInstalled(appContext, packageName)) {
+            if (removedExisting.isNotEmpty()) {
+                val persisted = AutoScaleBridge.prunePersistedRules(
+                    appContext,
+                    removedExisting.map(AutoScaleRule::packageName).toSet()
+                )
+                if (persisted.shouldClearBootDesired) {
+                    ToolboxPreferences.setAutoScaleDesired(appContext, false)
+                }
+                if (persisted.removed.isNotEmpty()) {
+                    logPrunedRules(
+                        removed = persisted.removed,
+                        keptCount = persisted.kept.size,
+                        disabledByEmpty = persisted.shouldClearBootDesired
+                    )
+                }
+            }
+            throw IllegalStateException("该应用已卸载，已从列表自动移除")
+        }
+        val rules = keptExisting.toMutableList()
         val index = rules.indexOfFirst { it.packageName == packageName }
         val rule = AutoScaleRule(packageName, label.ifBlank { packageName }, percent)
         if (index >= 0) rules[index] = rule else rules.add(rule)
-        val next = applyRules(context, rules, current.enabled)
+        val next = applyRules(appContext, rules, current.enabled)
         if (next.error.isNotBlank()) throw IllegalStateException(next.error)
         if (current.enabled && !next.enabled) {
             throw IllegalStateException(next.status.ifBlank { "自动缩放未能保持启用，请重试。" })
+        }
+        if (removedExisting.isNotEmpty()) {
+            logPrunedRules(
+                removed = removedExisting,
+                keptCount = rules.size,
+                disabledByEmpty = false
+            )
         }
     }.onFailure { error ->
         ToolboxDiagnostics.eventChain(MODULE, "rule", "保存缩放规则失败", error)
     }
 
     fun removeRule(context: Context, packageName: String): Result<Unit> = runCatching {
-        val current = state(context)
-        val rules = current.rules.filterNot { it.packageName == packageName }
-        val next = applyRules(context, rules, current.enabled && rules.isNotEmpty())
+        val appContext = context.applicationContext
+        val current = state(appContext)
+        val remaining = current.rules.filterNot { it.packageName == packageName }
+        val (kept, removedUninstalled) = pruneInstalledRules(remaining) { pkg ->
+            isPackageInstalled(appContext, pkg)
+        }
+        val next = applyRules(appContext, kept, current.enabled && kept.isNotEmpty())
         if (next.error.isNotBlank()) throw IllegalStateException(next.error)
+        if (kept.isEmpty()) {
+            ToolboxPreferences.setAutoScaleDesired(appContext, false)
+        }
+        if (removedUninstalled.isNotEmpty()) {
+            logPrunedRules(
+                removed = removedUninstalled,
+                keptCount = kept.size,
+                disabledByEmpty = kept.isEmpty()
+            )
+        }
     }.onFailure { error ->
         ToolboxDiagnostics.eventChain(MODULE, "rule_remove", "移除缩放规则失败", error)
     }
 
     fun setEnabled(context: Context, enabled: Boolean): Result<Unit> = runCatching {
-        val current = state(context)
+        val appContext = context.applicationContext
+        val current = state(appContext)
         if (enabled) {
             require(Build.VERSION.SDK_INT >= 34) { "需要 Android 14 或更高版本" }
             require(current.rules.isNotEmpty()) { "请先添加至少一个应用" }
         }
-        val next = applyRules(context, current.rules, enabled)
+        val (kept, removed) = pruneInstalledRules(current.rules) { pkg ->
+            isPackageInstalled(appContext, pkg)
+        }
+        if (enabled && kept.isEmpty()) {
+            if (removed.isNotEmpty()) {
+                val persisted = AutoScaleBridge.prunePersistedRules(
+                    appContext,
+                    removed.map(AutoScaleRule::packageName).toSet()
+                )
+                ToolboxPreferences.setAutoScaleDesired(appContext, false)
+                if (persisted.removed.isNotEmpty()) {
+                    logPrunedRules(
+                        removed = persisted.removed,
+                        keptCount = persisted.kept.size,
+                        disabledByEmpty = true
+                    )
+                }
+            } else {
+                ToolboxPreferences.setAutoScaleDesired(appContext, false)
+            }
+            throw IllegalStateException("原已保存的应用均已卸载，请重新添加应用")
+        }
+        val next = applyRules(appContext, kept, enabled && kept.isNotEmpty())
         if (next.error.isNotBlank()) throw IllegalStateException(next.error)
         if (enabled && !next.enabled) {
             throw IllegalStateException(next.status.ifBlank { "自动缩放未启用，请检查 Shizuku 后重试。" })
+        }
+        if (removed.isNotEmpty()) {
+            if (kept.isEmpty()) {
+                ToolboxPreferences.setAutoScaleDesired(appContext, false)
+            }
+            logPrunedRules(
+                removed = removed,
+                keptCount = kept.size,
+                disabledByEmpty = kept.isEmpty()
+            )
         }
         ToolboxDiagnostics.event(
             MODULE, "enabled", DiagnosticResult.SUCCESS,
@@ -172,6 +316,16 @@ object AutoScaleController {
 
     private fun rulesJson(rules: List<AutoScaleRule>): String =
         ToolboxPreferences.rulesToJson(rules)
+
+    private fun logPrunedRules(removed: List<AutoScaleRule>, keptCount: Int, disabledByEmpty: Boolean) {
+        val packages = removed.joinToString(",") { it.packageName }
+        ToolboxDiagnostics.event(
+            MODULE,
+            "prune_uninstalled",
+            DiagnosticResult.SUCCESS,
+            "已自动移除未安装应用：移除数=${removed.size}；保留数=$keptCount；包名=$packages；空列表停用=$disabledByEmpty"
+        )
+    }
 
     private fun readSavedRules(context: Context): List<AutoScaleRule> =
         ToolboxPreferences.readAutoScaleRules(ToolboxPreferences.autoScale(context))
