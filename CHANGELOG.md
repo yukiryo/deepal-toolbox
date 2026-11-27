@@ -2,6 +2,32 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.19] - 2026-11-27
+
+### 新增与优化
+
+- **「HUD 歌词桥」新增歌词来源选择、延迟测速与全链路防卡住刷新（含断网保底）**：
+  - `HudDisplayOptions.kt` / `HudLyricsSettings.kt` / `HudLyricsBridge.kt` / `HudGateway.kt`：新增公开契约 `HudLyricSources`（支持 `auto`「自动选择（推荐）」及 `netease`「网易云音乐」、`qq`「QQ 音乐」、`kugou`「酷狗音乐」、`lrclib`「LRCLIB」），新增 `preferredSource` 与 `sourceLatencies` 持久化读写及 `setPreferredSource`、`refresh`、`testSourceLatencies` 公开接口，并全部接入 `ToolboxDiagnostics`（`hud-lyrics` 模块 `preferred_source` / `refresh` / `speed_test` 阶段）脱敏日志。
+  - `CatalogLyrics.kt` / `LyricProvider.kt`：补齐 `lrclib -> "LRCLIB"` 标签并暴露浏览器 UA；新增 `probeLatencies` 对 4 个在线歌词源并发执行轻量 HTTP GET 延迟探测，重构 `fetch` 为基于 `providerStages` 的分阶段优先与自动回退（指定单源未命中同步歌词、超时或报错时自动回退其余来源兜底），各单一来源按源 `cacheKey` 隔离内存与本地缓存，回退命中的歌词不污染原选定来源的磁盘缓存文件。
+  - `DsiController.kt` / `HudLyricEngine.kt` / `HudLyricsService.kt`：新增 `forceReconnect()`、`update(..., forceSend = true)`、`onPreferredSourceChanged`、`refreshNow()` 与 `shouldPreserveFallbackLyrics`；切源后立即按新来源重新匹配当前曲目；刷新时一键重注册媒体会话监听、重置重连车机 HUD 通道与焦点、重读最新播放进度恢复滚动并跳过缓存重搜，若弱网/断网导致重搜失败且当前曲目刷新前已有可用歌词，自动保留已有缓存歌词保底显示。
+  - `HudLyricsPage.kt`：在右栏顶部新增「歌词来源」卡片（进页静默自动并发测速一次、支持手动点击「测速」、防 1 秒轮询重建闪烁、以及「歌词来源」「纯音乐显示」「未匹配显示」三下拉框展开互斥），在左栏「正在播放」右上角新增紧凑「刷新」按钮，并抽离纯逻辑策略 `HudLyricsPagePolicy`。
+  - 补充 `HudDisplayOptionsTest`（+4，共 12 项）、`HudLyricsBridgeTest`（+5，共 32 项）与 `HudLyricsPagePolicyTest`（新增 4 项）宿主单元测试。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 13 套共 137/137 全部通过（`HudLyricsBridgeTest` 32、`AutoScaleRuntimeTest` 18、`UpdateManagerTest` 12、`HudDisplayOptionsTest` 12、`ApkInstallerTest` 11、`AppPickerTest` 11、`PreferencesRuleTest` 10、`MotionPolicyTest` 8、`ScalePolicyTest` 7、`LandscapePolicyTest` 5、`GitHubProxyTest` 4、`HudLyricsPagePolicyTest` 4、`DiagnosticsTest` 3）。
+- `:app:lintVitalRelease`、`:app:assembleRelease` 零报错；`scripts\verify-android.ps1` 与包内容/DEX 核对全部通过（`dev.deepal.toolbox`、`versionCode=54`、`versionName=0.5.19`、minSdk 26 / targetSdk 36、正圆透明底自适应主图标与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、官方 v2/v3 签名 `CN=Deepal Toolbox`、DEX 包含 `HudLyricSources`、`probeLatencies`、`providerStages`、`forceReconnect`、`refreshNow`、`HudLyricsPagePolicy`）。
+- 正式包大小 `10,721,067` 字节，SHA256 `CC3DA91674A04F1C90CF883B8BEEA86DF7F43B062485B365EF9B8C654017ED44`，已同步至 `outputs\深蓝工具箱-Android.apk` 与 `<DELIVERY_DIR>\深蓝工具箱-Android.apk` 并核对哈希一致。
+- 未验收边界：本轮 `0.5.19` 尚未运行 MuMu 模拟器实测（独立 ADB `5041` 下无在线设备）或深蓝 L06 实车验收；HUD 歌词桥来源选择与三下拉框互斥、真实公网并发测速、切源重匹配、点击「刷新」重连 HUD 焦点及断网保底，以及既有 0.5.18 自动清理已卸载应用与空列表停用、0.5.17 侧栏合并/按需滚动与日夜切换动画、0.5.16 更新直连重试、0.5.15 夜间模式持久化等真机/实车表现均待实机/实车验证。
+
+### 交付指纹
+
+| 文件 | 大小 | SHA256 |
+| --- | ---: | --- |
+| `深蓝工具箱-Android.apk` | 10,721,067 字节 | `CC3DA91674A04F1C90CF883B8BEEA86DF7F43B062485B365EF9B8C654017ED44` |
+| `深蓝工具箱-使用说明.md` | 12,579 字节 | `570DA116547D48A91D154B9434257C3C580AC2A35186A3DA57723F533529DBD9` |
+| `深蓝工具箱-Android-对应源码.zip` | 见 outputs/SHA256.txt | 见 outputs/SHA256.txt |
+
 ## [0.5.18] - 2026-11-26
 
 ### 修复与优化
