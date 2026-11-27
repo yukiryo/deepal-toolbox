@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -21,10 +20,7 @@ class HudLyricsService : Service() {
             startForeground(NOTIFICATION_ID, buildNotification())
         } catch (_: Throwable) {
         }
-        engine = HudLyricEngine(this, Runnable {
-            HudLyricsSettings.writeStopped(this, "媒体读取权限已关闭")
-            stopSelf()
-        }).also { it.start() }
+        ensureEngine()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -45,11 +41,14 @@ class HudLyricsService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (engine == null) {
-            engine = HudLyricEngine(this, Runnable {
-                HudLyricsSettings.writeStopped(this, "媒体读取权限已关闭")
-                stopSelf()
-            }).also { it.start() }
+        val active = ensureEngine()
+        when (intent?.action) {
+            ACTION_REFRESH -> active.refreshNow()
+            ACTION_SOURCE_CHANGED -> {
+                val source = intent.getStringExtra(EXTRA_SOURCE)
+                    ?: HudLyricsSettings.preferredSource(this)
+                active.onPreferredSourceChanged(source)
+            }
         }
         return START_STICKY
     }
@@ -65,9 +64,25 @@ class HudLyricsService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun ensureEngine(): HudLyricEngine {
+        val existing = engine
+        if (existing != null) {
+            activeEngine = existing
+            return existing
+        }
+        val created = HudLyricEngine(this, Runnable {
+            HudLyricsSettings.writeStopped(this, "媒体读取权限已关闭")
+            stopSelf()
+        }).also { it.start() }
+        engine = created
+        activeEngine = created
+        return created
+    }
+
     private fun shutdown() {
         val current = engine
         if (current != null) {
+            if (activeEngine === current) activeEngine = null
             current.close()
             engine = null
         }
@@ -118,7 +133,25 @@ class HudLyricsService : Service() {
 
     companion object {
         const val ACTION_STOP = "dev.deepal.toolbox.hud.action.STOP"
+        const val ACTION_REFRESH = "dev.deepal.toolbox.hud.action.REFRESH"
+        const val ACTION_SOURCE_CHANGED = "dev.deepal.toolbox.hud.action.SOURCE_CHANGED"
+        const val EXTRA_SOURCE = "dev.deepal.toolbox.hud.extra.SOURCE"
         private const val CHANNEL_ID = "hud-lyrics-bridge"
         private const val NOTIFICATION_ID = 73
+
+        @Volatile
+        private var activeEngine: HudLyricEngine? = null
+
+        internal fun notifyRefresh(): Boolean {
+            val current = activeEngine ?: return false
+            current.refreshNow()
+            return true
+        }
+
+        internal fun notifySourceChanged(source: String): Boolean {
+            val current = activeEngine ?: return false
+            current.onPreferredSourceChanged(source)
+            return true
+        }
     }
 }

@@ -43,12 +43,50 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
         positionMs: Long,
         playing: Boolean,
         window: LrcLyrics.Window?,
-        durationMs: Long
+        durationMs: Long,
+        forceSend: Boolean = false
     ) {
         if (closed.get()) return
         requestGeneration.incrementAndGet()
         val state = TrackState(track, positionMs, playing, window, durationMs)
-        handler.post { applyState(state) }
+        handler.post { applyState(state, forceSend) }
+    }
+
+    fun forceReconnect() {
+        if (closed.get()) return
+        handler.post {
+            if (closed.get()) return@post
+            val current = client
+            if (current != null) {
+                try {
+                    if (mediaCallbackRegistered) current.unregisterMediaCallback()
+                    if (focusGranted) current.abandonFocus(packageName)
+                } catch (_: Throwable) {
+                }
+            }
+            releaseClient()
+            connected = false
+            mediaCallbackRegistered = false
+            focusGranted = false
+            fatal = false
+            lastError = ""
+            lastLoggedConnectError = ""
+            reconnectIndex = 0
+            focusRetryIndex = 0
+            lastConnectAttempt = 0L
+            lastFocusRequest = 0L
+            lastSend = 0L
+            sourceTrackKey = ""
+            sourceId = 0
+            lastAlbumKey = ""
+            HudDiagnostics.emit("dsi_reconnect", "START", "手动刷新重置并重连仪表通道与 HUD 焦点")
+            val state = latest
+            if (wantActive && state != null) {
+                applyState(state, forceSend = true)
+            } else {
+                notifyState()
+            }
+        }
     }
 
     fun idle() {
@@ -74,11 +112,14 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
         }
     }
 
-    private fun applyState(state: TrackState) {
+    private fun applyState(state: TrackState, forceSend: Boolean = false) {
         if (closed.get()) return
-        val previous = latest
+        val previous = if (forceSend) null else latest
         latest = state
         wantActive = true
+        if (forceSend) {
+            lastSend = 0L
+        }
         val now = SystemClock.elapsedRealtime()
         if (!connected) {
             connectIfDue(now)

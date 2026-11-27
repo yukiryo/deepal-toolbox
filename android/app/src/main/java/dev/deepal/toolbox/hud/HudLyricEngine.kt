@@ -16,6 +16,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class HudLyricEngine(context: Context, private val onAccessLost: Runnable) {
+    private class FallbackSnapshot(
+        val lyrics: LrcLyrics,
+        val message: String,
+        val cached: Boolean,
+        val source: String,
+        val elapsedMs: Long,
+        val summary: String
+    )
+
     private val context: Context = context.applicationContext
     private val thread: HandlerThread = HandlerThread("hud-lyrics-engine").apply { start() }
     private val handler: Handler = Handler(thread.looper)
@@ -58,6 +67,9 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
     private var lyricRetryCount = 0
     private var requestedLyricsKey = ""
     private var accessLostReported = false
+
+    @Volatile
+    private var preferredSource: String = HudLyricSources.SOURCE_AUTO
 
     private val sessionsListener =
         MediaSessionManager.OnActiveSessionsChangedListener { _ -> scheduleImmediatePoll() }
@@ -106,6 +118,7 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
     fun start() {
         handler.post {
             if (closed.get()) return@post
+            preferredSource = HudLyricsSettings.preferredSource(context)
             sessionManager =
                 context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
             provider = LyricProvider(context)
@@ -126,6 +139,117 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
             )
             handler.removeCallbacks(tick)
             handler.post(tick)
+        }
+    }
+
+    fun onPreferredSourceChanged(source: String) {
+        if (closed.get()) return
+        val normalized = HudLyricSources.normalize(source)
+        handler.post {
+            if (closed.get()) return@post
+            val previousSource = preferredSource
+            preferredSource = normalized
+            val track = currentTrack
+            if (!isMatchableTrack(track) || track == null) {
+                HudDiagnostics.emit(
+                    "preferred_source",
+                    "SUCCESS",
+                    "已切换歌词偏好来源 旧=$previousSource 新=$normalized 当前无可匹配曲目 状态=$lyricState"
+                )
+                writeState(true)
+                return@post
+            }
+            HudDiagnostics.emit(
+                "preferred_source",
+                "START",
+                "切换歌词偏好来源并重新匹配 旧=$previousSource 新=$normalized"
+            )
+            provider?.cancelActive()
+            requestedLyricsKey = ""
+            lastLyricAttempt = SystemClock.elapsedRealtime()
+            lyricRetryCount = 0
+            val fallback = captureFallbackSnapshot()
+            if (applyMemoryCache(track)) {
+                syncHudOutput(forceSend = currentLyrics != null)
+                writeState(true)
+                return@post
+            }
+            if (fallback == null) {
+                clearTrackLyrics()
+                lyricState = "searching"
+                lyricMessage = ""
+                syncHudOutput()
+            }
+            requestLyrics(
+                track = track,
+                bypassCache = false,
+                fallback = fallback,
+                forceHudResend = true
+            )
+            writeState(true)
+        }
+    }
+
+    fun refreshNow() {
+        if (closed.get()) return
+        handler.post {
+            if (closed.get()) return@post
+            preferredSource = HudLyricsSettings.preferredSource(context)
+            HudDiagnostics.emit(
+                "refresh",
+                "START",
+                "开始全链路刷新 偏好来源=$preferredSource"
+            )
+            sessionsListenerFailed = false
+            ensureSessionsListener()
+            val previousTrackKey = currentTrack?.key().orEmpty()
+            val previousFallback = captureFallbackSnapshot()
+            dsi?.forceReconnect()
+            try {
+                poll()
+            } catch (error: Throwable) {
+                dsiError = readable(error)
+                HudDiagnostics.emit("refresh", "FAILURE", "全链路刷新读取媒体会话失败：$dsiError")
+                writeState(true)
+                return@post
+            }
+            val track = currentTrack
+            if (!isMatchableTrack(track) || track == null) {
+                HudDiagnostics.emit(
+                    "refresh",
+                    "SUCCESS",
+                    "全链路刷新完成 当前无可匹配曲目 状态=$lyricState"
+                )
+                writeState(true)
+                return@post
+            }
+            val fallback = if (previousFallback != null && track.key() == previousTrackKey) {
+                previousFallback
+            } else {
+                captureFallbackSnapshot()
+            }
+            provider?.cancelActive()
+            requestedLyricsKey = ""
+            lastLyricAttempt = SystemClock.elapsedRealtime()
+            lyricRetryCount = 0
+            if (fallback != null) {
+                restoreFallback(fallback)
+                positionMs = currentEstimatedPositionMs()
+                currentWindow = fallback.lyrics.window(positionMs)
+                syncHudOutput(forceSend = true)
+            } else {
+                clearTrackLyrics()
+                lyricState = "searching"
+                lyricMessage = ""
+                syncHudOutput()
+            }
+            requestLyrics(
+                track = track,
+                bypassCache = true,
+                fallback = fallback,
+                forceHudResend = true
+            )
+            writeState(true)
         }
     }
 
@@ -352,6 +476,39 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
         writeState(stateChanged || hudChanged)
     }
 
+    private fun isMatchableTrack(track: HudTrack?): Boolean {
+        if (track == null || !track.isUsable()) return false
+        if (track.packageName == NATIVE_QQ_MUSIC) return false
+        if (lyricState == "bluetooth" || lyricState == "native" ||
+            lyricState == "blocked" || lyricState == "waiting"
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private fun captureFallbackSnapshot(): FallbackSnapshot? {
+        val lyrics = currentLyrics ?: return null
+        return FallbackSnapshot(
+            lyrics = lyrics,
+            message = lyricMessage,
+            cached = cached,
+            source = matchSource,
+            elapsedMs = matchElapsedMs,
+            summary = matchSummary
+        )
+    }
+
+    private fun restoreFallback(fallback: FallbackSnapshot) {
+        currentLyrics = fallback.lyrics
+        lyricState = "ready"
+        lyricMessage = fallback.message
+        cached = fallback.cached
+        matchSource = fallback.source
+        matchElapsedMs = fallback.elapsedMs
+        matchSummary = fallback.summary
+    }
+
     private fun clearTrackLyrics() {
         currentLyrics = null
         currentWindow = null
@@ -374,9 +531,10 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
             currentTrack = track
             var changed = false
             val lyrics = currentLyrics
+            val targetKey = LyricProvider.cacheKey(track, preferredSource)
             if (lyrics != null) {
                 currentWindow = lyrics.window(positionMs)
-            } else if ("ready" != lyricState && track.lyricsKey() != requestedLyricsKey) {
+            } else if ("ready" != lyricState && targetKey != requestedLyricsKey) {
                 if (applyMemoryCache(track)) return true
                 lastLyricAttempt = SystemClock.elapsedRealtime()
                 lyricRetryCount = 0
@@ -405,8 +563,8 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
 
     private fun applyMemoryCache(track: HudTrack): Boolean {
         val currentProvider = provider ?: return false
-        val hit = currentProvider.peekMemory(track) ?: return false
-        requestedLyricsKey = track.lyricsKey()
+        val hit = currentProvider.peekMemory(track, preferredSource) ?: return false
+        requestedLyricsKey = LyricProvider.cacheKey(track, preferredSource)
         currentLyrics = hit.lyrics
         lyricState = hit.state
         lyricMessage = hit.message
@@ -415,24 +573,53 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
         matchElapsedMs = 0L
         matchSummary = hit.summary
         currentWindow = currentLyrics?.window(positionMs)
-        HudDiagnostics.emit("match", "SUCCESS", "歌词命中内存缓存 状态=$lyricState 耗时=0ms")
+        HudDiagnostics.emit(
+            "match",
+            "SUCCESS",
+            "歌词命中内存缓存 偏好来源=$preferredSource 状态=$lyricState 耗时=0ms"
+        )
         return true
     }
 
-    private fun requestLyrics(track: HudTrack) {
-        val lyricsKey = track.lyricsKey()
+    private fun requestLyrics(
+        track: HudTrack,
+        bypassCache: Boolean = false,
+        fallback: FallbackSnapshot? = null,
+        forceHudResend: Boolean = false
+    ) {
+        val activeSource = preferredSource
+        val targetCacheKey = LyricProvider.cacheKey(track, activeSource)
         val trackKey = track.key()
-        requestedLyricsKey = lyricsKey
+        requestedLyricsKey = targetCacheKey
         HudDiagnostics.emit(
             "match", "START",
-            "开始匹配歌词 有时长=${track.durationMs > 0L} 有歌手=${track.artist.isNotEmpty()}"
+            "开始匹配歌词 偏好来源=$activeSource 忽略缓存=$bypassCache " +
+                "有时长=${track.durationMs > 0L} 有歌手=${track.artist.isNotEmpty()}"
         )
         provider?.request(
-            track,
-            LyricProvider.Callback { _, lyrics, state, message, fromCache, source, elapsedMs, summary ->
+            track = track,
+            preferredSource = activeSource,
+            bypassCache = bypassCache,
+            callback = LyricProvider.Callback { _, lyrics, state, message, fromCache, source, elapsedMs, summary ->
                 handler.post {
                     val nowTrack = currentTrack
                     if (closed.get() || nowTrack == null || trackKey != nowTrack.key()) return@post
+                    if (shouldPreserveFallbackLyrics(state, fallback != null) && fallback != null) {
+                        restoreFallback(fallback)
+                        positionMs = currentEstimatedPositionMs()
+                        currentWindow = fallback.lyrics.window(positionMs)
+                        HudDiagnostics.emit(
+                            "match",
+                            "SUCCESS",
+                            "在线重搜失败，已触发断网保底保留原歌词 偏好来源=$activeSource " +
+                                "原来源=${fallback.source.ifEmpty { "none" }} 失败原因=$message " +
+                                "耗时=${elapsedMs.coerceAtLeast(0L)}ms" +
+                                (if (summary.isEmpty()) "" else " 过程=$summary")
+                        )
+                        syncHudOutput(forceSend = forceHudResend)
+                        writeState(true)
+                        return@post
+                    }
                     currentLyrics = lyrics
                     lyricState = state
                     lyricMessage = message
@@ -447,25 +634,27 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
                         "match",
                         if (success) "SUCCESS" else "FAILURE",
                         "匹配结束 状态=" + lyricState +
+                            " 偏好来源=" + activeSource +
                             " 来源=" + (if (matchSource.isEmpty()) "none" else matchSource) +
                             " 缓存=" + fromCache +
+                            " 忽略缓存=" + bypassCache +
                             " 耗时=" + matchElapsedMs + "ms" +
                             (if (matchSummary.isEmpty()) "" else " 过程=" + matchSummary)
                     )
-                    syncHudOutput()
+                    syncHudOutput(forceSend = forceHudResend && "ready" == lyricState)
                     writeState(true)
                 }
             }
         )
     }
 
-    private fun syncHudOutput(): Boolean {
+    private fun syncHudOutput(forceSend: Boolean = false): Boolean {
         val currentDsi = dsi ?: return false
         val window = hudWindow()
         val track = currentTrack
         val shouldShow = track != null && shouldDisplayOnHud(lyricState, window)
         if (shouldShow) {
-            currentDsi.update(track!!, positionMs, playing, window, durationMs)
+            currentDsi.update(track!!, positionMs, playing, window, durationMs, forceSend)
             return recordHudVisibility(true, lyricState)
         }
         currentDsi.idle()
@@ -696,6 +885,11 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
 
         fun shouldDisplayOnHud(lyricState: String?, window: LrcLyrics.Window?): Boolean =
             HudDisplaySettings.shouldDisplayOnHud(lyricState, window)
+
+        internal fun shouldPreserveFallbackLyrics(
+            resultState: String?,
+            hasFallbackLyrics: Boolean
+        ): Boolean = hasFallbackLyrics && resultState == "error"
 
         fun isBluetooth(
             controller: MediaController?,

@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
-import org.json.JSONObject
 
 object HudLyricsBridge {
     fun interface DiagnosticsSink {
@@ -28,6 +27,16 @@ object HudLyricsBridge {
 
     fun hasAccess(context: Context): Boolean = HudLyricsSettings.notificationAccess(context)
 
+    fun preferredSource(context: Context): String =
+        HudLyricsSettings.preferredSource(context.applicationContext)
+
+    fun sourceLatencies(context: Context): Map<String, Long> =
+        HudLyricsSettings.sourceLatencies(context.applicationContext)
+
+    fun writeSourceLatencies(context: Context, latencies: Map<String, Long>) {
+        HudLyricsSettings.writeSourceLatencies(context.applicationContext, latencies)
+    }
+
     fun setEnabled(context: Context, enabled: Boolean): String {
         val app = context.applicationContext
         if (!HudLyricsSettings.writeEnabled(app, enabled)) {
@@ -42,6 +51,34 @@ object HudLyricsBridge {
             }
         } else {
             stop(app)
+        }
+        return HudLyricsSettings.stateJson(app)
+    }
+
+    fun setPreferredSource(context: Context, source: String?): String {
+        val app = context.applicationContext
+        val normalized = HudLyricSources.normalize(source)
+        if (!HudLyricsSettings.writePreferredSource(app, normalized)) {
+            writeError(app, "歌词来源设置未能保存，请重试。")
+            return HudLyricsSettings.stateJson(app)
+        }
+        if (HudLyricsSettings.enabled(app) && HudLyricsSettings.notificationAccess(app)) {
+            if (!HudLyricsService.notifySourceChanged(normalized)) {
+                startCommand(app, HudLyricsService.ACTION_SOURCE_CHANGED, normalized)
+            }
+        }
+        return HudLyricsSettings.stateJson(app)
+    }
+
+    fun refresh(context: Context): String {
+        val app = context.applicationContext
+        if (!HudLyricsSettings.enabled(app)) return HudLyricsSettings.stateJson(app)
+        if (!HudLyricsSettings.notificationAccess(app)) {
+            HudLyricsSettings.writeStopped(app, "需要允许工具箱读取正在播放的音乐。")
+            return HudLyricsSettings.stateJson(app)
+        }
+        if (!HudLyricsService.notifyRefresh()) {
+            startCommand(app, HudLyricsService.ACTION_REFRESH, null)
         }
         return HudLyricsSettings.stateJson(app)
     }
@@ -92,9 +129,13 @@ object HudLyricsBridge {
         }
     }
 
-    private fun start(context: Context): Boolean {
+    private fun start(context: Context): Boolean = startCommand(context, null, null)
+
+    private fun startCommand(context: Context, action: String?, source: String?): Boolean {
         return try {
             val intent = Intent(context, HudLyricsService::class.java)
+            if (!action.isNullOrEmpty()) intent.action = action
+            if (!source.isNullOrEmpty()) intent.putExtra(HudLyricsService.EXTRA_SOURCE, source)
             context.startForegroundService(intent)
             true
         } catch (_: Throwable) {

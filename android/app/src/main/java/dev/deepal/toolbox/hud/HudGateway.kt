@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 data class HudState(
@@ -31,7 +33,9 @@ data class HudState(
     val hudVisible: Boolean = false,
     val matchElapsedMs: Long = 0L,
     val matchSource: String = "",
-    val matchSummary: String = ""
+    val matchSummary: String = "",
+    val preferredSource: String = HudLyricSources.SOURCE_AUTO,
+    val sourceLatencies: Map<String, Long> = emptyMap()
 )
 
 object HudGateway {
@@ -117,6 +121,76 @@ object HudGateway {
         logTransition(it, force = true)
     }
 
+    fun setPreferredSource(context: Context, source: String): HudState {
+        val normalized = HudLyricSources.normalize(source)
+        return runCatching {
+            attachDiagnostics()
+            parseState(HudLyricsBridge.setPreferredSource(context.applicationContext, normalized))
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain(MODULE, "preferred_source", "保存歌词来源失败", error)
+        }.getOrElse {
+            state(context)
+        }.also { next ->
+            val saved = next.preferredSource == normalized
+            ToolboxDiagnostics.event(
+                MODULE,
+                "preferred_source",
+                if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                "偏好来源=$normalized 保存=$saved 启用=${next.enabled} 运行=${next.running}"
+            )
+            logTransition(next, force = true)
+        }
+    }
+
+    fun refresh(context: Context): HudState {
+        attachDiagnostics()
+        ToolboxDiagnostics.event(MODULE, "refresh", DiagnosticResult.START, "收到手动刷新 HUD 歌词请求")
+        return runCatching {
+            parseState(HudLyricsBridge.refresh(context.applicationContext))
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain(MODULE, "refresh", "触发 HUD 歌词刷新失败", error)
+        }.getOrElse {
+            state(context)
+        }.also { next ->
+            ToolboxDiagnostics.event(
+                MODULE,
+                "refresh",
+                if (next.lastError.isBlank()) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                "已触发刷新 启用=${next.enabled} 权限=${next.notificationAccess} 运行=${next.running} " +
+                    "偏好来源=${next.preferredSource} 错误=${next.lastError.ifBlank { "无" }}"
+            )
+            logTransition(next, force = true)
+        }
+    }
+
+    suspend fun testSourceLatencies(context: Context): Map<String, Long> {
+        val app = context.applicationContext
+        attachDiagnostics()
+        ToolboxDiagnostics.event(MODULE, "speed_test", DiagnosticResult.START, "开始并发探测歌词源延迟")
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val results = LyricProvider.probeLatencies()
+                HudLyricsBridge.writeSourceLatencies(app, results)
+                val available = results.values.count { it > 0L }
+                val summary = HudLyricSources.PROVIDERS.joinToString(",") { provider ->
+                    val ms = results[provider] ?: -1L
+                    if (ms > 0L) "$provider:${ms}ms" else "$provider:超时"
+                }
+                ToolboxDiagnostics.event(
+                    MODULE,
+                    "speed_test",
+                    if (available > 0) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                    "测速完成 可用=$available/${HudLyricSources.PROVIDERS.size} 明细=$summary"
+                )
+                results
+            }.onFailure { error ->
+                ToolboxDiagnostics.eventChain(MODULE, "speed_test", "探测歌词源延迟失败", error)
+            }.getOrElse {
+                HudLyricsBridge.sourceLatencies(app)
+            }
+        }
+    }
+
     fun setPureMusicDisplay(context: Context, mode: String, custom: String): HudState =
         setDisplay(context, true, mode, custom) {
             HudLyricsBridge.setPureMusicDisplay(context.applicationContext, mode, custom)
@@ -167,6 +241,7 @@ object HudGateway {
             append(state.songTitle.isNotBlank()).append('|')
             append(state.lyricsMessage).append('|')
             append(state.matchSource).append('|')
+            append(state.preferredSource).append('|')
             append(state.pureMusicDisplay).append('|')
             append(state.pureMusicCustom.isNotBlank()).append('|')
             append(state.unmatchedDisplay).append('|')
@@ -182,7 +257,7 @@ object HudGateway {
             "启用=${state.enabled} 权限=${state.notificationAccess} 运行=${state.running} " +
                 "仪表连接=${state.dsiConnected} 焦点=${state.focusGranted} HUD显示=${state.hudVisible} " +
                 "歌词状态=${state.lyricState} 已识别曲目=${state.songTitle.isNotBlank()} " +
-                "匹配来源=${state.matchSource.ifBlank { "无" }} 耗时=${state.matchElapsedMs}ms " +
+                "偏好来源=${state.preferredSource} 匹配来源=${state.matchSource.ifBlank { "无" }} 耗时=${state.matchElapsedMs}ms " +
                 "歌词提示=${state.lyricsMessage.ifBlank { "无" }} " +
                 "纯音乐显示=${state.pureMusicDisplay}(自定义=${state.pureMusicCustom.isNotBlank()}) " +
                 "未匹配显示=${state.unmatchedDisplay}(自定义=${state.unmatchedCustom.isNotBlank()}) " +
@@ -246,7 +321,9 @@ object HudGateway {
             hudVisible = json.optBoolean("hudVisible", false),
             matchElapsedMs = json.optLong("matchElapsedMs", 0L).coerceAtLeast(0L),
             matchSource = json.optString("matchSource"),
-            matchSummary = json.optString("matchSummary")
+            matchSummary = json.optString("matchSummary"),
+            preferredSource = HudLyricSources.normalize(json.optString("preferredSource")),
+            sourceLatencies = HudLyricsSettings.parseSourceLatencies(json.optJSONObject("sourceLatencies"))
         )
     }
 }

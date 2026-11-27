@@ -51,6 +51,106 @@ object HudDisplayOptions {
         }
 }
 
+object HudLyricSources {
+    const val SOURCE_AUTO = "auto"
+    const val SOURCE_NETEASE = "netease"
+    const val SOURCE_QQ = "qq"
+    const val SOURCE_KUGOU = "kugou"
+    const val SOURCE_LRCLIB = "lrclib"
+
+    val ALL_OPTIONS = listOf(
+        SOURCE_AUTO,
+        SOURCE_NETEASE,
+        SOURCE_QQ,
+        SOURCE_KUGOU,
+        SOURCE_LRCLIB
+    )
+    val PROVIDERS = listOf(
+        SOURCE_NETEASE,
+        SOURCE_QQ,
+        SOURCE_KUGOU,
+        SOURCE_LRCLIB
+    )
+
+    fun normalize(source: String?): String = when (source) {
+        SOURCE_AUTO, SOURCE_NETEASE, SOURCE_QQ, SOURCE_KUGOU, SOURCE_LRCLIB -> source
+        else -> SOURCE_AUTO
+    }
+
+    fun label(source: String?): String = when (source) {
+        SOURCE_NETEASE -> "网易云音乐"
+        SOURCE_QQ -> "QQ 音乐"
+        SOURCE_KUGOU -> "酷狗音乐"
+        SOURCE_LRCLIB -> "LRCLIB"
+        else -> "自动选择"
+    }
+
+    fun optionIndex(source: String?): Int = ALL_OPTIONS.indexOf(normalize(source)).coerceAtLeast(0)
+
+    fun formatOptionItems(latencies: Map<String, Long>): List<String> {
+        val best = fastestProvider(latencies)
+        return ALL_OPTIONS.map { option ->
+            if (option == SOURCE_AUTO) {
+                when {
+                    best != null -> "自动选择（推荐） · 最快 ${best.second}ms"
+                    latencies.isNotEmpty() -> "自动选择（推荐） · 超时"
+                    else -> "自动选择（推荐）"
+                }
+            } else {
+                val name = label(option)
+                if (!latencies.containsKey(option)) {
+                    name
+                } else {
+                    val ms = latencies[option] ?: -1L
+                    if (ms > 0L) "$name · ${ms}ms" else "$name · 超时"
+                }
+            }
+        }
+    }
+
+    fun formatHeaderSummary(selectedSource: String?, latencies: Map<String, Long>): String {
+        val normalized = normalize(selectedSource)
+        if (normalized == SOURCE_AUTO) {
+            val best = fastestProvider(latencies)
+            return when {
+                best != null -> "当前来源：自动选择（${label(best.first)} · ${best.second}ms）"
+                latencies.isNotEmpty() -> "当前来源：自动选择 · 超时"
+                else -> "当前来源：自动选择（推荐）"
+            }
+        }
+        val name = label(normalized)
+        if (!latencies.containsKey(normalized)) {
+            return "当前来源：$name"
+        }
+        val ms = latencies[normalized] ?: -1L
+        return if (ms > 0L) "当前来源：$name · ${ms}ms" else "当前来源：$name · 超时"
+    }
+
+    fun formatSpeedStatus(latencies: Map<String, Long>, testing: Boolean = false): String {
+        if (testing) return "正在并发测试各歌词源延迟…"
+        if (latencies.isEmpty()) return "点击右侧测速查看各歌词源响应延迟"
+        val best = fastestProvider(latencies)
+        return if (best != null) {
+            "最快来源：${label(best.first)}（${best.second}ms）"
+        } else {
+            "最近测速超时，匹配时将自动重试"
+        }
+    }
+
+    private fun fastestProvider(latencies: Map<String, Long>): Pair<String, Long>? {
+        var bestProvider: String? = null
+        var bestMs = Long.MAX_VALUE
+        for (provider in PROVIDERS) {
+            val ms = latencies[provider] ?: continue
+            if (ms > 0L && ms < bestMs) {
+                bestProvider = provider
+                bestMs = ms
+            }
+        }
+        return bestProvider?.let { it to bestMs }
+    }
+}
+
 object HudStatusPolicy {
     fun searchingDetail(): String = "匹配期间 HUD 暂不显示，匹配成功后立即同步。"
 

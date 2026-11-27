@@ -112,6 +112,118 @@ class HudLyricsBridgeTest {
     }
 
     @Test
+    fun providerStagesRespectPreferredSourceAndFallbackOrder() {
+        assertEquals(
+            listOf(listOf("netease", "qq", "kugou"), listOf("lrclib")),
+            LyricProvider.providerStages(HudLyricSources.SOURCE_AUTO)
+        )
+        assertEquals(
+            listOf(listOf("netease", "qq", "kugou"), listOf("lrclib")),
+            LyricProvider.providerStages("unexpected")
+        )
+        assertEquals(
+            listOf(listOf("netease"), listOf("qq", "kugou"), listOf("lrclib")),
+            LyricProvider.providerStages(HudLyricSources.SOURCE_NETEASE)
+        )
+        assertEquals(
+            listOf(listOf("qq"), listOf("netease", "kugou"), listOf("lrclib")),
+            LyricProvider.providerStages(HudLyricSources.SOURCE_QQ)
+        )
+        assertEquals(
+            listOf(listOf("kugou"), listOf("netease", "qq"), listOf("lrclib")),
+            LyricProvider.providerStages(HudLyricSources.SOURCE_KUGOU)
+        )
+        assertEquals(
+            listOf(listOf("lrclib"), listOf("netease", "qq", "kugou")),
+            LyricProvider.providerStages(HudLyricSources.SOURCE_LRCLIB)
+        )
+    }
+
+    @Test
+    fun cacheKeyIsolatesSpecificSourceFromAutoCache() {
+        val track = HudTrack("com.example.music", "音乐", "晴天", "周杰伦", "叶惠美", 269000L)
+        val baseKey = track.lyricsKey()
+        assertEquals(baseKey, LyricProvider.cacheKey(track, HudLyricSources.SOURCE_AUTO))
+        assertEquals(baseKey, LyricProvider.cacheKey(track, null))
+        assertEquals(baseKey, LyricProvider.cacheKey(track, "invalid"))
+        assertEquals("$baseKey\nsrc=netease", LyricProvider.cacheKey(track, HudLyricSources.SOURCE_NETEASE))
+        assertEquals("$baseKey\nsrc=qq", LyricProvider.cacheKey(track, HudLyricSources.SOURCE_QQ))
+        assertEquals("$baseKey\nsrc=kugou", LyricProvider.cacheKey(track, HudLyricSources.SOURCE_KUGOU))
+        assertEquals("$baseKey\nsrc=lrclib", LyricProvider.cacheKey(track, HudLyricSources.SOURCE_LRCLIB))
+        assertFalse(
+            LyricProvider.cacheKey(track, HudLyricSources.SOURCE_NETEASE) ==
+                LyricProvider.cacheKey(track, HudLyricSources.SOURCE_QQ)
+        )
+    }
+
+    @Test
+    fun probeSpecsExposeAllFourLightweightEndpoints() {
+        val netease = LyricProvider.probeSpec(HudLyricSources.SOURCE_NETEASE)
+        assertNotNull(netease)
+        assertEquals("https://music.163.com/api/song/lyric?id=186016&lv=1", netease?.url)
+        assertEquals("https://music.163.com/", netease?.referer)
+        assertEquals("os=pc", netease?.cookie)
+
+        val qq = LyricProvider.probeSpec(HudLyricSources.SOURCE_QQ)
+        assertNotNull(qq)
+        assertEquals(
+            "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=1&w=%E6%99%B4%E5%A4%A9&format=json",
+            qq?.url
+        )
+        assertEquals("https://y.qq.com/", qq?.referer)
+
+        val kugou = LyricProvider.probeSpec(HudLyricSources.SOURCE_KUGOU)
+        assertNotNull(kugou)
+        assertEquals(
+            "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=%E6%99%B4%E5%A4%A9&duration=269000",
+            kugou?.url
+        )
+        assertEquals("https://www.kugou.com/", kugou?.referer)
+
+        val lrclib = LyricProvider.probeSpec(HudLyricSources.SOURCE_LRCLIB)
+        assertNotNull(lrclib)
+        assertEquals(
+            "https://lrclib.net/api/get?track_name=Yesterday&artist_name=The%20Beatles",
+            lrclib?.url
+        )
+        assertNull(LyricProvider.probeSpec("auto"))
+    }
+
+    @Test
+    fun refreshFallbackPreservesExistingLyricsOnlyOnError() {
+        assertTrue(HudLyricEngine.shouldPreserveFallbackLyrics("error", hasFallbackLyrics = true))
+        assertFalse(HudLyricEngine.shouldPreserveFallbackLyrics("error", hasFallbackLyrics = false))
+        assertFalse(HudLyricEngine.shouldPreserveFallbackLyrics("ready", hasFallbackLyrics = true))
+        assertFalse(HudLyricEngine.shouldPreserveFallbackLyrics("missing", hasFallbackLyrics = true))
+        assertFalse(HudLyricEngine.shouldPreserveFallbackLyrics("instrumental", hasFallbackLyrics = true))
+        assertFalse(HudLyricEngine.shouldPreserveFallbackLyrics("cancelled", hasFallbackLyrics = true))
+    }
+
+    @Test
+    fun sourceLatenciesEncodeAndParseFilterInvalidKeysAndClampNonPositive() {
+        val encoded = HudLyricsSettings.encodeSourceLatencies(
+            mapOf(
+                "netease" to 75L,
+                "qq" to 0L,
+                "kugou" to -5L,
+                "lrclib" to 320L,
+                "unknown" to 10L
+            )
+        )
+        val parsed = HudLyricsSettings.parseSourceLatencies(encoded)
+        assertEquals(
+            mapOf(
+                "netease" to 75L,
+                "qq" to -1L,
+                "kugou" to -1L,
+                "lrclib" to 320L
+            ),
+            parsed
+        )
+        assertTrue(HudLyricsSettings.parseSourceLatencies(null).isEmpty())
+    }
+
+    @Test
     fun detectsPureMusicBoilerplateWithoutFalsePositives() {
         val qqPure = LrcLyrics.parse("[00:00:00]此歌曲为没有填词的纯音乐，请您欣赏")
         assertTrue(qqPure != null && qqPure.isPureMusicNotice())

@@ -15,6 +15,8 @@ internal object HudLyricsSettings {
     private const val PURE_MUSIC_CUSTOM = "pureMusicCustom"
     private const val UNMATCHED_DISPLAY = "unmatchedDisplay"
     private const val UNMATCHED_CUSTOM = "unmatchedCustom"
+    private const val PREFERRED_SOURCE = "preferredSource"
+    private const val SOURCE_LATENCIES = "sourceLatencies"
 
     fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -24,6 +26,55 @@ internal object HudLyricsSettings {
 
     fun writeEnabled(context: Context, enabled: Boolean): Boolean =
         preferences(context).edit().putBoolean("enabled", enabled).commit()
+
+    fun preferredSource(context: Context): String = HudLyricSources.normalize(
+        preferences(context).getString(PREFERRED_SOURCE, HudLyricSources.SOURCE_AUTO)
+    )
+
+    fun writePreferredSource(context: Context, source: String?): Boolean =
+        preferences(context).edit()
+            .putString(PREFERRED_SOURCE, HudLyricSources.normalize(source))
+            .commit()
+
+    fun sourceLatencies(context: Context): Map<String, Long> {
+        return try {
+            val raw = preferences(context).getString(SOURCE_LATENCIES, "{}")
+            val json = JSONObject(if (raw.isNullOrEmpty()) "{}" else raw)
+            parseSourceLatencies(json)
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    fun writeSourceLatencies(context: Context, latencies: Map<String, Long>) {
+        try {
+            preferences(context).edit()
+                .putString(SOURCE_LATENCIES, encodeSourceLatencies(latencies).toString())
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    internal fun parseSourceLatencies(json: JSONObject?): Map<String, Long> {
+        if (json == null) return emptyMap()
+        val result = LinkedHashMap<String, Long>()
+        for (provider in HudLyricSources.PROVIDERS) {
+            if (!json.has(provider) || json.isNull(provider)) continue
+            val raw = json.optLong(provider, Long.MIN_VALUE)
+            if (raw == Long.MIN_VALUE) continue
+            result[provider] = if (raw > 0L) raw else -1L
+        }
+        return result
+    }
+
+    internal fun encodeSourceLatencies(latencies: Map<String, Long>): JSONObject {
+        val json = JSONObject()
+        for (provider in HudLyricSources.PROVIDERS) {
+            val value = latencies[provider] ?: continue
+            json.put(provider, if (value > 0L) value else -1L)
+        }
+        return json
+    }
 
     fun pureMusicDisplay(context: Context): String = HudDisplaySettings.normalizeMode(
         preferences(context).getString(PURE_MUSIC_DISPLAY, HudDisplaySettings.MODE_DEFAULT)
@@ -169,6 +220,8 @@ internal object HudLyricsSettings {
                 .put("pureMusicCustom", pureMusicCustom(context))
                 .put("unmatchedDisplay", unmatchedDisplay(context))
                 .put("unmatchedCustom", unmatchedCustom(context))
+                .put("preferredSource", preferredSource(context))
+                .put("sourceLatencies", encodeSourceLatencies(sourceLatencies(context)))
                 .put("updatedAt", heartbeat)
             if (!access) {
                 state.put("lastError", "需要允许工具箱读取正在播放的音乐。")

@@ -53,6 +53,14 @@ internal class LyricProvider(context: Context) {
         val summary: String
     )
 
+    internal data class ProbeSpec(
+        val provider: String,
+        val url: String,
+        val referer: String?,
+        val cookie: String?,
+        val userAgent: String
+    )
+
     private val cacheDirectory = File(context.cacheDir, "hud-lyrics")
     private val coordinatorPool = createPool("hud-lyrics-coord", 4)
     private val providerPool = createPool("hud-lyrics-provider", 12)
@@ -73,14 +81,27 @@ internal class LyricProvider(context: Context) {
     private var activeCancel: RequestCancel? = null
     private var activeFuture: Future<*>? = null
 
-    fun peekMemory(track: HudTrack?): CacheHit? {
+    fun peekMemory(
+        track: HudTrack?,
+        preferredSource: String? = HudLyricSources.SOURCE_AUTO
+    ): CacheHit? {
         if (track == null || closed.get()) return null
-        return peekMemoryByKey(track.lyricsKey())
+        return peekMemoryByKey(cacheKey(track, preferredSource))
     }
 
     fun request(track: HudTrack, callback: Callback) {
+        request(track, HudLyricSources.SOURCE_AUTO, false, callback)
+    }
+
+    fun request(
+        track: HudTrack,
+        preferredSource: String? = HudLyricSources.SOURCE_AUTO,
+        bypassCache: Boolean = false,
+        callback: Callback
+    ) {
         if (closed.get()) return
-        val key = track.lyricsKey()
+        val normalizedSource = HudLyricSources.normalize(preferredSource)
+        val key = cacheKey(track, normalizedSource)
         val nextCancel = RequestCancel()
         var previousCancel: RequestCancel? = null
         var previousFuture: Future<*>? = null
@@ -98,7 +119,17 @@ internal class LyricProvider(context: Context) {
         previousFuture?.cancel(true)
         try {
             val submitted = coordinatorPool.submit(
-                Runnable { load(track, key, requestGeneration, nextCancel, callback) }
+                Runnable {
+                    load(
+                        track = track,
+                        preferredSource = normalizedSource,
+                        key = key,
+                        bypassCache = bypassCache,
+                        requestGeneration = requestGeneration,
+                        cancel = nextCancel,
+                        callback = callback
+                    )
+                }
             )
             var cancelNew = false
             synchronized(requestLock) {
@@ -149,49 +180,62 @@ internal class LyricProvider(context: Context) {
 
     private fun load(
         track: HudTrack,
+        preferredSource: String,
         key: String,
+        bypassCache: Boolean,
         requestGeneration: Long,
         cancel: RequestCancel,
         callback: Callback
     ) {
         if (!current(key, requestGeneration) || cancel.isCancelled()) return
         val startNs = System.nanoTime()
-        val memoryHit = peekMemoryByKey(key)
-        if (memoryHit != null) {
-            callback.onResult(
-                key, memoryHit.lyrics, memoryHit.state, memoryHit.message,
-                true, memoryHit.source, elapsedMs(startNs), memoryHit.summary
-            )
-            return
-        }
         val cache = cacheFile(key)
-        val cachedLyrics = readCache(cache)
-        if (cachedLyrics != null) {
-            val elapsed = elapsedMs(startNs)
-            val summary = "本地缓存:命中(${elapsed}ms)"
-            putMemory(key, MemoryEntry(cachedLyrics, "ready", "", "disk-cache", System.nanoTime()))
-            if (!current(key, requestGeneration) || cancel.isCancelled()) return
-            callback.onResult(key, cachedLyrics, "ready", "", true, "disk-cache", elapsed, summary)
-            try {
-                cache.setLastModified(System.currentTimeMillis())
-            } catch (_: Throwable) {
+        if (!bypassCache) {
+            val memoryHit = peekMemoryByKey(key)
+            if (memoryHit != null) {
+                callback.onResult(
+                    key, memoryHit.lyrics, memoryHit.state, memoryHit.message,
+                    true, memoryHit.source, elapsedMs(startNs), memoryHit.summary
+                )
+                return
             }
-            return
+            val cachedLyrics = readCache(cache)
+            if (cachedLyrics != null) {
+                val elapsed = elapsedMs(startNs)
+                val summary = "本地缓存:命中(${elapsed}ms)"
+                putMemory(key, MemoryEntry(cachedLyrics, "ready", "", "disk-cache", System.nanoTime()))
+                if (!current(key, requestGeneration) || cancel.isCancelled()) return
+                callback.onResult(key, cachedLyrics, "ready", "", true, "disk-cache", elapsed, summary)
+                try {
+                    cache.setLastModified(System.currentTimeMillis())
+                } catch (_: Throwable) {
+                }
+                return
+            }
         }
         try {
-            val result = fetch(track, cancel, providerPool)
+            val result = fetch(track, preferredSource, cancel, providerPool)
             if (!current(key, requestGeneration) || cancel.isCancelled()) return
             if (result.state == "cancelled") return
             if (result.lyrics != null) {
-                putMemory(
-                    key,
-                    MemoryEntry(result.lyrics, "ready", result.message, result.source, System.nanoTime())
+                val entry = MemoryEntry(
+                    result.lyrics, "ready", result.message, result.source, System.nanoTime()
                 )
+                val isFallbackHit = preferredSource != HudLyricSources.SOURCE_AUTO &&
+                    result.source != preferredSource
+                val targetCacheFile = if (isFallbackHit) {
+                    val autoKey = track.lyricsKey()
+                    putMemory(autoKey, entry)
+                    cacheFile(autoKey)
+                } else {
+                    putMemory(key, entry)
+                    cache
+                }
                 callback.onResult(
                     key, result.lyrics, "ready", result.message,
                     false, result.source, result.elapsedMs, result.summary
                 )
-                writeCache(cache, result.raw)
+                writeCache(targetCacheFile, result.raw)
                 cleanupCache()
             } else {
                 val message = if (result.message.isEmpty()) "没有找到同步歌词" else result.message
@@ -353,7 +397,11 @@ internal class LyricProvider(context: Context) {
     companion object {
         private const val USER_AGENT =
             "DeepalToolbox/${BuildConfig.VERSION_NAME} (https://github.com/yukiryo/deepal-toolbox)"
-        private val CATALOGS = arrayOf("netease", "qq", "kugou")
+        private val CATALOGS = arrayOf(
+            HudLyricSources.SOURCE_NETEASE,
+            HudLyricSources.SOURCE_QQ,
+            HudLyricSources.SOURCE_KUGOU
+        )
         private const val DOMESTIC_BUDGET_MS = 3_500L
         private const val LRCLIB_BUDGET_MS = 5_000L
         private const val CONNECT_TIMEOUT_MS = 3_000
@@ -366,20 +414,197 @@ internal class LyricProvider(context: Context) {
         fun providerOrder(): List<String> {
             val order = ArrayList<String>()
             order.addAll(CATALOGS.toList())
-            order.add("lrclib")
+            order.add(HudLyricSources.SOURCE_LRCLIB)
             return order
         }
 
-        fun fetch(track: HudTrack): FetchResult {
+        fun providerStages(preferredSource: String?): List<List<String>> =
+            when (HudLyricSources.normalize(preferredSource)) {
+                HudLyricSources.SOURCE_NETEASE -> listOf(
+                    listOf(HudLyricSources.SOURCE_NETEASE),
+                    listOf(HudLyricSources.SOURCE_QQ, HudLyricSources.SOURCE_KUGOU),
+                    listOf(HudLyricSources.SOURCE_LRCLIB)
+                )
+                HudLyricSources.SOURCE_QQ -> listOf(
+                    listOf(HudLyricSources.SOURCE_QQ),
+                    listOf(HudLyricSources.SOURCE_NETEASE, HudLyricSources.SOURCE_KUGOU),
+                    listOf(HudLyricSources.SOURCE_LRCLIB)
+                )
+                HudLyricSources.SOURCE_KUGOU -> listOf(
+                    listOf(HudLyricSources.SOURCE_KUGOU),
+                    listOf(HudLyricSources.SOURCE_NETEASE, HudLyricSources.SOURCE_QQ),
+                    listOf(HudLyricSources.SOURCE_LRCLIB)
+                )
+                HudLyricSources.SOURCE_LRCLIB -> listOf(
+                    listOf(HudLyricSources.SOURCE_LRCLIB),
+                    listOf(
+                        HudLyricSources.SOURCE_NETEASE,
+                        HudLyricSources.SOURCE_QQ,
+                        HudLyricSources.SOURCE_KUGOU
+                    )
+                )
+                else -> listOf(
+                    listOf(
+                        HudLyricSources.SOURCE_NETEASE,
+                        HudLyricSources.SOURCE_QQ,
+                        HudLyricSources.SOURCE_KUGOU
+                    ),
+                    listOf(HudLyricSources.SOURCE_LRCLIB)
+                )
+            }
+
+        fun cacheKey(lyricsKey: String, preferredSource: String?): String {
+            val normalized = HudLyricSources.normalize(preferredSource)
+            return if (normalized == HudLyricSources.SOURCE_AUTO) {
+                lyricsKey
+            } else {
+                "$lyricsKey\nsrc=$normalized"
+            }
+        }
+
+        fun cacheKey(track: HudTrack, preferredSource: String?): String =
+            cacheKey(track.lyricsKey(), preferredSource)
+
+        internal fun probeSpec(provider: String): ProbeSpec? = when (provider) {
+            HudLyricSources.SOURCE_NETEASE -> ProbeSpec(
+                provider = HudLyricSources.SOURCE_NETEASE,
+                url = "https://music.163.com/api/song/lyric?id=186016&lv=1",
+                referer = "https://music.163.com/",
+                cookie = "os=pc",
+                userAgent = CatalogLyrics.browserUserAgent()
+            )
+            HudLyricSources.SOURCE_QQ -> ProbeSpec(
+                provider = HudLyricSources.SOURCE_QQ,
+                url = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=1&w=%E6%99%B4%E5%A4%A9&format=json",
+                referer = "https://y.qq.com/",
+                cookie = null,
+                userAgent = CatalogLyrics.browserUserAgent()
+            )
+            HudLyricSources.SOURCE_KUGOU -> ProbeSpec(
+                provider = HudLyricSources.SOURCE_KUGOU,
+                url = "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=%E6%99%B4%E5%A4%A9&duration=269000",
+                referer = "https://www.kugou.com/",
+                cookie = null,
+                userAgent = CatalogLyrics.browserUserAgent()
+            )
+            HudLyricSources.SOURCE_LRCLIB -> ProbeSpec(
+                provider = HudLyricSources.SOURCE_LRCLIB,
+                url = "https://lrclib.net/api/get?track_name=Yesterday&artist_name=The%20Beatles",
+                referer = null,
+                cookie = null,
+                userAgent = USER_AGENT
+            )
+            else -> null
+        }
+
+        fun probeLatencies(timeoutMs: Int = 3500): Map<String, Long> {
+            val effectiveTimeoutMs = timeoutMs.coerceAtLeast(500)
+            val providers = HudLyricSources.PROVIDERS
+            val pool = createPool("hud-lyrics-probe", providers.size)
+            val cancel = RequestCancel()
+            val futures = LinkedHashMap<String, Future<Long>>(providers.size)
+            val results = LinkedHashMap<String, Long>(providers.size)
+            val startNs = System.nanoTime()
+            val deadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(effectiveTimeoutMs + 300L)
+            try {
+                for (provider in providers) {
+                    val spec = probeSpec(provider)
+                    if (spec == null) {
+                        results[provider] = -1L
+                        continue
+                    }
+                    futures[provider] = pool.submit(Callable {
+                        probeSingle(spec, effectiveTimeoutMs, cancel)
+                    })
+                }
+                for ((provider, future) in futures) {
+                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                        .coerceAtLeast(1L)
+                    results[provider] = try {
+                        future.get(remainingMs, TimeUnit.MILLISECONDS)
+                    } catch (_: Throwable) {
+                        -1L
+                    }
+                }
+            } finally {
+                cancel.cancel()
+                for (future in futures.values) future.cancel(true)
+                pool.shutdownNow()
+            }
+            val ordered = LinkedHashMap<String, Long>(providers.size)
+            for (provider in providers) {
+                ordered[provider] = results[provider] ?: -1L
+            }
+            return ordered
+        }
+
+        private fun probeSingle(spec: ProbeSpec, timeoutMs: Int, cancel: RequestCancel): Long {
+            val startNs = System.nanoTime()
+            var connection: HttpURLConnection? = null
+            var keepAlive = false
+            return try {
+                cancel.throwIfCancelled()
+                val conn = URL(spec.url).openConnection() as HttpURLConnection
+                connection = conn
+                cancel.register(conn)
+                conn.requestMethod = "GET"
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
+                conn.instanceFollowRedirects = true
+                conn.useCaches = false
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("User-Agent", spec.userAgent)
+                if (!spec.referer.isNullOrEmpty()) conn.setRequestProperty("Referer", spec.referer)
+                if (!spec.cookie.isNullOrEmpty()) conn.setRequestProperty("Cookie", spec.cookie)
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    drainQuietly(conn.errorStream)
+                    return -1L
+                }
+                val length = conn.contentLength
+                if (length > MAX_RESPONSE_BYTES) return -1L
+                conn.inputStream.use { input ->
+                    val buffer = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        cancel.throwIfCancelled()
+                        total += read
+                        if (total > MAX_RESPONSE_BYTES) return -1L
+                    }
+                }
+                keepAlive = true
+                elapsedMs(startNs).coerceAtLeast(1L)
+            } catch (_: Throwable) {
+                -1L
+            } finally {
+                cancel.unregister(connection)
+                if (connection != null && !keepAlive) connection.disconnect()
+            }
+        }
+
+        fun fetch(track: HudTrack): FetchResult =
+            fetch(track, HudLyricSources.SOURCE_AUTO)
+
+        fun fetch(track: HudTrack, preferredSource: String?): FetchResult {
             val localPool = createPool("hud-lyrics-once", CATALOGS.size + 1)
             return try {
-                fetch(track, RequestCancel(), localPool)
+                fetch(track, preferredSource, RequestCancel(), localPool)
             } finally {
                 localPool.shutdownNow()
             }
         }
 
-        fun fetch(track: HudTrack, cancel: RequestCancel?, executor: ExecutorService): FetchResult {
+        fun fetch(track: HudTrack, cancel: RequestCancel?, executor: ExecutorService): FetchResult =
+            fetch(track, HudLyricSources.SOURCE_AUTO, cancel, executor)
+
+        fun fetch(
+            track: HudTrack,
+            preferredSource: String?,
+            cancel: RequestCancel?,
+            executor: ExecutorService
+        ): FetchResult {
             val startNs = System.nanoTime()
             val rootCancel = cancel ?: RequestCancel()
             if (rootCancel.isCancelled()) return FetchResult.cancelled(elapsedMs(startNs))
@@ -388,36 +613,93 @@ internal class LyricProvider(context: Context) {
             val misses = ArrayList<String>()
             val errors = ArrayList<String>()
             val traces = ArrayList<String>()
-            var domesticInstrumental = false
-            var instrumentalProvider = ""
 
-            val domesticCancel = rootCancel.child()
+            for (stage in providerStages(preferredSource)) {
+                if (rootCancel.isCancelled()) return FetchResult.cancelled(elapsedMs(startNs))
+                val terminal = if (stage.size == 1 && stage[0] == HudLyricSources.SOURCE_LRCLIB) {
+                    runLrclibStage(
+                        track = track,
+                        durationSeconds = durationSeconds,
+                        rootCancel = rootCancel,
+                        executor = executor,
+                        startNs = startNs,
+                        misses = misses,
+                        errors = errors,
+                        traces = traces
+                    )
+                } else {
+                    runCatalogStage(
+                        providers = stage,
+                        track = track,
+                        rootCancel = rootCancel,
+                        executor = executor,
+                        startNs = startNs,
+                        misses = misses,
+                        errors = errors,
+                        traces = traces
+                    )
+                }
+                if (terminal != null) return terminal
+            }
+
+            if (rootCancel.isCancelled()) return FetchResult.cancelled(elapsedMs(startNs))
+            val totalElapsedMs = elapsedMs(startNs)
+            val summary = joinTraces(traces)
+            if (misses.isEmpty() && errors.isNotEmpty()) {
+                return FetchResult.error(
+                    "歌词服务暂时不可用：" + errors[0], totalElapsedMs, summary
+                )
+            }
+            return FetchResult.missing(
+                "没有可用的同步歌词（已尝试 4 个歌词来源）", totalElapsedMs, summary
+            )
+        }
+
+        private fun runCatalogStage(
+            providers: List<String>,
+            track: HudTrack,
+            rootCancel: RequestCancel,
+            executor: ExecutorService,
+            startNs: Long,
+            misses: MutableList<String>,
+            errors: MutableList<String>,
+            traces: MutableList<String>
+        ): FetchResult? {
+            if (providers.isEmpty()) return null
+            var stageInstrumental = false
+            var instrumentalProvider = ""
+            val stageCancel = rootCancel.child()
             val completion = ExecutorCompletionService<ProviderOutcome>(executor)
-            val domesticFutures = ArrayList<Future<ProviderOutcome>>(CATALOGS.size)
+            val futures = ArrayList<Future<ProviderOutcome>>(providers.size)
+            val stageStartNs = System.nanoTime()
+            val singleLabel = if (providers.size == 1) CatalogLyrics.label(providers[0]) else ""
             try {
-                for (catalog in CATALOGS) {
+                for (catalog in providers) {
                     val label = CatalogLyrics.label(catalog)
-                    domesticFutures.add(
+                    futures.add(
                         completion.submit(Callable {
                             val itemStartNs = System.nanoTime()
                             val hit = CatalogLyrics.load(
-                                catalog, track.title, track.artist, track.durationMs, domesticCancel
+                                catalog, track.title, track.artist, track.durationMs, stageCancel
                             )
                             ProviderOutcome(catalog, label, hit, elapsedMs(itemStartNs))
                         })
                     )
                 }
 
-                val domesticDeadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(DOMESTIC_BUDGET_MS)
+                val deadlineNs = stageStartNs + TimeUnit.MILLISECONDS.toNanos(DOMESTIC_BUDGET_MS)
                 var completed = 0
-                while (completed < CATALOGS.size) {
+                while (completed < providers.size) {
                     if (rootCancel.isCancelled()) return FetchResult.cancelled(elapsedMs(startNs))
-                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(
-                        domesticDeadlineNs - System.nanoTime()
-                    )
+                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
                     if (remainingMs <= 0L) {
-                        traces.add("国内源超时(${DOMESTIC_BUDGET_MS}ms)")
-                        errors.add("国内歌词源：连接超时")
+                        if (singleLabel.isNotEmpty()) {
+                            traces.add("$singleLabel:超时(${DOMESTIC_BUDGET_MS}ms)")
+                            errors.add("$singleLabel：连接超时")
+                        } else {
+                            traces.add("国内源超时(${DOMESTIC_BUDGET_MS}ms)")
+                            errors.add("国内歌词源：连接超时")
+                        }
                         break
                     }
                     val finished = try {
@@ -427,15 +709,20 @@ internal class LyricProvider(context: Context) {
                         return FetchResult.cancelled(elapsedMs(startNs))
                     }
                     if (finished == null) {
-                        traces.add("国内源超时(${DOMESTIC_BUDGET_MS}ms)")
-                        errors.add("国内歌词源：连接超时")
+                        if (singleLabel.isNotEmpty()) {
+                            traces.add("$singleLabel:超时(${DOMESTIC_BUDGET_MS}ms)")
+                            errors.add("$singleLabel：连接超时")
+                        } else {
+                            traces.add("国内源超时(${DOMESTIC_BUDGET_MS}ms)")
+                            errors.add("国内歌词源：连接超时")
+                        }
                         break
                     }
                     completed++
                     val outcome = try {
                         finished.get()
                     } catch (_: Throwable) {
-                        errors.add("国内歌词源：请求失败")
+                        errors.add(if (singleLabel.isNotEmpty()) "$singleLabel：请求失败" else "国内歌词源：请求失败")
                         continue
                     }
                     if (outcome.hit.cancelled) continue
@@ -443,7 +730,7 @@ internal class LyricProvider(context: Context) {
                         val lyrics = LrcLyrics.parse(outcome.hit.raw)
                         if (lyrics != null && !lyrics.isPureMusicNotice()) {
                             traces.add("${outcome.label}:命中(${outcome.elapsedMs}ms)")
-                            domesticCancel.cancel()
+                            stageCancel.cancel()
                             return FetchResult.ready(
                                 lyrics, outcome.hit.raw, outcome.label,
                                 outcome.provider, elapsedMs(startNs), joinTraces(traces)
@@ -451,7 +738,7 @@ internal class LyricProvider(context: Context) {
                         }
                     }
                     if (outcome.hit.instrumental) {
-                        domesticInstrumental = true
+                        stageInstrumental = true
                         if (instrumentalProvider.isEmpty()) instrumentalProvider = outcome.provider
                         traces.add("${outcome.label}:纯音乐(${outcome.elapsedMs}ms)")
                     } else if (outcome.hit.message.isNotEmpty()) {
@@ -463,18 +750,29 @@ internal class LyricProvider(context: Context) {
                     }
                 }
             } finally {
-                domesticCancel.cancel()
-                for (future in domesticFutures) future.cancel(true)
+                stageCancel.cancel()
+                for (future in futures) future.cancel(true)
             }
-
             if (rootCancel.isCancelled()) return FetchResult.cancelled(elapsedMs(startNs))
-            if (domesticInstrumental) {
+            if (stageInstrumental) {
                 return FetchResult.instrumental(
                     "这首歌是纯音乐", instrumentalProvider,
                     elapsedMs(startNs), joinTraces(traces)
                 )
             }
+            return null
+        }
 
+        private fun runLrclibStage(
+            track: HudTrack,
+            durationSeconds: Int,
+            rootCancel: RequestCancel,
+            executor: ExecutorService,
+            startNs: Long,
+            misses: MutableList<String>,
+            errors: MutableList<String>,
+            traces: MutableList<String>
+        ): FetchResult? {
             val lrclibCancel = rootCancel.child()
             var lrclibFuture: Future<FetchResult>? = null
             val lrclibStartNs = System.nanoTime()
@@ -488,14 +786,15 @@ internal class LyricProvider(context: Context) {
                     if (lrclib.lyrics != null) {
                         traces.add("LRCLIB:命中(${lrclibElapsedMs}ms)")
                         return FetchResult.ready(
-                            lrclib.lyrics, lrclib.raw, "LRCLIB", "lrclib",
+                            lrclib.lyrics, lrclib.raw, "LRCLIB", HudLyricSources.SOURCE_LRCLIB,
                             elapsedMs(startNs), joinTraces(traces)
                         )
                     }
                     if (lrclib.state == "instrumental") {
                         traces.add("LRCLIB:纯音乐(${lrclibElapsedMs}ms)")
                         return FetchResult.instrumental(
-                            lrclib.message, "lrclib", elapsedMs(startNs), joinTraces(traces)
+                            lrclib.message, HudLyricSources.SOURCE_LRCLIB,
+                            elapsedMs(startNs), joinTraces(traces)
                         )
                     }
                     if (lrclib.state == "cancelled") {
@@ -524,18 +823,7 @@ internal class LyricProvider(context: Context) {
                 lrclibCancel.cancel()
                 lrclibFuture?.cancel(true)
             }
-
-            if (rootCancel.isCancelled()) return FetchResult.cancelled(elapsedMs(startNs))
-            val totalElapsedMs = elapsedMs(startNs)
-            val summary = joinTraces(traces)
-            if (misses.isEmpty() && errors.isNotEmpty()) {
-                return FetchResult.error(
-                    "歌词服务暂时不可用：" + errors[0], totalElapsedMs, summary
-                )
-            }
-            return FetchResult.missing(
-                "没有可用的同步歌词（已尝试 4 个歌词来源）", totalElapsedMs, summary
-            )
+            return null
         }
 
         private fun fetchLrclib(

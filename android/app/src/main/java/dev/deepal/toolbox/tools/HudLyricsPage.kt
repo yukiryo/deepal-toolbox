@@ -5,12 +5,14 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.hud.HudDisplayOptions
 import dev.deepal.toolbox.hud.HudGateway
+import dev.deepal.toolbox.hud.HudLyricSources
 import dev.deepal.toolbox.hud.HudState
 import dev.deepal.toolbox.hud.HudStatusPolicy
 import dev.deepal.toolbox.ui.BadgeTone
@@ -46,6 +48,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     override val isBusy: Boolean = false
@@ -64,12 +67,22 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var currentLyricView: MaterialTextView? = null
     private var nextLyricsView: MaterialTextView? = null
     private var lyricSourceChip: MaterialTextView? = null
+    private var refreshButton: MaterialButton? = null
     private var connection: MaterialTextView? = null
     private var permissionChip: MaterialTextView? = null
     private var permission: MaterialTextView? = null
     private var errorCard: MaterialCardView? = null
     private var error: MaterialTextView? = null
-    private var openAccess: com.google.android.material.button.MaterialButton? = null
+    private var openAccess: MaterialButton? = null
+    private var sourceSummaryText: MaterialTextView? = null
+    private var speedTestButton: MaterialButton? = null
+    private var sourceOptionView: ExpandableOptionView? = null
+    private var renderedSourceItems: List<String> = emptyList()
+    private var initialSpeedTested = false
+    private var isTestingSpeed = false
+    private var isRefreshing = false
+    private var speedTestJob: Job? = null
+    private var refreshJob: Job? = null
     private var pureDisplayOptionView: ExpandableOptionView? = null
     private var pureCustomInput: InlineInputField? = null
     private var pureSaveJob: Job? = null
@@ -80,6 +93,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     init {
         refreshLayout()
         startPolling()
+        triggerInitialSpeedTest()
     }
 
     override fun refreshLayout() {
@@ -134,6 +148,38 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         )
         lyricSourceChip = context.statusBadge("待机", BadgeTone.NEUTRAL)
         playingHeader.addView(lyricSourceChip)
+        refreshButton = context.button(
+            HudLyricsPagePolicy.refreshButtonLabel(isRefreshing),
+            style = ButtonStyle.TONAL
+        ) {
+            triggerManualRefresh()
+        }.apply {
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = context.dp(40f)
+            minimumHeight = context.dp(40f)
+            insetTop = 0
+            insetBottom = 0
+            cornerRadius = context.dp(12f)
+            setPadding(context.dp(14f), context.dp(6f), context.dp(14f), context.dp(6f))
+            setSingleLine(true)
+            maxLines = 1
+            contentDescription = "刷新当前歌词与 HUD 连接"
+            isEnabled = HudLyricsPagePolicy.isRefreshEnabled(
+                enabled = state.enabled,
+                notificationAccess = state.notificationAccess,
+                refreshing = isRefreshing
+            )
+        }
+        playingHeader.addView(
+            refreshButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = context.dp(8f)
+            }
+        )
         current.addView(playingHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(current, 12)
         songTitleView = context.text("尚未检测到正在播放的音乐", TextStyles.TitleMedium, TextTone.PRIMARY).apply {
@@ -170,6 +216,77 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
 
         val rightCol = context.column(0)
 
+        val sourceCard = context.column(20)
+        val sourceHeaderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val sourceMeta = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        sourceMeta.addView(context.text("歌词来源", TextStyles.TitleLarge))
+        context.addSpace(sourceMeta, 4)
+        sourceSummaryText = context.text(
+            HudLyricSources.formatSpeedStatus(state.sourceLatencies, isTestingSpeed),
+            TextStyles.BodyMedium,
+            TextTone.SECONDARY
+        )
+        sourceMeta.addView(sourceSummaryText)
+        sourceHeaderRow.addView(
+            sourceMeta,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        speedTestButton = context.button(
+            HudLyricsPagePolicy.speedTestButtonLabel(isTestingSpeed),
+            style = ButtonStyle.TONAL
+        ) {
+            runSourceSpeedTest(manual = true)
+        }.apply {
+            minimumHeight = context.dp(48f)
+            isEnabled = !isTestingSpeed
+            contentDescription = "测试各歌词源延迟"
+        }
+        sourceHeaderRow.addView(
+            speedTestButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = context.dp(12f)
+            }
+        )
+        sourceCard.addView(
+            sourceHeaderRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(sourceCard, 12)
+        renderedSourceItems = emptyList()
+        val initialSourceItems = HudLyricSources.formatOptionItems(state.sourceLatencies)
+        sourceOptionView = ExpandableOptionView(context).apply {
+            contentDescription = "选择歌词来源"
+            setHeaderText(HudLyricSources.formatHeaderSummary(state.preferredSource, state.sourceLatencies))
+            setItems(initialSourceItems, HudLyricSources.optionIndex(state.preferredSource)) { which ->
+                handlePreferredSourceSelection(which)
+            }
+            onExpandListener = {
+                pureDisplayOptionView?.collapse()
+                unmatchedDisplayOptionView?.collapse()
+            }
+        }
+        renderedSourceItems = initialSourceItems
+        sourceCard.addView(
+            sourceOptionView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        rightCol.addView(
+            context.card(sourceCard, CardStyle.FILLED),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        context.addSpace(rightCol, 16)
         val display = context.column(20)
         display.addView(context.text("歌词显示", TextStyles.TitleLarge))
         context.addSpace(display, 6)
@@ -197,6 +314,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 }
             }
             onExpandListener = {
+                sourceOptionView?.collapse()
                 unmatchedDisplayOptionView?.collapse()
             }
         }
@@ -243,6 +361,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 }
             }
             onExpandListener = {
+                sourceOptionView?.collapse()
                 pureDisplayOptionView?.collapse()
             }
         }
@@ -307,7 +426,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             context.noticeCard(
                 "匹配与避让说明",
                 listOf(
-                    "支持大多数公开系统媒体元数据的音乐播放器；并发匹配网易云音乐、QQ 音乐、酷狗音乐并优先采用最快命中结果，未命中再用 LRCLIB 兜底，支持内存与本地缓存。",
+                    "支持大多数公开系统媒体元数据的音乐播放器；可选自动并发竞速或指定网易云音乐、QQ 音乐、酷狗音乐、LRCLIB（指定来源未命中时自动回退其余来源兜底），支持各源延迟测速与本地缓存。",
+                    "若遇到切歌进度滞后，或车机导航、语音短暂抢占后 HUD 歌词停滞不动，可点击「正在播放」右上角的「刷新」一键重连 HUD 焦点并重搜歌词（弱网时自动保留已有歌词）。",
                     "切歌或正在匹配歌词期间，HUD 不显示占位内容；匹配成功后立即同步显示。",
                     "检测到车机定制 QQ 音乐或蓝牙音乐播放时，工具箱会自动避让，避免与车机原生 HUD 显示冲突。"
                 )
@@ -326,6 +446,12 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 update()
             }
         }
+    }
+
+    private fun triggerInitialSpeedTest() {
+        if (initialSpeedTested || disposed) return
+        initialSpeedTested = true
+        runSourceSpeedTest(manual = false)
     }
 
     private fun update() {
@@ -349,6 +475,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             status?.setTextAnimated(statusText(next))
             updateStatusChip(next)
             updateNowPlayingViews(next)
+            updateRefreshButton(next)
+            updateSourceViews(next)
             if (pureCustomInput?.isFocused != true) {
                 pureDisplayOptionView?.setHeaderText("纯音乐时显示：" + HudDisplayOptions.summary(
                     next.pureMusicDisplay,
@@ -380,6 +508,110 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             errorCard?.setVisibilityAnimated(next.lastError.isNotBlank())
         } finally {
             updating = false
+        }
+    }
+
+    private fun updateRefreshButton(current: HudState) {
+        refreshButton?.let { btn ->
+            btn.isEnabled = HudLyricsPagePolicy.isRefreshEnabled(
+                enabled = current.enabled,
+                notificationAccess = current.notificationAccess,
+                refreshing = isRefreshing
+            )
+            btn.text = HudLyricsPagePolicy.refreshButtonLabel(isRefreshing)
+        }
+    }
+
+    private fun updateSourceViews(current: HudState) {
+        sourceSummaryText?.setTextAnimated(
+            HudLyricSources.formatSpeedStatus(current.sourceLatencies, isTestingSpeed)
+        )
+        speedTestButton?.let { btn ->
+            btn.isEnabled = !isTestingSpeed
+            btn.text = HudLyricsPagePolicy.speedTestButtonLabel(isTestingSpeed)
+        }
+        val nextItems = HudLyricSources.formatOptionItems(current.sourceLatencies)
+        val selectedIndex = HudLyricSources.optionIndex(current.preferredSource)
+        sourceOptionView?.setHeaderText(
+            HudLyricSources.formatHeaderSummary(current.preferredSource, current.sourceLatencies)
+        )
+        if (HudLyricsPagePolicy.shouldRebuildSourceOptions(renderedSourceItems, nextItems)) {
+            renderedSourceItems = nextItems
+            sourceOptionView?.setItems(nextItems, selectedIndex) { which ->
+                handlePreferredSourceSelection(which)
+            }
+        } else {
+            sourceOptionView?.setSelectedIndex(selectedIndex)
+        }
+    }
+
+    private fun handlePreferredSourceSelection(which: Int) {
+        if (disposed) return
+        val selected = HudLyricSources.ALL_OPTIONS.getOrNull(which) ?: return
+        logAction("hud", "preferred_source", "切换歌词来源=$selected")
+        val next = HudGateway.setPreferredSource(activity, selected)
+        applyState(next)
+        val saved = next.preferredSource == HudLyricSources.normalize(selected)
+        if (saved && !disposed) {
+            activity.showMessage("已切换歌词来源：${HudLyricSources.label(selected)}")
+        } else if (!saved && !disposed) {
+            activity.showError("歌词来源设置未能保存，请重试。")
+        }
+    }
+
+    private fun runSourceSpeedTest(manual: Boolean) {
+        if (disposed || isTestingSpeed) return
+        logAction(
+            "hud",
+            "speed_test",
+            if (manual) "用户手动测试歌词源延迟" else "进入页面自动测试歌词源延迟"
+        )
+        isTestingSpeed = true
+        speedTestButton?.let { btn ->
+            btn.isEnabled = false
+            btn.text = HudLyricsPagePolicy.speedTestButtonLabel(true)
+        }
+        sourceSummaryText?.setTextAnimated(
+            HudLyricSources.formatSpeedStatus(state.sourceLatencies, testing = true)
+        )
+        speedTestJob = scope.launch {
+            val latencies = try {
+                HudGateway.testSourceLatencies(activity)
+            } finally {
+                isTestingSpeed = false
+            }
+            if (disposed) return@launch
+            applyState(HudGateway.state(activity))
+            if (manual) {
+                activity.showMessage(HudLyricsPagePolicy.speedTestResultMessage(latencies))
+            }
+        }
+    }
+
+    private fun triggerManualRefresh() {
+        if (disposed || isRefreshing) return
+        if (!HudLyricsPagePolicy.isRefreshEnabled(state.enabled, state.notificationAccess, isRefreshing)) {
+            return
+        }
+        logAction("hud", "refresh", "用户手动刷新歌词与 HUD 通道")
+        isRefreshing = true
+        updateRefreshButton(state)
+        refreshJob = scope.launch {
+            val latest = try {
+                withContext(Dispatchers.IO) {
+                    HudGateway.refresh(activity)
+                }
+                delay(350)
+                if (disposed) return@launch
+                HudGateway.state(activity)
+            } finally {
+                isRefreshing = false
+            }
+            if (disposed) return@launch
+            applyState(latest)
+            activity.showMessage(
+                HudLyricsPagePolicy.refreshResultMessage(hasTrack = latest.songTitle.isNotBlank())
+            )
         }
     }
 
@@ -541,6 +773,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         }
         pureSaveJob?.cancel()
         unmatchedSaveJob?.cancel()
+        speedTestJob?.cancel()
+        refreshJob?.cancel()
         scope.cancel(CancellationException("页面已关闭"))
     }
 
@@ -558,6 +792,49 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             HudDisplayOptions.MODE_OFF
         )
     }
+}
+
+object HudLyricsPagePolicy {
+    fun isRefreshEnabled(
+        enabled: Boolean,
+        notificationAccess: Boolean,
+        refreshing: Boolean
+    ): Boolean = enabled && notificationAccess && !refreshing
+
+    fun refreshButtonLabel(refreshing: Boolean): String =
+        if (refreshing) "刷新中…" else "刷新"
+
+    fun refreshResultMessage(hasTrack: Boolean): String =
+        if (hasTrack) {
+            "已刷新播放进度、HUD 通道并重新匹配歌词"
+        } else {
+            "已重连 HUD 通道并重新扫描播放器"
+        }
+
+    fun speedTestButtonLabel(testing: Boolean): String =
+        if (testing) "测速中…" else "测速"
+
+    fun speedTestResultMessage(latencies: Map<String, Long>): String {
+        var bestProvider: String? = null
+        var bestMs = Long.MAX_VALUE
+        for (provider in HudLyricSources.PROVIDERS) {
+            val ms = latencies[provider] ?: continue
+            if (ms > 0L && ms < bestMs) {
+                bestProvider = provider
+                bestMs = ms
+            }
+        }
+        return if (bestProvider != null) {
+            "测速完成，最快来源：${HudLyricSources.label(bestProvider)}（${bestMs}ms）"
+        } else {
+            "测速完成，当前各歌词源响应超时"
+        }
+    }
+
+    fun shouldRebuildSourceOptions(
+        renderedItems: List<String>,
+        nextItems: List<String>
+    ): Boolean = renderedItems != nextItems
 }
 
 private fun String.compact(limit: Int = 32): String =
