@@ -19,7 +19,8 @@ import dev.deepal.toolbox.ui.AppPickerDialog
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
-import dev.deepal.toolbox.ui.ExpandableOptionView
+import dev.deepal.toolbox.ui.PageRefreshPolicy
+import dev.deepal.toolbox.ui.PageRefreshSnapshot
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.addSpace
@@ -30,6 +31,7 @@ import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setTextImmediate
 import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
@@ -62,8 +64,9 @@ class MediaCardPanel(
     private var toggle: MaterialSwitch? = null
     private var chip: MaterialTextView? = null
     private var status: MaterialTextView? = null
-    private var slotTitle: MaterialTextView? = null
-    private var optionView: ExpandableOptionView? = null
+    private var slotRow: LinearLayout? = null
+    private var slotValue: MaterialTextView? = null
+    private var chooseSlotButton: MaterialButton? = null
     private var installButton: MaterialButton? = null
     private var installedLine: MaterialTextView? = null
     private var installedHint: MaterialTextView? = null
@@ -72,7 +75,7 @@ class MediaCardPanel(
     private var errorView: MaterialTextView? = null
     private var slots: List<MediaCardSlot> = emptyList()
     private var options: List<MediaCardSlot> = emptyList()
-    private var renderedItems: List<String> = emptyList()
+    private var lastSnapshot: PageRefreshSnapshot? = null
     private var state: MediaCardState = MediaCardSettings.state(appContext)
     private var busy = false
     private var updating = false
@@ -113,7 +116,7 @@ class MediaCardPanel(
         slots = MediaCardSlots.load(appContext)
         state = MediaCardSettings.state(appContext)
         options = computeOptions()
-        renderedItems = emptyList()
+        lastSnapshot = null
 
         val content = context.column(20)
         val header = LinearLayout(context).apply {
@@ -150,14 +153,41 @@ class MediaCardPanel(
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         context.addSpace(content, 12)
-        slotTitle = context.text("卡片来源", TextStyles.TitleMedium)
-        content.addView(slotTitle)
-        context.addSpace(content, 6)
-        optionView = ExpandableOptionView(context).apply {
-            contentDescription = "选择主页卡片来源"
+        val slotRowView = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
+        slotRow = slotRowView
+        val slotMeta = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val slotTitle = context.text("卡片来源", TextStyles.TitleMedium)
+        slotMeta.addView(slotTitle)
+        context.addSpace(slotMeta, 4)
+        val slotValueView = context.text("未选择", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+            setTextIsSelectable(true)
+        }
+        slotValue = slotValueView
+        slotMeta.addView(slotValueView)
+        slotRowView.addView(
+            slotMeta,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val chooseButton = context.button("选择", style = ButtonStyle.TONAL) { chooseSlot() }.apply {
+            contentDescription = "选择主页卡片来源"
+            minWidth = 0
+            minimumWidth = 0
+        }
+        chooseSlotButton = chooseButton
+        slotRowView.addView(
+            chooseButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = context.dp(12f) }
+        )
         content.addView(
-            optionView,
+            slotRowView,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         context.addSpace(content, 10)
@@ -216,30 +246,25 @@ class MediaCardPanel(
             updating = false
         }
         val installed = state.installedPackage.isNotBlank()
-        val items = options.map { slot ->
-            val suffix = if (slot.packageName == state.installedPackage) " · 已安装" else ""
-            slot.displayName + suffix
+        val installedLabel = MediaCardSlots.label(state.installedPackage)
+        installedLine?.let { view ->
+            val value = if (installed) "已安装：$installedLabel（${state.installedPackage}）" else ""
+            if (view.text?.toString() != value) view.text = value
         }
-        val selected = options.indexOfFirst { it.packageName == state.slotPackage }
-        optionView?.setHeaderText(
-            when {
-                state.slotPackage.isBlank() -> "卡片来源：未选择"
+        installedHint?.let { view ->
+            val value = if (installed) "已安装 $installedLabel，先卸载才能换" else ""
+            if (view.text?.toString() != value) view.text = value
+        }
+        slotValue?.let { view ->
+            val value = when {
+                state.slotPackage.isBlank() -> "未选择"
                 state.slotPackage == state.installedPackage ->
-                    "卡片来源：${MediaCardSlots.displayName(state.slotPackage)} · 已安装"
-                else -> "卡片来源：${MediaCardSlots.displayName(state.slotPackage)} · 待安装"
+                    "${MediaCardSlots.displayName(state.slotPackage)} · 已安装"
+                else -> "${MediaCardSlots.label(state.slotPackage)} · 待安装"
             }
-        )
-        if (items != renderedItems) {
-            renderedItems = items
-            optionView?.setItems(items, selected) { which -> onSlotSelected(which) }
-        } else {
-            optionView?.setSelectedIndex(selected)
+            if (view.text?.toString() != value) view.text = value
         }
-        val label = MediaCardSlots.label(state.installedPackage)
-        installedLine?.text = if (installed) "已安装：$label（${state.installedPackage}）" else ""
-        installedHint?.text = if (installed) "已安装 $label，先卸载才能换" else ""
-        slotTitle?.setVisibilityAnimated(!installed)
-        optionView?.setVisibilityAnimated(!installed)
+        slotRow?.setVisibilityAnimated(!installed)
         installButton?.setVisibilityAnimated(!installed)
         installedLine?.setVisibilityAnimated(installed)
         installedHint?.setVisibilityAnimated(installed)
@@ -247,6 +272,10 @@ class MediaCardPanel(
         installButton?.let { button ->
             button.isEnabled = !busy && state.slotPackage.isNotBlank()
             button.text = if (busy) "正在安装…" else "安装"
+        }
+        chooseSlotButton?.let { button ->
+            button.isEnabled = !busy && !installed
+            button.text = "选择"
         }
         uninstallButton?.let { button ->
             button.isEnabled = !busy
@@ -257,10 +286,25 @@ class MediaCardPanel(
         jumpButton?.isEnabled = !busy
         val (badgeLabel, tone) = badge()
         chip?.updateBadge(badgeLabel, tone)
-        status?.setTextAnimated(statusText())
+        // 状态行只在关键字段变化时更新，不再每秒触发读屏播报。
+        val snapshot = panelSnapshot()
+        val decision = PageRefreshPolicy.compare(lastSnapshot, snapshot)
+        lastSnapshot = snapshot
+        if (decision.updateText) {
+            val nextStatus = statusText()
+            status?.let { if (decision.animate) it.setTextAnimated(nextStatus) else it.setTextImmediate(nextStatus) }
+        }
         errorView?.text = state.lastError
         errorView?.setVisibilityAnimated(state.lastError.isNotBlank())
     }
+
+    /** 每秒刷新的状态快照：切歌、播放态、匹配/错误状态才允许动画。 */
+    private fun panelSnapshot(): PageRefreshSnapshot = PageRefreshSnapshot(
+        trackKey = state.lastTitle,
+        playState = listOf(state.enabled, state.running, state.lastOutcome).joinToString("|"),
+        matchState = listOf(state.installedPackage, state.lastYieldReason, state.lastError).joinToString("|"),
+        textKey = listOf(state.slotPackage, state.jumpTargetPackage, busy, options.size).joinToString("|")
+    )
 
     private fun badge(): Pair<String, BadgeTone> = when {
         state.installedPackage.isBlank() -> "未安装" to if (state.enabled) BadgeTone.WARNING else BadgeTone.NEUTRAL
@@ -277,7 +321,7 @@ class MediaCardPanel(
         val base = when {
             state.installedPackage.isBlank() && options.isEmpty() ->
                 "26 个卡片来源都已被真实应用占用，暂时没有可装的槽位。"
-            state.installedPackage.isBlank() -> "未安装：先选择卡片来源并点击安装。"
+            state.installedPackage.isBlank() -> "未安装：点「选择」挑一个卡片来源，再点「安装」。"
             !state.enabled -> "已安装：${MediaCardSlots.label(state.installedPackage)}。打开开关后生效。"
             state.lastOutcome == MediaCardSettings.OUTCOME_YIELDED ->
                 "已让位（${state.lastYieldReason.ifBlank { "车机原生来源" }}）"
@@ -366,14 +410,39 @@ class MediaCardPanel(
         }
     }
 
-    private fun onSlotSelected(which: Int) {
+    /** 打开卡片来源弹窗：26 个槽位放进可滚动列表，已占用置灰不可点。 */
+    private fun chooseSlot() {
+        if (disposed || busy) return
+        if (state.installedPackage.isNotBlank()) {
+            host.showMessage("已安装 ${MediaCardSlots.label(state.installedPackage)}，先卸载才能换")
+            return
+        }
+        scope.launch {
+            val occupied = withContext(Dispatchers.IO) {
+                slots.filter { slot -> MediaCardSlots.visibleInstalled(appContext, slot.packageName) }
+                    .map { it.packageName }
+                    .toSet()
+            }
+            if (disposed) return@launch
+            val choices = MediaCardSlotPicker.choices(slots, occupied, state.slotPackage)
+            logAction(
+                "mediacard",
+                "slot_picker",
+                "打开卡片来源弹窗：可用 ${choices.count { !it.occupied }} / 共 ${choices.size}",
+                DiagnosticResult.SUCCESS
+            )
+            val picker = MediaCardSlotChooserDialog.create(context, choices) { slot -> selectSlot(slot) }
+            showDialog(picker)
+        }
+    }
+
+    private fun selectSlot(slot: MediaCardSlot) {
         if (disposed || busy) return
         if (state.installedPackage.isNotBlank()) {
             host.showMessage("已安装 ${MediaCardSlots.label(state.installedPackage)}，先卸载才能换")
             render()
             return
         }
-        val slot = options.getOrNull(which) ?: return
         if (slot.packageName == state.slotPackage) return
         if (!MediaCardSettings.writeSlot(appContext, slot.packageName)) {
             host.showError("卡片来源没能保存，请重试。")

@@ -22,6 +22,8 @@ import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.ExpandableOptionView
 import dev.deepal.toolbox.ui.InlineInputField
+import dev.deepal.toolbox.ui.PageRefreshPolicy
+import dev.deepal.toolbox.ui.PageRefreshSnapshot
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -38,6 +40,7 @@ import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.setTextAnimated
+import dev.deepal.toolbox.ui.setTextImmediate
 import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
@@ -92,6 +95,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var unmatchedCustomInput: InlineInputField? = null
     private var unmatchedSaveJob: Job? = null
     private var mediaCardPanel: MediaCardPanel? = null
+    private var lastSnapshot: PageRefreshSnapshot? = null
 
     init {
         refreshLayout()
@@ -103,6 +107,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         val context = activity.uiContext
         updating = false
+        lastSnapshot = null
         mediaCardPanel?.dispose()
         mediaCardPanel = null
         val column = context.column()
@@ -487,47 +492,116 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private fun applyState(next: HudState) {
         if (disposed) return
         state = next
+        val snapshot = hudSnapshot(next)
+        val decision = PageRefreshPolicy.compare(lastSnapshot, snapshot)
+        lastSnapshot = snapshot
         updating = true
         try {
             toggle?.isChecked = next.enabled
-            status?.setTextAnimated(statusText(next))
             updateStatusChip(next)
-            updateNowPlayingViews(next)
             updateRefreshButton(next)
             updateSourceViews(next)
-            if (pureCustomInput?.isFocused != true) {
-                pureDisplayOptionView?.setHeaderText("纯音乐时显示：" + HudDisplayOptions.summary(
-                    next.pureMusicDisplay,
-                    next.pureMusicCustom,
-                    HudDisplayOptions.PURE_MUSIC_DEFAULT
-                ).compact())
-                pureDisplayOptionView?.setSelectedIndex(pureModes.indexOf(HudDisplayOptions.mode(next.pureMusicDisplay)))
-                pureCustomInput?.setVisibleAnimated(next.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM)
-                pureCustomInput?.text = next.pureMusicCustom
+            // 关键字段没变就完全不碰文本：每秒轮询不再反复触发文字动画，滑动也不会被打断。
+            if (decision.updateText) {
+                applyKeyTexts(next, animate = decision.animate)
             }
-            if (unmatchedCustomInput?.isFocused != true) {
-                unmatchedDisplayOptionView?.setHeaderText("未匹配到歌词时显示：" + HudDisplayOptions.summary(
-                    next.unmatchedDisplay,
-                    next.unmatchedCustom,
-                    HudDisplayOptions.UNMATCHED_DEFAULT
-                ).compact())
-                unmatchedDisplayOptionView?.setSelectedIndex(unmatchedModes.indexOf(HudDisplayOptions.mode(next.unmatchedDisplay)))
-                unmatchedCustomInput?.setVisibleAnimated(next.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM)
-                unmatchedCustomInput?.text = next.unmatchedCustom
-            }
-            connection?.text = connectionText(next)
-            permissionChip?.updateBadge(
-                if (next.notificationAccess) "已授权" else "未授权",
-                if (next.notificationAccess) BadgeTone.SUCCESS else BadgeTone.WARNING
-            )
-            permission?.text = if (next.notificationAccess) "已允许读取系统媒体会话。" else if (next.enabled) "尚未允许。开启后需要在这里完成一次系统授权。" else "尚未允许。"
+            updateDisplaySettings(next)
+            permitViews(next)
             openAccess?.setVisibilityAnimated(!next.notificationAccess)
-            error?.text = next.lastError
             errorCard?.setVisibilityAnimated(next.lastError.isNotBlank())
         } finally {
             updating = false
         }
     }
+
+    /** 只保留会被动画影响的关键文本；切歌、播放态变化、匹配状态变化时才允许动画。 */
+    private fun applyKeyTexts(next: HudState, animate: Boolean) {
+        applyText(status, statusText(next), animate)
+        updateNowPlayingViews(next, animate)
+        applyText(connection, connectionText(next), animate = false)
+        error?.text = next.lastError
+    }
+
+    private fun applyText(target: MaterialTextView?, value: CharSequence, animate: Boolean, slideDp: Float = 0f) {
+        if (target == null) return
+        if (animate) target.setTextAnimated(value, slideDp) else target.setTextImmediate(value)
+    }
+
+    /** 歌词显示设置不属于播放态，永远直接赋值，避免设置项每秒参与动画。 */
+    private fun updateDisplaySettings(next: HudState) {
+        if (pureCustomInput?.isFocused != true) {
+            pureDisplayOptionView?.setHeaderText("纯音乐时显示：" + HudDisplayOptions.summary(
+                next.pureMusicDisplay,
+                next.pureMusicCustom,
+                HudDisplayOptions.PURE_MUSIC_DEFAULT
+            ).compact())
+            pureDisplayOptionView?.setSelectedIndex(pureModes.indexOf(HudDisplayOptions.mode(next.pureMusicDisplay)))
+            pureCustomInput?.setVisibleAnimated(next.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM)
+            setInputText(pureCustomInput, next.pureMusicCustom)
+        }
+        if (unmatchedCustomInput?.isFocused != true) {
+            unmatchedDisplayOptionView?.setHeaderText("未匹配到歌词时显示：" + HudDisplayOptions.summary(
+                next.unmatchedDisplay,
+                next.unmatchedCustom,
+                HudDisplayOptions.UNMATCHED_DEFAULT
+            ).compact())
+            unmatchedDisplayOptionView?.setSelectedIndex(unmatchedModes.indexOf(HudDisplayOptions.mode(next.unmatchedDisplay)))
+            unmatchedCustomInput?.setVisibleAnimated(next.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM)
+            setInputText(unmatchedCustomInput, next.unmatchedCustom)
+        }
+    }
+
+    private fun setInputText(input: InlineInputField?, value: String) {
+        if (input == null || input.text == value) return
+        input.text = value
+    }
+
+    private fun permitViews(next: HudState) {
+        permissionChip?.updateBadge(
+            if (next.notificationAccess) "已授权" else "未授权",
+            if (next.notificationAccess) BadgeTone.SUCCESS else BadgeTone.WARNING
+        )
+        val text = if (next.notificationAccess) "已允许读取系统媒体会话。" else if (next.enabled) "尚未允许。开启后需要在这里完成一次系统授权。" else "尚未允许。"
+        permission?.let { if (it.text?.toString() != text) it.text = text }
+    }
+
+    /** 每秒轮询的状态快照：关键字段进前面几项，进度/位置这类高频字段单列。 */
+    private fun hudSnapshot(next: HudState): PageRefreshSnapshot = PageRefreshSnapshot(
+        trackKey = next.packageName + '|' + next.songTitle,
+        playState = listOf(
+            next.enabled,
+            next.notificationAccess,
+            next.running,
+            next.dsiConnected,
+            next.focusGranted,
+            next.hudVisible,
+            next.lyricState
+        ).joinToString("|"),
+        matchState = listOf(
+            next.cached,
+            next.matchSource,
+            next.lyricsMessage,
+            next.matchElapsedMs,
+            next.lastError
+        ).joinToString("|"),
+        textKey = listOf(
+            next.artist,
+            next.appLabel,
+            next.currentLyric,
+            next.nextLyric,
+            next.next2Lyric,
+            next.pureMusicDisplay,
+            next.pureMusicCustom,
+            next.unmatchedDisplay,
+            next.unmatchedCustom,
+            next.preferredSource,
+            next.sourceLatencies,
+            isTestingSpeed,
+            isRefreshing
+        ).joinToString("|")
+        // 当前 HUD 状态没有独立的时间进度字段（歌词进度体现为 currentLyric 变化，属于关键文本），
+        // progress 留给后续带进度/位置的状态，保持策略接口完整。
+    )
 
     private fun updateRefreshButton(current: HudState) {
         refreshButton?.let { btn ->
@@ -536,17 +610,20 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 notificationAccess = current.notificationAccess,
                 refreshing = isRefreshing
             )
-            btn.text = HudLyricsPagePolicy.refreshButtonLabel(isRefreshing)
+            val label = HudLyricsPagePolicy.refreshButtonLabel(isRefreshing)
+            if (btn.text?.toString() != label) btn.text = label
         }
     }
 
     private fun updateSourceViews(current: HudState) {
-        sourceSummaryText?.setTextAnimated(
+        // 测速结果是低频状态，直接赋值即可，不参与文字动画。
+        sourceSummaryText?.setTextImmediate(
             HudLyricSources.formatSpeedStatus(current.sourceLatencies, isTestingSpeed)
         )
         speedTestButton?.let { btn ->
             btn.isEnabled = !isTestingSpeed
-            btn.text = HudLyricsPagePolicy.speedTestButtonLabel(isTestingSpeed)
+            val label = HudLyricsPagePolicy.speedTestButtonLabel(isTestingSpeed)
+            if (btn.text?.toString() != label) btn.text = label
         }
         val nextItems = HudLyricSources.formatOptionItems(current.sourceLatencies)
         val selectedIndex = HudLyricSources.optionIndex(current.preferredSource)
@@ -589,7 +666,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             btn.isEnabled = false
             btn.text = HudLyricsPagePolicy.speedTestButtonLabel(true)
         }
-        sourceSummaryText?.setTextAnimated(
+        sourceSummaryText?.setTextImmediate(
             HudLyricSources.formatSpeedStatus(state.sourceLatencies, testing = true)
         )
         speedTestJob = scope.launch {
@@ -645,32 +722,33 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         }
     }
 
-    private fun updateNowPlayingViews(state: HudState) {
+    private fun updateNowPlayingViews(state: HudState, animate: Boolean) {
         if (state.songTitle.isBlank()) {
-            songTitleView?.setTextAnimated("尚未检测到正在播放的音乐", slideDp = 5f)
+            applyText(songTitleView, "尚未检测到正在播放的音乐", animate, slideDp = 5f)
             nowPlaying?.setVisibilityAnimated(false)
         } else {
-            songTitleView?.setTextAnimated(state.songTitle, slideDp = 5f)
+            applyText(songTitleView, state.songTitle, animate, slideDp = 5f)
             val app = state.appLabel.ifBlank { state.packageName }
             val meta = listOfNotNull(
                 state.artist.takeIf { it.isNotBlank() },
                 app.takeIf { it.isNotBlank() }
             ).joinToString(" · ")
-            nowPlaying?.setTextAnimated(meta)
+            applyText(nowPlaying, meta, animate)
             nowPlaying?.setVisibilityAnimated(meta.isNotBlank())
         }
 
         if (state.currentLyric.isNotBlank()) {
-            currentLyricView?.setTextAnimated(state.currentLyric, slideDp = 8f)
+            // 歌词换句属于关键文本更新，但不动画，避免逐句闪烁。
+            applyText(currentLyricView, state.currentLyric, animate, slideDp = 8f)
             val upcoming = listOf(state.nextLyric, state.next2Lyric).filter { it.isNotBlank() }.joinToString("\n")
-            nextLyricsView?.setTextAnimated(upcoming, slideDp = 4f)
+            applyText(nextLyricsView, upcoming, animate, slideDp = 4f)
             nextLyricsView?.setVisibilityAnimated(upcoming.isNotBlank())
             val source = HudStatusPolicy.sourceChipLabel(state.cached, state.matchSource, state.lyricsMessage)
             lyricSourceChip?.updateBadge(source.compact(14), BadgeTone.SUCCESS)
         } else {
-            currentLyricView?.setTextAnimated(lyricHeadlineFallback(state), slideDp = 5f)
+            applyText(currentLyricView, lyricHeadlineFallback(state), animate, slideDp = 5f)
             val detail = lyricDetailFallback(state)
-            nextLyricsView?.setTextAnimated(detail, slideDp = 3f)
+            applyText(nextLyricsView, detail, animate, slideDp = 3f)
             nextLyricsView?.setVisibilityAnimated(detail.isNotBlank())
             val (chipLabel, chipTone) = when (state.lyricState) {
                 "searching" -> "匹配中" to BadgeTone.ACTIVE

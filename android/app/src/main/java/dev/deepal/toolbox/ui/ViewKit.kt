@@ -408,6 +408,27 @@ fun Context.scroll(child: View, maxWidthDp: Int = 1040): ScrollView = ScrollView
     addView(centerHost)
 }
 
+/**
+ * 内容按 `WRAP_CONTENT` 自然撑开、超过 [maxHeightDp] 才滚动的竖排滚动容器。
+ * 高度上限只用 dp 计算，不做 px/dp 混算，弹窗在竖屏、横屏和车机高 DPI 下都不会超出屏幕。
+ */
+fun Context.cappedScroll(maxHeightDp: Float, child: View): ScrollView = CappedScrollView(this, maxHeightDp).apply {
+    overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+    isVerticalScrollBarEnabled = true
+    clipToPadding = false
+    addView(
+        child,
+        FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+    )
+}
+
+private class CappedScrollView(context: Context, private val maxHeightDp: Float) : ScrollView(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val capPx = context.dp(maxHeightDp.coerceAtLeast(48f))
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(capPx, MeasureSpec.AT_MOST))
+    }
+}
+
 fun Context.button(
     label: String,
     style: ButtonStyle = ButtonStyle.FILLED,
