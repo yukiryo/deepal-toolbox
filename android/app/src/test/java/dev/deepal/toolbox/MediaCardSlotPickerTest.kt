@@ -56,8 +56,14 @@ class MediaCardSlotPickerTest {
 
     @Test
     fun listHeightStaysUsableAcrossWindowHeights() {
-        assertEquals(120f, MediaCardSlotPicker.listHeightDp(180f))
-        assertEquals(360f, MediaCardSlotPicker.listHeightDp(900f))
-        assertEquals(240f, MediaCardSlotPicker.listHeightDp(480f))
+        // 车机窗口在应用 dp 空间约 720dp：要够高（远大于两行），但不能超窗口
+        assertEquals(420f, MediaCardSlotPicker.listHeightDp(720f))
+        // 常规手机竖屏
+        assertEquals(420f, MediaCardSlotPicker.listHeightDp(900f))
+        assertEquals(384f, MediaCardSlotPicker.listHeightDp(480f))
+        // 极端矮窗口：不能超出"窗口高度减标题/摘要/按钮"
+        assertEquals(92f, MediaCardSlotPicker.listHeightDp(180f))
+        // 未知高度回退
+        assertEquals(160f, MediaCardSlotPicker.listHeightDp(0f))
     }
 }

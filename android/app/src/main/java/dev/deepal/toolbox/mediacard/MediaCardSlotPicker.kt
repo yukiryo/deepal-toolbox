@@ -1,7 +1,5 @@
 package dev.deepal.toolbox.mediacard
 
-import dev.deepal.toolbox.ui.AppPickerDialog
-
 /**
  * 卡片来源弹窗里的一行：`可用` 可选，`已占用`（车机真实应用在用）置灰不可点，
  * `当前已选` 标出用户已经存下的来源。
@@ -50,8 +48,19 @@ object MediaCardSlotPicker {
             )
     }
 
-    /** 弹窗列表高度上限（dp）：竖屏、横屏与车机高 DPI 下都不会超出屏幕，也不会只剩一条。 */
-    fun listHeightDp(windowHeightDp: Float): Float = AppPickerDialog.computeListHeightDp(windowHeightDp)
+    /**
+     * 弹窗列表高度上限（dp）：先按"窗口高度减标题/摘要/按钮"取余量，再夹在 160–420dp。
+     *
+     * 车机窗口在应用自己的 dp 空间里约 720dp（2560x1440 @1280dpi 会被界面缩放归一到 ~320dpi），
+     * 直接套用 `AppPickerDialog.computeListHeightDp(windowHeightDp)` 会拿到 120dp 下限、只能露出两行。
+     * 这里保证：既要够高（26 个来源能一屏多看几行），又绝不超出窗口。
+     */
+    fun listHeightDp(windowHeightDp: Float): Float {
+        if (windowHeightDp <= 0f) return 160f
+        val room = windowHeightDp - 88f
+        val preferred = (windowHeightDp - 96f).coerceIn(160f, 420f)
+        return preferred.coerceIn(72f, room.coerceAtLeast(72f))
+    }
 
     fun summaryLine(choices: List<MediaCardSlotChoice>): String {
         val available = choices.count { !it.occupied }

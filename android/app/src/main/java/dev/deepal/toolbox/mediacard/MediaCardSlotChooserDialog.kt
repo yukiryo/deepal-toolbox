@@ -61,7 +61,11 @@ object MediaCardSlotChooserDialog {
                 }
             )
         }
-        val windowHeightDp = context.resources.configuration.screenHeightDp.toFloat()
+        // 用应用自己的 dp 空间算窗口高度：车机 2560x1440@1280dpi 经界面缩放后约 720dp，
+        // 直接读 configuration.screenHeightDp 会得到 180（未归一），弹窗会矮到只露两行。
+        val metrics = context.resources.displayMetrics
+        val windowHeightDp =
+            if (metrics.density > 0f) metrics.heightPixels / metrics.density else 0f
         root.addView(
             context.cappedScroll(MediaCardSlotPicker.listHeightDp(windowHeightDp), list),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
