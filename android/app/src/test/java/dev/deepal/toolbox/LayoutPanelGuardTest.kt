@@ -12,15 +12,18 @@ import java.io.File
  *   https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
  * - 间距统一、不随内容变化：https://m3.material.io/foundations/layout/grids-spacing/spacing
  *
- * 两条硬规则，扫描 `src/main/java/dev/deepal/toolbox/tools`（页面层）：
+ * 三条硬规则，扫描 `src/main/java/dev/deepal/toolbox/tools`（页面层）：
  * 1. 手写双列 `LinearLayout.LayoutParams(0, ..., WRAP_CONTENT, 1f)` → 失败并给 `文件:行号`；
  *    确实不是双列面板的（卡片标题栏、并排按钮行），在那一行上方加 `// allow-two-column: 原因`。
  * 2. 用 weight / MATCH_PARENT 撑开剩余高度或间距（`Space` + `layout_weight`、`weightSum`、
  *    高度 `MATCH_PARENT` 的卡片、高度 0 加 weight 的占位）→ 失败并给 `文件:行号`。
+ * 3. 窗格列上出现裸的 `addView(...)`（不经过 `addPaneCard` / 卡片）→ 失败并给 `文件:行号`；
+ *    窗格确实要整块显隐、里面装的已经是卡片的，在那一行上方加 `// allow-bare-pane: 原因`。
  */
 class LayoutPanelGuardTest {
 
     private val allowMarker = "allow-two-column"
+    private val allowBarePaneMarker = "allow-bare-pane"
     private val scanRelativePath = "src/main/java/dev/deepal/toolbox/tools"
 
     @Test
@@ -34,8 +37,8 @@ class LayoutPanelGuardTest {
                 页面里还有手写的双列 LayoutParams，必须改走两窗格：
                 ${offenders.joinToString("\n")}
 
-                做法：设置项用 context.addSectionHeader + context.addListRow 放进主窗格，
-                状态/说明/操作按钮放进支持窗格（context.twoPanePage(...) 建骨架）；
+                做法：每个分组用 context.addPaneCard(窗格列, "分组标题") 拿卡内内容容器，
+                卡内列表行用 context.addListRow(...)，下拉选择 / 输入框 / 整宽按钮用 context.addCardInset(...)；
                 确实不是双列面板（卡片标题栏、并排按钮行）的，在那一行上方加：// allow-two-column: 原因
                 """.trimIndent()
             )
@@ -77,6 +80,69 @@ class LayoutPanelGuardTest {
             }
             .toList()
     }
+
+    /**
+     * 窗格里的分组必须用卡片承托：直接往窗格列 `addView(...)` 裸内容 → 失败。
+     *
+     * 窗格列的变量名从 `twoPanePage(... focusContent = { focus -> ... })` 的 lambda 参数读，
+     * 不写死名字；往窗格里 `addView` 卡片（含 `CardStyle` / `noticeCard`）是合法写法。
+     * 窗格确实要整块显隐、里面装的已经是卡片的，在那一行上方加 `// allow-bare-pane: 原因`。
+     */
+    @Test
+    fun toolPagesDoNotAddBareContentToPanes() {
+        val offenders = resolveSourceDir().walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .flatMap { file ->
+                val lines = file.readLines()
+                val paneNames = paneColumnNames(lines)
+                if (paneNames.isEmpty()) return@flatMap emptyList<String>()
+                val cardVars = cardVariables(lines)
+                lines.mapIndexedNotNull { index, line ->
+                    val addsToPane = paneNames.any { name ->
+                        Regex("\\b" + Regex.escape(name) + "\\s*\\.\\s*addView\\s*\\(").containsMatchIn(line)
+                    }
+                    if (!addsToPane) return@mapIndexedNotNull null
+                    if (addsCard(lines, index, cardVars)) return@mapIndexedNotNull null
+                    val allowed = line.contains(allowBarePaneMarker) ||
+                        (index > 0 && lines[index - 1].contains(allowBarePaneMarker))
+                    if (allowed) null else "${file.name}:${index + 1}  ${line.trim()}"
+                }
+            }
+            .toList()
+        if (offenders.isNotEmpty()) {
+            fail(
+                """
+                窗格里还有裸内容（没经过 addPaneCard 的卡片承托）：
+                ${offenders.joinToString("\n")}
+
+                做法：每个分组用 context.addPaneCard(窗格列, "分组标题") 拿到卡内内容容器，
+                卡内列表行用 context.addListRow(...)，下拉框 / 输入框 / 整宽按钮用 context.addCardInset(...)；
+                窗格确实要整块显隐、里面装的已经是卡片的，在那一行上方加：// allow-bare-pane: 原因
+                依据：https://m3.material.io/components/cards/overview
+                """.trimIndent()
+            )
+        }
+    }
+
+    /** 从 `twoPanePage(...)` 的 focusContent / supportingContent lambda 参数读出窗格列变量名。 */
+    private fun paneColumnNames(lines: List<String>): List<String> {
+        val regex = Regex("(?:focusContent|supportingContent)\\s*=\\s*\\{\\s*(\\w+)\\s*->")
+        return lines.mapNotNull { line -> regex.find(line)?.groupValues?.get(1) }.distinct()
+    }
+
+    /** `addView` 的实参是卡片（卡内自带 CardStyle、noticeCard 说明卡、或 `= context.card(...)` 的变量）：合法写法。 */
+    private fun addsCard(lines: List<String>, index: Int, cardVars: Set<String>): Boolean {
+        val snippet = lines.subList(index, minOf(index + 3, lines.size)).joinToString(" ")
+        if (snippet.contains("CardStyle.") || snippet.contains("noticeCard(")) return true
+        val afterAddView = snippet.substringAfter("addView", "")
+        return cardVars.any { name -> Regex("\\b" + Regex.escape(name) + "\\b").containsMatchIn(afterAddView) }
+    }
+
+    /** 页里 `val xxx = context.card(...)` / `xxx = context.card(...)` 这类卡片变量。 */
+    private fun cardVariables(lines: List<String>): Set<String> =
+        lines.mapNotNull { line ->
+            Regex("(\\w+)\\s*=\\s*[\\w.]*card\\s*\\(").find(line)?.groupValues?.get(1)
+        }.toSet()
 
     private fun isHandRolledTwoColumn(line: String): Boolean {
         val compact = line.filterNot { it.isWhitespace() }

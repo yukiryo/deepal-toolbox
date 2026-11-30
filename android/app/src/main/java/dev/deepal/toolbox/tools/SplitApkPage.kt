@@ -21,19 +21,19 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addCard
 import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPaneInset
-import dev.deepal.toolbox.ui.addSectionHeader
+import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.checkBox
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.noticeCard
-import dev.deepal.toolbox.ui.paneColumn
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.scroll
@@ -106,29 +106,29 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         updateControls()
     }
 
-    /** 主窗格：选择安装包与修改项目，全部按 M3 列表行拆开。 */
+    /** 主窗格：安装包与修改项目 —— 每个分组一张卡片，卡内按 M3 列表行拆开。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        context.addSectionHeader(focus, "安装包")
+        val packageCard = context.addPaneCard(focus, "安装包")
         choose = context.button(if (inputUri == null) "选择 APK" else "更换 APK", style = ButtonStyle.TONAL) { chooseApk() }
-        context.addPaneInset(focus, choose!!)
+        context.addCardInset(packageCard, choose!!)
         fileInfo = context.text(fileText, TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
-        context.addPaneInset(focus, fileInfo!!)
+        context.addCardInset(packageCard, fileInfo!!)
 
-        context.addSectionHeader(focus, "修改项目")
+        val optionsCard = context.addPaneCard(focus, "修改项目")
         splitOption = context.checkBox("", enableSplit) { value ->
             if (disposed || isBusy || enableSplit == value) return@checkBox
             enableSplit = value
             optionsChanged()
         }
-        context.addListRow(focus, "分屏兼容", "放宽最小宽度限制，提升分屏与悬浮窗兼容性。", trailing = splitOption)
+        context.addListRow(optionsCard, "分屏兼容", "放宽最小宽度限制，提升分屏与悬浮窗兼容性。", trailing = splitOption)
         dpiOption = context.checkBox("", includeDpi) { value ->
             if (disposed || isBusy || includeDpi == value) return@checkBox
             includeDpi = value
             optionsChanged()
         }
-        context.addListRow(focus, "加入应用内 DPI 工具", "在目标应用内提供 DPI 调节，不改系统 DPI。", trailing = dpiOption)
-        dpiOptions = context.paneColumn().apply {
+        context.addListRow(optionsCard, "加入应用内 DPI 工具", "在目标应用内提供 DPI 调节，不改系统 DPI。", trailing = dpiOption)
+        dpiOptions = context.cardColumn().apply {
             dpiInput = context.input(
                 this,
                 "初始 DPI（0 跟随系统）",
@@ -147,15 +147,15 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
                 )
             )
         }
-        context.addPaneInset(focus, dpiOptions!!)
-        context.addPaneInset(
-            focus,
+        context.addCardInset(optionsCard, dpiOptions!!)
+        context.addCardInset(
+            optionsCard,
             context.text("未勾选项目保持原样，原 APK 已有配置不会改动。", TextStyles.BodyMedium)
         )
         selectionHint = context.text("请至少勾选一个修改项目。", TextStyles.BodyMedium, TextTone.ERROR).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        context.addPaneInset(focus, selectionHint!!)
+        context.addCardInset(optionsCard, selectionHint!!)
     }
 
     /** 支持窗格：状态徽章、进度与修改/安装操作。 */

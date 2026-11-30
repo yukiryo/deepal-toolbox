@@ -24,10 +24,10 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addCard
 import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPaneInset
-import dev.deepal.toolbox.ui.addSectionHeader
+import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
@@ -118,19 +118,19 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         applyState(state)
     }
 
-    /** 主窗格：同步开关、歌词来源、歌词显示与媒体读取权限，全是设置项。 */
+    /** 主窗格：同步开关、歌词来源、歌词显示与媒体读取权限 —— 每个分组一张卡片。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        context.addSectionHeader(focus, "同步到 HUD")
+        val syncCard = context.addPaneCard(focus, "同步到 HUD")
         toggle = context.materialSwitch("", state.enabled) { value ->
             if (updating || disposed) return@materialSwitch
             if (!value) logAction("hud", "toggle", "用户关闭 HUD 歌词桥")
             else logAction("hud", "toggle", "用户开启 HUD 歌词桥")
             applyState(HudGateway.setEnabled(activity, value))
         }.apply { contentDescription = "开启或关闭 HUD 歌词桥" }
-        context.addListRow(focus, "同步歌词到 HUD", "把逐句歌词推送到车机 HUD。", trailing = toggle)
+        context.addListRow(syncCard, "同步歌词到 HUD", "把逐句歌词推送到车机 HUD。", trailing = toggle)
 
-        context.addSectionHeader(focus, "歌词来源")
+        val sourceCard = context.addPaneCard(focus, "歌词来源")
         speedTestButton = context.button(
             HudLyricsPagePolicy.speedTestButtonLabel(isTestingSpeed),
             style = ButtonStyle.TONAL
@@ -141,12 +141,12 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             isEnabled = !isTestingSpeed
             contentDescription = "测试各歌词源延迟"
         }
-        context.addListRow(column = focus, title = "歌词来源", trailing = speedTestButton)
+        context.addListRow(column = sourceCard, title = "歌词来源", trailing = speedTestButton)
         sourceSummaryText = context.text(
             HudLyricSources.formatSpeedStatus(state.sourceLatencies, isTestingSpeed),
             TextStyles.BodyMedium
         )
-        context.addPaneInset(focus, sourceSummaryText!!)
+        context.addCardInset(sourceCard, sourceSummaryText!!)
         renderedSourceItems = emptyList()
         val initialSourceItems = HudLyricSources.formatOptionItems(state.sourceLatencies)
         sourceOptionView = ExpandableOptionView(context).apply {
@@ -161,11 +161,11 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             }
         }
         renderedSourceItems = initialSourceItems
-        context.addPaneInset(focus, sourceOptionView!!)
+        context.addCardInset(sourceCard, sourceOptionView!!)
 
-        context.addSectionHeader(focus, "歌词显示")
-        context.addPaneInset(
-            focus,
+        val displayCard = context.addPaneCard(focus, "歌词显示")
+        context.addCardInset(
+            displayCard,
             context.text("设置纯音乐或未匹配歌词时 HUD 的显示内容。", TextStyles.BodyMedium)
         )
         val pureLabels = listOf(HudDisplayOptions.PURE_MUSIC_DEFAULT, "歌名", "自定义", "不显示")
@@ -194,14 +194,14 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 unmatchedDisplayOptionView?.collapse()
             }
         }
-        context.addPaneInset(focus, pureDisplayOptionView!!)
+        context.addCardInset(displayCard, pureDisplayOptionView!!)
         pureCustomInput = context.inlineInput(
-            focus,
+            displayCard,
             hint = "自定义纯音乐显示内容",
             value = state.pureMusicCustom,
             maxLength = HudDisplayOptions.MAX_CUSTOM_LENGTH,
             helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存",
-            horizontalInsetDp = 16
+            horizontalInsetDp = 0
         ) { text ->
             if (state.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) {
                 scheduleSaveCustom(true, text)
@@ -235,14 +235,14 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 pureDisplayOptionView?.collapse()
             }
         }
-        context.addPaneInset(focus, unmatchedDisplayOptionView!!)
+        context.addCardInset(displayCard, unmatchedDisplayOptionView!!)
         unmatchedCustomInput = context.inlineInput(
-            focus,
+            displayCard,
             hint = "自定义未匹配显示内容",
             value = state.unmatchedCustom,
             maxLength = HudDisplayOptions.MAX_CUSTOM_LENGTH,
             helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存",
-            horizontalInsetDp = 16
+            horizontalInsetDp = 0
         ) { text ->
             if (state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) {
                 scheduleSaveCustom(false, text)
@@ -251,19 +251,19 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             visibility = if (state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
         }
 
-        context.addSectionHeader(focus, "媒体读取权限")
+        val permissionCard = context.addPaneCard(focus, "媒体读取权限")
         permissionChip = context.statusBadge("检查中")
-        context.addListRow(column = focus, title = "媒体读取权限", trailing = permissionChip)
+        context.addListRow(column = permissionCard, title = "媒体读取权限", trailing = permissionChip)
         permission = context.text("", TextStyles.BodyMedium)
-        context.addPaneInset(focus, permission!!)
+        context.addCardInset(permissionCard, permission!!)
         openAccess = context.button("前往允许通知使用权", style = ButtonStyle.FILLED) {
             val result = HudGateway.openAccessSettings(activity)
             if (result.isFailure) activity.showError("未能打开媒体读取权限页面，请在系统设置中进入通知使用权。")
             update()
         }
-        context.addPaneInset(focus, openAccess!!)
-        context.addPaneInset(
-            focus,
+        context.addCardInset(permissionCard, openAccess!!)
+        context.addCardInset(
+            permissionCard,
             context.text(
                 "在系统列表中找到“深蓝工具箱”，打开通知使用权。工具箱只读取媒体标题、歌手、专辑、播放状态和进度，不读取通知正文。",
                 TextStyles.BodyMedium

@@ -328,7 +328,8 @@ fun Context.addCard(
 /**
  * 两窗格页面骨架（M3 canonical example: supporting pane）：页头下面直接是「主窗格 + 支持窗格」。
  *
- * - 主窗格（focus）：弹性宽，放**设置项** —— [addSectionHeader] + [addListRow] 组成分组列表；
+ * - 主窗格（focus）：弹性宽，放**设置项** —— 每个分组用 [addPaneCard] 包一张卡片，卡内用
+ *   [addListRow] 列表行与 [addCardInset] 整宽控件；
  * - 支持窗格（supporting）：并排时固定 360dp，放**状态、说明、操作按钮、进度、错误卡**；
  *   窗口 <840dp 时落到主窗格下方，宽度弹性。
  *
@@ -373,34 +374,68 @@ fun Context.paneColumn(horizontalPaddingDp: Int = 0, verticalPaddingDp: Int = 0)
         setPadding(horizontal, vertical, horizontal, vertical)
     }
 
-/** 窗格里的整宽控件（分段按钮、下拉选择、说明文字）：跟列表行一样留 16dp 横向内边距。 */
-fun Context.addPaneInset(column: LinearLayout, child: View) {
-    column.addView(
-        child,
-        LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = dp(16f)
-            marginEnd = dp(16f)
-        }
-    )
-}
-
-/** 分组标题：沿用现有 `TitleSmall` 字级与 `TextTone`，不自造字号。 */
-fun Context.addSectionHeader(column: LinearLayout, label: String): MaterialTextView {
-    val header = text(label, TextStyles.TitleSmall, TextTone.ACCENT).apply {
-        setPadding(dp(16f), 0, dp(16f), 0)
+/**
+ * 窗格里的分组卡片（M3 Card）：一张卡承载一个分组，卡片之间固定 [PanePolicy.GAP_DP]。
+ *
+ * 卡片内边距 16dp，卡内首行是分组标题（`TitleMedium` 字级）；列表行用 [addListRow]（56/72/88dp），
+ * 下拉框、输入框、整宽按钮、说明文字用 [addCardInset]（占满卡内宽度）。
+ * 卡片是自然高度 `wrap_content`，不会按剩余高度拉伸。
+ * 返回卡内内容容器。
+ *
+ * 出处：https://m3.material.io/components/cards/overview
+ * （「Use a card to display content and actions on a single topic」，卡内可以放列表行）
+ */
+fun Context.addPaneCard(pane: LinearLayout, title: String? = null): LinearLayout {
+    val content = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val padding = dp(PanePolicy.GAP_DP)
+        setPadding(padding, padding, padding, padding)
     }
-    column.addView(
-        header,
+    if (title != null) {
+        content.addView(
+            text(title, TextStyles.TitleMedium, TextTone.PRIMARY).apply {
+                setTag(R.id.deepal_pane_card_title, true)
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+    }
+    pane.addView(
+        card(content, CardStyle.FILLED),
         LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
     )
-    return header
+    return content
 }
+
+/** 卡内子分组容器：卡里需要整块显隐的内容（如按目标切换的一组控件）。间距同样由 [addCardInset] 发。 */
+fun Context.cardColumn(): LinearLayout = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+}
+
+/** 需要在页面里整体显隐分组卡片时用（例如切换安装目标时隐藏「连接设备」整张卡）。 */
+fun View.paneCardHost(): MaterialCardView = parent as MaterialCardView
+
+/** 卡内整宽控件（下拉框、输入框、整宽按钮、说明文字）：占满卡内宽度，与上一项固定 12dp。 */
+fun Context.addCardInset(card: LinearLayout, child: View) {
+    card.addView(
+        child,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = cardItemGap(card)
+        }
+    )
+}
+
+/** 卡内元素间距：卡内第一项 0，其余固定 12dp（列表行之间用 1dp 分隔线，不走这档）。 */
+private fun Context.cardItemGap(card: LinearLayout): Int =
+    if (card.childCount == 0) 0 else dp(12f)
 
 /** 卡片标题栏：标题弹性 + 尾部徽章/按钮（卡片内排布，不是双列面板）。 */
 fun Context.addCardHeader(column: LinearLayout, title: String, trailing: View? = null): LinearLayout {
@@ -432,7 +467,10 @@ fun Context.addCardHeader(column: LinearLayout, title: String, trailing: View? =
 }
 
 /**
- * M3 列表行：单行 56dp、双行 72dp（三行 88dp），行内 16dp 水平内边距，前置图标槽 24dp。
+ * M3 列表行：单行 56dp、双行 72dp（三行 88dp），前置图标槽 24dp。
+ *
+ * 行放在 [addPaneCard] 的卡内容里：水平内边距由卡片统一给 16dp，所以行内水平内边距是 0；
+ * 相邻两行之间自动插一条 `deepal_outline_variant` 1dp 分隔线。
  * 出处：https://m3.material.io/components/lists/specs
  */
 fun Context.addListRow(
@@ -451,7 +489,8 @@ fun Context.addListRow(
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
+        setPadding(0, dp(8f), 0, dp(8f))
+        setTag(R.id.deepal_list_row, true)
     }
     if (onClick != null) {
         row.background = roundedRipple(Color.TRANSPARENT, cornerDp = 12f)
@@ -506,9 +545,22 @@ fun Context.addListRow(
             ).apply { marginStart = dp(12f) }
         )
     }
+    val previous = column.getChildAt(column.childCount - 1)
+    val previousIsRow = previous != null && previous.getTag(R.id.deepal_list_row) == true
+    val previousIsTitle = previous != null && previous.getTag(R.id.deepal_pane_card_title) == true
+    if (previousIsRow) {
+        // 相邻行之间：1dp 分隔线，行高仍是额定 56/72dp。
+        column.addView(
+            dividerView(),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f))
+        )
+    }
     column.addView(
         row,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, rowHeightPx)
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, rowHeightPx).apply {
+            // 行内已有 8dp 纵向内边距，跟卡内标题贴在一起不会显挤；其它情况走固定间距。
+            topMargin = if (previousIsRow || previousIsTitle) 0 else cardItemGap(column)
+        }
     )
 }
 

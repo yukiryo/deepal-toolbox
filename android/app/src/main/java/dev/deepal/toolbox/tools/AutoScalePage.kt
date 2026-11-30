@@ -29,19 +29,19 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addCard
 import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPaneInset
-import dev.deepal.toolbox.ui.addSectionHeader
+import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.beginSmoothLayoutChange
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
+import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.findMotionRoot
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
-import dev.deepal.toolbox.ui.paneColumn
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.pulseSubtle
 import dev.deepal.toolbox.ui.safeError
@@ -136,16 +136,16 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         updateControls()
     }
 
-    /** 主窗格：应用列表与每个应用的缩放比例，全是设置项。 */
+    /** 主窗格：「应用列表」分组一张卡片，应用条目本身仍是卡内的小卡片。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        context.addSectionHeader(focus, "应用列表")
+        val listCard = context.addPaneCard(focus, "应用列表")
         listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
-        context.addPaneInset(focus, listHint)
-        ruleRows = context.paneColumn()
-        context.addPaneInset(focus, ruleRows)
+        context.addCardInset(listCard, listHint)
+        ruleRows = context.cardColumn()
+        context.addCardInset(listCard, ruleRows)
         addApp = context.button("添加应用", style = ButtonStyle.TONAL) { loadApps() }
-        context.addPaneInset(focus, addApp)
+        context.addCardInset(listCard, addApp)
     }
 
     /** 支持窗格：Shizuku 状态与启用/停用操作。 */

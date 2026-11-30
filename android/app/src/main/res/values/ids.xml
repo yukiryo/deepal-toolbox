@@ -9,4 +9,6 @@
     <item name="deepal_motion_badge_animator" type="id" />
     <item name="deepal_motion_pending_text" type="id" />
     <item name="deepal_motion_text_deadline" type="id" />
+    <item name="deepal_pane_card_title" type="id" />
+    <item name="deepal_list_row" type="id" />
 </resources>

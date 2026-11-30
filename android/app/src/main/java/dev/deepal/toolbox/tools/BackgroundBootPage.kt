@@ -21,10 +21,10 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addCard
 import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPaneInset
-import dev.deepal.toolbox.ui.addSectionHeader
+import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.column
@@ -94,10 +94,10 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         update()
     }
 
-    /** 主窗格：后台保护开关、将恢复的功能、后台权限 —— 全是设置项，按 M3 列表行拆开。 */
+    /** 主窗格：后台保护、将恢复的功能、后台权限 —— 每个分组一张卡片，卡内按 M3 列表行拆开。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        context.addSectionHeader(focus, "后台保护")
+        val protectCard = context.addPaneCard(focus, "后台保护")
         backgroundToggle = context.materialSwitch("", backgroundEnabled) { value ->
             if (updating || disposed) return@materialSwitch
             backgroundEnabled = value
@@ -109,11 +109,11 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             } else activity.showError("未能保存保持后台设置，请重试。")
             update()
         }.apply { contentDescription = "保持后台并隐藏后台卡片" }
-        context.addListRow(focus, "保持后台", "保持后台运行，并隐藏后台卡片。", trailing = backgroundToggle)
+        context.addListRow(protectCard, "保持后台", "保持后台运行，并隐藏后台卡片。", trailing = backgroundToggle)
         backgroundStatus = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        context.addPaneInset(focus, backgroundStatus!!)
+        context.addCardInset(protectCard, backgroundStatus!!)
         bootToggle = context.materialSwitch("", bootEnabled) { value ->
             if (updating || disposed) return@materialSwitch
             bootEnabled = value
@@ -122,43 +122,43 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             update()
             if (value) activity.requestBackgroundPermissions()
         }.apply { contentDescription = "开机后恢复已开启功能并重连 Shizuku" }
-        context.addListRow(focus, "开机自动恢复", "开机后恢复已开启功能并重连 Shizuku。", trailing = bootToggle)
+        context.addListRow(protectCard, "开机自动恢复", "开机后恢复已开启功能并重连 Shizuku。", trailing = bootToggle)
 
-        context.addSectionHeader(focus, "将恢复的功能")
+        val restoreCard = context.addPaneCard(focus, "将恢复的功能")
         bgRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(focus, "保持后台", trailing = bgRestoreBadge)
+        context.addListRow(restoreCard, "保持后台", trailing = bgRestoreBadge)
         landscapeRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(focus, "强制锁定横屏", trailing = landscapeRestoreBadge)
+        context.addListRow(restoreCard, "强制锁定横屏", trailing = landscapeRestoreBadge)
         autoScaleRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(focus, "应用自动缩放", trailing = autoScaleRestoreBadge)
+        context.addListRow(restoreCard, "应用自动缩放", trailing = autoScaleRestoreBadge)
         hudRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(focus, "HUD 歌词桥", trailing = hudRestoreBadge)
+        context.addListRow(restoreCard, "HUD 歌词桥", trailing = hudRestoreBadge)
 
-        context.addSectionHeader(focus, "后台权限")
+        val permissionCard = context.addPaneCard(focus, "后台权限")
         batteryBadge = context.statusBadge("检查中")
-        context.addListRow(focus, "电池优化白名单", trailing = batteryBadge)
+        context.addListRow(permissionCard, "电池优化白名单", trailing = batteryBadge)
         notifBadge = context.statusBadge("检查中")
-        context.addListRow(focus, "运行状态通知", trailing = notifBadge)
+        context.addListRow(permissionCard, "运行状态通知", trailing = notifBadge)
         requestPermissions = context.button("前往关闭电池优化", style = ButtonStyle.FILLED) {
             logAction("background", "permission", "申请后台权限")
             activity.requestBackgroundPermissions()
         }
-        context.addPaneInset(focus, requestPermissions!!)
+        context.addCardInset(permissionCard, requestPermissions!!)
         notificationSettings = context.button("打开通知设置", style = ButtonStyle.TONAL) {
             logAction("background", "notification_settings", "打开通知设置")
             activity.openBackgroundNotificationSettings()
         }
-        context.addPaneInset(focus, notificationSettings!!)
+        context.addCardInset(permissionCard, notificationSettings!!)
         val appSettings = context.button("打开系统应用设置", style = ButtonStyle.OUTLINED) {
             logAction("background", "app_settings", "打开系统应用设置")
             activity.openAppSettings()
         }
-        context.addPaneInset(focus, appSettings)
+        context.addCardInset(permissionCard, appSettings)
         val permissionNote = context.text(
             "请允许通知和电池优化；车机另有“自启动/后台运行”开关时，也请允许深蓝工具箱。",
             TextStyles.BodyMedium
         )
-        context.addPaneInset(focus, permissionNote)
+        context.addCardInset(permissionCard, permissionNote)
     }
 
     /** 支持窗格：Shizuku 重连状态、最近恢复记录与运行边界说明。 */

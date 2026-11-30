@@ -36,9 +36,9 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addCard
 import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addListRow
-import dev.deepal.toolbox.ui.addPaneInset
-import dev.deepal.toolbox.ui.addSectionHeader
+import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.button
@@ -102,12 +102,12 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         syncExportButton()
     }
 
-    /** 主窗格：更新通道、访问令牌、加速节点与检查更新，全部是设置项。 */
+    /** 主窗格：「版本更新与 GitHub 仓库」分组一张卡片，卡内是更新通道与检查操作。 */
     private fun buildUpdatePane(focus: LinearLayout, versionName: String) {
         val context = activity.uiContext
-        context.addSectionHeader(focus, "版本更新与 GitHub 仓库")
-        context.addPaneInset(
-            focus,
+        val updateCard = context.addPaneCard(focus, "版本更新与 GitHub 仓库")
+        context.addCardInset(
+            updateCard,
             context.text("支持从 GitHub Release 检测更新，并通过并发测速自动选择最快代理节点。", TextStyles.BodyMedium)
         )
 
@@ -200,7 +200,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 DiagnosticResult.SUCCESS
             )
         }
-        context.addPaneInset(focus, tokenInputLayout)
+        context.addCardInset(updateCard, tokenInputLayout)
 
         val speedTestButton = context.button("测速", style = ButtonStyle.TONAL) {}
         speedTestButton.apply {
@@ -226,9 +226,9 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 }
             }
         }
-        context.addListRow(column = focus, title = "下载加速节点", trailing = speedTestButton)
+        context.addListRow(column = updateCard, title = "下载加速节点", trailing = speedTestButton)
         proxySummaryText = context.text(buildSpeedTestStatusText(), TextStyles.BodyMedium)
-        context.addPaneInset(focus, proxySummaryText!!)
+        context.addCardInset(updateCard, proxySummaryText!!)
 
         val proxyItems = buildProxyOptionLabels()
         proxyOptionView = ExpandableOptionView(context).apply {
@@ -237,7 +237,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 handleProxySelection(index)
             }
         }
-        context.addPaneInset(focus, proxyOptionView!!)
+        context.addCardInset(updateCard, proxyOptionView!!)
 
         val startupSwitch = MaterialSwitch(context).apply {
             isChecked = UpdatePreferences.isCheckOnStartup(activity)
@@ -247,7 +247,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 logAction("update", "config", "启动检查更新=$isChecked", DiagnosticResult.SUCCESS)
             }
         }
-        context.addListRow(focus, "启动时检查更新", trailing = startupSwitch)
+        context.addListRow(updateCard, "启动时检查更新", trailing = startupSwitch)
 
         val periodicSwitch = MaterialSwitch(context).apply {
             isChecked = UpdatePreferences.isCheckPeriodic(activity)
@@ -257,7 +257,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 logAction("update", "config", "定时检查更新=$isChecked", DiagnosticResult.SUCCESS)
             }
         }
-        context.addListRow(focus, "定时检查更新（每 6 小时）", trailing = periodicSwitch)
+        context.addListRow(updateCard, "定时检查更新（每 6 小时）", trailing = periodicSwitch)
 
         val checkButton = context.button("立即检查更新", style = ButtonStyle.FILLED) {}
         checkButton.setOnClickListener {
@@ -281,7 +281,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 }
             }
         }
-        context.addPaneInset(focus, checkButton)
+        context.addCardInset(updateCard, checkButton)
     }
 
     /** 支持窗格：应用信息、作者、诊断导出与注意事项。 */
