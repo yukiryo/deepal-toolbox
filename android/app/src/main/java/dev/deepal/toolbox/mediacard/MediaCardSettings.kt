@@ -8,7 +8,7 @@ import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 data class MediaCardState(
     val enabled: Boolean = false,
     val slotPackage: String = "",
-    val jumpTargetPackage: String = MediaCardSettings.DEFAULT_JUMP_TARGET,
+    val jumpTargetPackage: String = "",
     val installedPackage: String = "",
     val installedVersion: String = "",
     val lastPublishAt: Long = 0L,
@@ -26,7 +26,6 @@ data class MediaCardState(
 
 object MediaCardSettings {
     const val PREFS = "mediacard-v1"
-    const val DEFAULT_JUMP_TARGET = "com.kugou.android.auto"
 
     const val OUTCOME_IDLE = "idle"
     const val OUTCOME_PLAYING = "playing"
@@ -59,9 +58,7 @@ object MediaCardSettings {
         return MediaCardState(
             enabled = prefs.getBoolean(ENABLED, false),
             slotPackage = prefs.getString(SLOT_PACKAGE, "").orEmpty(),
-            jumpTargetPackage = prefs.getString(JUMP_TARGET, DEFAULT_JUMP_TARGET)
-                .orEmpty()
-                .ifBlank { DEFAULT_JUMP_TARGET },
+            jumpTargetPackage = prefs.getString(JUMP_TARGET, "").orEmpty(),
             installedPackage = prefs.getString(INSTALLED_PACKAGE, "").orEmpty(),
             installedVersion = prefs.getString(INSTALLED_VERSION, "").orEmpty(),
             lastPublishAt = prefs.getLong(LAST_PUBLISH_AT, 0L),
@@ -89,14 +86,15 @@ object MediaCardSettings {
         return preferences(context).edit().putString(SLOT_PACKAGE, target).commit()
     }
 
+    /** 点卡片跳转目标：空字符串表示“跟随当前正在播放的来源”。 */
     fun writeJumpTarget(context: Context, packageName: String?): Boolean {
-        val target = packageName?.trim().orEmpty().ifBlank { DEFAULT_JUMP_TARGET }
+        val target = packageName?.trim().orEmpty()
         val saved = preferences(context).edit().putString(JUMP_TARGET, target).commit()
         ToolboxDiagnostics.event(
             MODULE,
             "jump_target",
             if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-            "点卡片跳转=$target"
+            "点卡片跳转=" + target.ifBlank { "跟随正在播放" }
         )
         return saved
     }
@@ -122,6 +120,7 @@ object MediaCardSettings {
         preferences(context).edit()
             .putString(INSTALLED_PACKAGE, "")
             .putString(INSTALLED_VERSION, "")
+            .putString(LAST_ERROR, "")
             .commit()
 
     fun writeError(context: Context, message: String) {

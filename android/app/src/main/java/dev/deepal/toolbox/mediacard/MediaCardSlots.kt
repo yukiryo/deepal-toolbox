@@ -120,7 +120,8 @@ object MediaCardSlots {
         return slot.displayName
     }
 
-    fun isInstalled(context: Context, packageName: String?): Boolean {
+    /** 只问 PackageManager：`<queries>` 已列出全部槽位包，批量扫占用时不必逐个起 shell 进程。 */
+    fun visibleInstalled(context: Context, packageName: String?): Boolean {
         val target = packageName?.trim().orEmpty()
         if (target.isEmpty()) return false
         return runCatching {
@@ -129,14 +130,18 @@ object MediaCardSlots {
         }.getOrDefault(false)
     }
 
-    fun isUsable(context: Context, packageName: String?): Boolean {
-        val slot = find(packageName) ?: return false
-        return !isInstalled(context, slot.packageName)
+    /**
+     * 是否已经装着这个包。PackageManager 受包可见性限制，看不见时再用 Shizuku 的 `pm path` 复核，
+     * 避免把“已经装好但查不到”的槽位当成可用。
+     */
+    fun isInstalled(context: Context, packageName: String?): Boolean {
+        val target = packageName?.trim().orEmpty()
+        if (target.isEmpty()) return false
+        return MediaCardInstallPolicy.isInstalled(
+            packageVisible = { visibleInstalled(context, target) },
+            shellInstalled = { MediaCardPackageQuery.pmPathAvailable(context, target) }
+        )
     }
-
-    /** 未安装的槽位；已装桥的当前槽位由页面单独补进下拉。 */
-    fun usable(context: Context, slots: List<MediaCardSlot> = load(context)): List<MediaCardSlot> =
-        slots.filterNot { isInstalled(context, it.packageName) }
 
     private const val MODULE = "mediacard"
 }

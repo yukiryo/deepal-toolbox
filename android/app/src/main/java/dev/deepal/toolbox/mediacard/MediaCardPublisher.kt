@@ -72,6 +72,7 @@ internal class MediaCardPublisher(private val context: Context) {
     private var lastArt: ByteArray? = null
     private var lastLogAt = 0L
     private var lastLoggedKey = ""
+    private var lastTargetPackage = ""
     private var failureNoticed = false
 
     private val controlSender: IntentSender? by lazy { buildControlSender() }
@@ -320,6 +321,8 @@ internal class MediaCardPublisher(private val context: Context) {
         } else {
             snapshot.positionMs.coerceAtLeast(0L)
         }
+        val target = MediaCardPayloads.jumpTarget(settings.jumpTargetPackage, snapshot.packageName)
+        logTargetIfChanged(target, snapshot.packageName, settings.jumpTargetPackage)
         val payload = MediaCardPayloads.build(
             metadata = MediaCardMetadata(
                 title = snapshot.title,
@@ -340,7 +343,7 @@ internal class MediaCardPublisher(private val context: Context) {
             context = appContext,
             payload = payload,
             art = art(snapshot),
-            targetPackage = settings.jumpTargetPackage,
+            targetPackage = target,
             controlSender = controlSender,
             extrasKeyValues = MediaCardBridge.extrasForKey(settings.installedPackage)
         )
@@ -471,7 +474,22 @@ internal class MediaCardPublisher(private val context: Context) {
             "publish",
             DiagnosticResult.SUCCESS,
             "来源=${snapshot.packageName} 状态=${if (playing) "播放" else "暂停"} " +
-                "标题=${snapshot.title.ifBlank { "未知" }} 歌手=${snapshot.artist.ifBlank { "未知" }}"
+                "标题=${snapshot.title.ifBlank { "未知" }} 歌手=${snapshot.artist.ifBlank { "未知" }} " +
+                "跳转目标=${lastTargetPackage.ifBlank { "无" }} 跟随来源=${lastTargetPackage == snapshot.packageName}"
+        )
+    }
+
+    /** 跳转目标改变时记一次（跟随来源会随播放切换而变，不能只在 30 秒节流日志里看）。 */
+    private fun logTargetIfChanged(target: String, sourcePackage: String, override: String) {
+        if (target == lastTargetPackage) return
+        lastTargetPackage = target
+        ToolboxDiagnostics.event(
+            MODULE,
+            "publish",
+            DiagnosticResult.SUCCESS,
+            "点卡片跳转目标=" + target.ifBlank { "无" } +
+                " 来源=$sourcePackage 跟随来源=${target == sourcePackage} " +
+                "手动指定=${override.trim().isNotBlank()}"
         )
     }
 

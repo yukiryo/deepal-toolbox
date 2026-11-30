@@ -80,4 +80,14 @@ class MediaCardPayloadTest {
         assertEquals(MediaCardPayloads.ACTION_PREVIOUS, MediaCardPayloads.actions(false, true))
         assertEquals(48, MediaCardPayloads.actions(true, true))
     }
+
+    @Test
+    fun jumpTargetFollowsPlayingSourceUnlessManuallyPicked() {
+        assertEquals("com.kugou.android.auto", MediaCardPayloads.jumpTarget("", "com.kugou.android.auto"))
+        assertEquals("cn.kuwo.kwmusiccar", MediaCardPayloads.jumpTarget("  ", "cn.kuwo.kwmusiccar"))
+        assertEquals("com.hiby.music", MediaCardPayloads.jumpTarget("com.hiby.music", "cn.kuwo.kwmusiccar"))
+        assertEquals("com.hiby.music", MediaCardPayloads.jumpTarget(" com.hiby.music ", null))
+        assertEquals("", MediaCardPayloads.jumpTarget(null, null))
+        assertEquals("", MediaCardPayloads.jumpTarget("", ""))
+    }
 }

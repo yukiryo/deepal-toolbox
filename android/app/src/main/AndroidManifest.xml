@@ -13,8 +13,39 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!--
+        包可见性：targetSdk 36 下未列出的包对 getPackageInfo 不可见，会导致“装完却查不到卡片来源”。
+        这里显式列出全部 26 个卡片槽位与桥模板包；不使用 QUERY_ALL_PACKAGES。
+    -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.ximalaya.ting.android.car" />
+        <package android:name="com.ximalaya.ting.android.carkids" />
+        <package android:name="cn.kuwo.kwmusiccar" />
+        <package android:name="cn.kuwo.autolite" />
+        <package android:name="cn.kuwo.tingshucar" />
+        <package android:name="com.hiby.music" />
+        <package android:name="com.migu.car.music" />
+        <package android:name="com.edog.car" />
+        <package android:name="com.lizhi.smartlife.lzbk.car" />
+        <package android:name="com.ifeng.ecarxfm" />
+        <package android:name="cn.cbct.seefmcar" />
+        <package android:name="com.qiwu.watch" />
+        <package android:name="io.dushu.car" />
+        <package android:name="com.sohu.newsautoplatform" />
+        <package android:name="com.leting.car" />
+        <package android:name="fm.qingting.qtradio" />
+        <package android:name="com.sohu.newsclient" />
+        <package android:name="bubei.tingshu.hd" />
+        <package android:name="com.hhdd.kadahd" />
+        <package android:name="com.koudaistory.car.changan" />
+        <package android:name="com.ubestkid.beilehu.car" />
+        <package android:name="com.sinyee.babybus.story.car" />
+        <package android:name="com.mampod.ergedd.car" />
+        <package android:name="com.qinlin.ahaschool" />
+        <package android:name="com.duoduo.child.storyhd" />
+        <package android:name="com.qiwu.story" />
+        <package android:name="dev.deepal.medicard.bridge.tpl" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

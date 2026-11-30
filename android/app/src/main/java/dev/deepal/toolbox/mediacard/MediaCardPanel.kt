@@ -1,6 +1,9 @@
 package dev.deepal.toolbox.mediacard
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -40,8 +43,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 「主页媒体卡片」区块：总开关、卡片来源下拉、安装/更换、点卡片跳转和一行状态。
- * 页面只负责挂载和每秒刷新，安装、媒体会话与诊断都在 mediacard 模块内。
+ * 「主页媒体卡片」区块：总开关、卡片来源（未安装时选槽位并安装，已安装时显示“已安装 + 卸载”）、
+ * 点卡片跳转和一行状态。页面只负责挂载和每秒刷新，安装、卸载、媒体会话与诊断都在 mediacard 模块内。
  */
 class MediaCardPanel(
     private val context: Context,
@@ -59,8 +62,12 @@ class MediaCardPanel(
     private var toggle: MaterialSwitch? = null
     private var chip: MaterialTextView? = null
     private var status: MaterialTextView? = null
+    private var slotTitle: MaterialTextView? = null
     private var optionView: ExpandableOptionView? = null
     private var installButton: MaterialButton? = null
+    private var installedLine: MaterialTextView? = null
+    private var installedHint: MaterialTextView? = null
+    private var uninstallButton: MaterialButton? = null
     private var jumpButton: MaterialButton? = null
     private var errorView: MaterialTextView? = null
     private var slots: List<MediaCardSlot> = emptyList()
@@ -69,7 +76,7 @@ class MediaCardPanel(
     private var state: MediaCardState = MediaCardSettings.state(appContext)
     private var busy = false
     private var updating = false
-    private var installJob: Job? = null
+    private var actionJob: Job? = null
     private var dialog: AlertDialog? = null
     private val appLabels = HashMap<String, String>()
 
@@ -78,9 +85,7 @@ class MediaCardPanel(
     fun refresh() {
         if (disposed) return
         state = MediaCardSettings.state(appContext)
-        if (state.installedPackage.isNotBlank() &&
-            !MediaCardSlots.isInstalled(appContext, state.installedPackage)
-        ) {
+        if (state.installedPackage.isNotBlank() && !bridgePresent(state.installedPackage)) {
             MediaCardSettings.clearInstalled(appContext)
             MediaCardSettings.writeError(appContext, "卡片来源已不在本机，请重新安装。")
             logAction(
@@ -90,6 +95,7 @@ class MediaCardPanel(
                 DiagnosticResult.FAILURE
             )
             state = MediaCardSettings.state(appContext)
+            options = computeOptions()
         }
         render()
     }
@@ -97,7 +103,7 @@ class MediaCardPanel(
     fun dispose() {
         if (disposed) return
         disposed = true
-        installJob?.cancel()
+        actionJob?.cancel()
         dialog?.dismiss()
         dialog = null
         scope.cancel(java.util.concurrent.CancellationException("页面已关闭"))
@@ -144,7 +150,8 @@ class MediaCardPanel(
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         context.addSpace(content, 12)
-        content.addView(context.text("卡片来源", TextStyles.TitleMedium))
+        slotTitle = context.text("卡片来源", TextStyles.TitleMedium)
+        content.addView(slotTitle)
         context.addSpace(content, 6)
         optionView = ExpandableOptionView(context).apply {
             contentDescription = "选择主页卡片来源"
@@ -157,6 +164,18 @@ class MediaCardPanel(
         installButton = context.button("安装", style = ButtonStyle.TONAL) { install() }
         content.addView(
             installButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        installedLine = context.text("", TextStyles.TitleMedium).apply {
+            setTextIsSelectable(true)
+        }
+        content.addView(installedLine)
+        installedHint = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY)
+        content.addView(installedHint)
+        context.addSpace(content, 10)
+        uninstallButton = context.button("卸载", style = ButtonStyle.OUTLINED) { uninstall() }
+        content.addView(
+            uninstallButton,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         context.addSpace(content, 10)
@@ -183,7 +202,8 @@ class MediaCardPanel(
     private fun computeOptions(): List<MediaCardSlot> {
         val installed = state.installedPackage
         return slots.filter { slot ->
-            slot.packageName == installed || !MediaCardSlots.isInstalled(appContext, slot.packageName)
+            slot.packageName == installed ||
+                !MediaCardSlots.visibleInstalled(appContext, slot.packageName)
         }
     }
 
@@ -195,6 +215,7 @@ class MediaCardPanel(
         } finally {
             updating = false
         }
+        val installed = state.installedPackage.isNotBlank()
         val items = options.map { slot ->
             val suffix = if (slot.packageName == state.installedPackage) " · 已安装" else ""
             slot.displayName + suffix
@@ -214,20 +235,28 @@ class MediaCardPanel(
         } else {
             optionView?.setSelectedIndex(selected)
         }
+        val label = MediaCardSlots.label(state.installedPackage)
+        installedLine?.text = if (installed) "已安装：$label（${state.installedPackage}）" else ""
+        installedHint?.text = if (installed) "已安装 $label，先卸载才能换" else ""
+        slotTitle?.setVisibilityAnimated(!installed)
+        optionView?.setVisibilityAnimated(!installed)
+        installButton?.setVisibilityAnimated(!installed)
+        installedLine?.setVisibilityAnimated(installed)
+        installedHint?.setVisibilityAnimated(installed)
+        uninstallButton?.setVisibilityAnimated(installed)
         installButton?.let { button ->
             button.isEnabled = !busy && state.slotPackage.isNotBlank()
-            button.text = when {
-                busy -> "正在安装…"
-                state.installedPackage.isBlank() -> "安装"
-                state.slotPackage != state.installedPackage -> "更换"
-                else -> "重新安装"
-            }
+            button.text = if (busy) "正在安装…" else "安装"
+        }
+        uninstallButton?.let { button ->
+            button.isEnabled = !busy
+            button.text = if (busy) "正在卸载…" else "卸载"
         }
         val jumpText = "点卡片跳转到：${jumpLabel(state.jumpTargetPackage)}"
         if (jumpButton?.text?.toString() != jumpText) jumpButton?.text = jumpText
         jumpButton?.isEnabled = !busy
-        val (label, tone) = badge()
-        chip?.updateBadge(label, tone)
+        val (badgeLabel, tone) = badge()
+        chip?.updateBadge(badgeLabel, tone)
         status?.setTextAnimated(statusText())
         errorView?.text = state.lastError
         errorView?.setVisibilityAnimated(state.lastError.isNotBlank())
@@ -244,24 +273,31 @@ class MediaCardPanel(
         else -> "运行中" to BadgeTone.ACTIVE
     }
 
-    private fun statusText(): String = when {
-        state.installedPackage.isBlank() -> "未安装：先选择卡片来源并点击安装。"
-        !state.enabled -> "已安装：${MediaCardSlots.displayName(state.installedPackage)}。打开开关后生效。"
-        state.slotPackage.isNotBlank() && state.slotPackage != state.installedPackage ->
-            "来源已更改，点击「更换」后生效。"
-        state.lastOutcome == MediaCardSettings.OUTCOME_YIELDED ->
-            "已让位（${state.lastYieldReason.ifBlank { "车机原生来源" }}）"
-        state.lastOutcome == MediaCardSettings.OUTCOME_PLAYING ->
-            "运行中 · 最近：${state.lastTitle.ifBlank { "读取中" }}"
-        state.lastOutcome == MediaCardSettings.OUTCOME_PAUSED ->
-            "已暂停 · 最近：${state.lastTitle.ifBlank { "未读取到曲目" }}"
-        state.running -> "运行中（等待播放）"
-        else -> "已安装，等待服务启动。"
+    private fun statusText(): String {
+        val base = when {
+            state.installedPackage.isBlank() && options.isEmpty() ->
+                "26 个卡片来源都已被真实应用占用，暂时没有可装的槽位。"
+            state.installedPackage.isBlank() -> "未安装：先选择卡片来源并点击安装。"
+            !state.enabled -> "已安装：${MediaCardSlots.label(state.installedPackage)}。打开开关后生效。"
+            state.lastOutcome == MediaCardSettings.OUTCOME_YIELDED ->
+                "已让位（${state.lastYieldReason.ifBlank { "车机原生来源" }}）"
+            state.lastOutcome == MediaCardSettings.OUTCOME_PLAYING ->
+                "运行中 · 最近：${state.lastTitle.ifBlank { "读取中" }}"
+            state.lastOutcome == MediaCardSettings.OUTCOME_PAUSED ->
+                "已暂停 · 最近：${state.lastTitle.ifBlank { "未读取到曲目" }}"
+            state.running -> "运行中（等待播放）"
+            else -> "已安装，等待服务启动。"
+        }
+        return if (jumpTargetUnavailable()) {
+            "$base（跳转目标 ${state.jumpTargetPackage} 不可用，点卡片不会有反应）"
+        } else {
+            base
+        }
     }
 
     private fun jumpLabel(packageName: String): String {
         val target = packageName.trim()
-        if (target.isEmpty()) return "未选择"
+        if (target.isEmpty()) return "跟随正在播放"
         appLabels[target]?.let { return it }
         val label = runCatching {
             val manager = appContext.packageManager
@@ -271,8 +307,23 @@ class MediaCardPanel(
         return label
     }
 
+    private fun jumpTargetUnavailable(): Boolean {
+        val target = state.jumpTargetPackage.trim()
+        if (target.isEmpty()) return false
+        return runCatching { appContext.packageManager.getLaunchIntentForPackage(target) }.getOrNull() == null
+    }
+
+    /** 已装来源是否真的在本机：PackageManager 看得见就不起 shell 进程，看不见再用 `pm path` 复核。 */
+    private fun bridgePresent(packageName: String): Boolean =
+        MediaCardSlots.visibleInstalled(appContext, packageName) ||
+            MediaCardSlots.isInstalled(appContext, packageName)
+
     private fun onToggle(value: Boolean) {
         if (updating || disposed) return
+        if (busy) {
+            revertToggle()
+            return
+        }
         if (value) {
             if (state.installedPackage.isBlank()) {
                 revertToggle()
@@ -286,13 +337,13 @@ class MediaCardPanel(
             }
             if (!MediaCardSettings.writeEnabled(appContext, true)) {
                 revertToggle()
-                host.showError("主页媒体卡片设置未能保存，请重试。")
+                host.showError("主页媒体卡片设置没能保存，请重试。")
                 return
             }
             if (!MediaCardService.start(appContext)) {
                 MediaCardSettings.writeEnabled(appContext, false)
                 revertToggle()
-                host.showError("主页媒体卡片未能启动，请重试。")
+                host.showError("主页媒体卡片没能启动，请确认已允许媒体读取权限。")
                 return
             }
             logAction("mediacard", "toggle", "用户开启主页媒体卡片", DiagnosticResult.SUCCESS)
@@ -316,11 +367,16 @@ class MediaCardPanel(
     }
 
     private fun onSlotSelected(which: Int) {
-        if (disposed) return
+        if (disposed || busy) return
+        if (state.installedPackage.isNotBlank()) {
+            host.showMessage("已安装 ${MediaCardSlots.label(state.installedPackage)}，先卸载才能换")
+            render()
+            return
+        }
         val slot = options.getOrNull(which) ?: return
         if (slot.packageName == state.slotPackage) return
         if (!MediaCardSettings.writeSlot(appContext, slot.packageName)) {
-            host.showError("卡片来源未能保存，请重试。")
+            host.showError("卡片来源没能保存，请重试。")
             return
         }
         logAction(
@@ -330,11 +386,7 @@ class MediaCardPanel(
             DiagnosticResult.SUCCESS
         )
         state = MediaCardSettings.state(appContext)
-        if (state.installedPackage.isNotBlank() && state.installedPackage != slot.packageName) {
-            host.showMessage("已选择 ${slot.label}，点击「更换」后生效。")
-        } else {
-            host.showMessage("已选择卡片来源：${slot.label}。")
-        }
+        host.showMessage("已选择卡片来源：${slot.label}。")
         render()
     }
 
@@ -353,7 +405,7 @@ class MediaCardPanel(
         busy = true
         render()
         logAction("mediacard", "install", "用户点击安装卡片来源=$target", DiagnosticResult.START)
-        installJob = scope.launch {
+        actionJob = scope.launch {
             val result = withContext(Dispatchers.IO) {
                 MediaCardInstaller.install(appContext, target) { stage ->
                     logAction("mediacard", "install", stage, DiagnosticResult.START)
@@ -375,11 +427,76 @@ class MediaCardPanel(
                 host.showMessage("已安装卡片来源：${MediaCardSlots.displayName(outcome.packageName)}。")
             }.onFailure { error ->
                 val message = error.message?.takeIf { it.isNotBlank() }
-                    ?: "安装卡片来源失败，请重试。"
+                    ?: "安装没有完成，请确认系统安装界面后重新点「安装」。"
                 refresh()
                 logAction("mediacard", "install", message, DiagnosticResult.FAILURE)
                 host.showError(message)
             }
+        }
+    }
+
+    private fun uninstall() {
+        if (disposed || busy) return
+        state = MediaCardSettings.state(appContext)
+        val target = state.installedPackage
+        if (target.isBlank()) {
+            host.showError("当前没有已安装的卡片来源。")
+            return
+        }
+        busy = true
+        render()
+        logAction("mediacard", "uninstall", "用户点击卸载卡片来源=$target", DiagnosticResult.START)
+        actionJob = scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                MediaCardInstaller.uninstall(appContext, target) { stage ->
+                    logAction("mediacard", "uninstall", stage, DiagnosticResult.START)
+                }
+            }
+            if (disposed) return@launch
+            busy = false
+            result.onSuccess { outcome ->
+                slots = MediaCardSlots.load(appContext)
+                state = MediaCardSettings.state(appContext)
+                options = computeOptions()
+                render()
+                if (outcome.removed) {
+                    logAction(
+                        "mediacard",
+                        "uninstall",
+                        "卡片来源已卸载=$target 通道=${outcome.channel}",
+                        DiagnosticResult.SUCCESS
+                    )
+                    host.showMessage("已卸载卡片来源：${MediaCardSlots.displayName(target)}。")
+                } else {
+                    logAction(
+                        "mediacard",
+                        "uninstall",
+                        "没有可用 Shizuku，已打开应用详情页手动卸载=$target",
+                        DiagnosticResult.START
+                    )
+                    openAppDetails(target)
+                    host.showMessage(
+                        "没有可用的 Shizuku，请在系统应用详情页卸载 ${MediaCardSlots.displayName(target)}，返回后自动刷新。"
+                    )
+                }
+            }.onFailure { error ->
+                refresh()
+                val message = error.message?.takeIf { it.isNotBlank() }
+                    ?: "卸载没有完成，请到应用详情页手动卸载。"
+                logAction("mediacard", "uninstall", message, DiagnosticResult.FAILURE)
+                host.showError(message)
+            }
+        }
+    }
+
+    private fun openAppDetails(packageName: String) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null)
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opened = runCatching { appContext.startActivity(intent) }.isSuccess
+        if (!opened) {
+            host.showError("没能打开系统应用详情页，请在系统设置里手动卸载 $packageName。")
         }
     }
 
@@ -388,11 +505,9 @@ class MediaCardPanel(
         scope.launch {
             val apps = withContext(Dispatchers.IO) { ForceLandscapeService.launchableApps(appContext) }
             if (disposed) return@launch
-            if (apps.isEmpty()) {
-                host.showError("没有找到可跳转的应用。")
-                return@launch
-            }
-            val entries = apps.map { AppEntry(it.first, it.second) }
+            val entries = ArrayList<AppEntry>(apps.size + 1)
+            entries.add(AppEntry("", JUMP_FOLLOW_PLAYING))
+            apps.forEach { entries.add(AppEntry(it.first, it.second)) }
             val picker = AppPickerDialog.create(
                 context = context,
                 title = "点卡片跳转到",
@@ -400,7 +515,14 @@ class MediaCardPanel(
             ) { selected ->
                 if (disposed) return@create
                 if (!MediaCardSettings.writeJumpTarget(appContext, selected.packageName)) {
-                    host.showError("跳转应用未能保存，请重试。")
+                    host.showError("跳转应用没能保存，请重试。")
+                    return@create
+                }
+                if (selected.packageName.isBlank()) {
+                    appLabels.clear()
+                    state = MediaCardSettings.state(appContext)
+                    render()
+                    host.showMessage("点卡片会打开正在播放的那个应用。")
                     return@create
                 }
                 appLabels[selected.packageName] = selected.label
@@ -422,5 +544,9 @@ class MediaCardPanel(
         }
         next.show()
         host.fitDialog(next)
+    }
+
+    private companion object {
+        const val JUMP_FOLLOW_PLAYING = "自动：跟随正在播放"
     }
 }

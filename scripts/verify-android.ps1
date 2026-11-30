@@ -88,6 +88,33 @@ try {
     '通过：assets/bridge/template.apk 与 template.sha256 一致'
     '通过：模板包名固定、Provider authority 固定、无 launchable-activity'
     '通过：slots.json 26 个槽位与模板标识一致'
+
+    # 包可见性：targetSdk 36 下 <queries> 没列出的包对 getPackageInfo 不可见，会导致“装完却查不到卡片来源”。
+    $manifestTree = & $aapt2 dump xmltree --file AndroidManifest.xml $ApkPath 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "aapt2 读取 APK 清单失败：$manifestTree" }
+    $treeLines = @($manifestTree | ForEach-Object { "$_" })
+    $treeText = $treeLines -join "`n"
+    $queriesIndex = -1
+    for ($i = 0; $i -lt $treeLines.Count; $i++) {
+        if ($treeLines[$i].Trim() -match '^E: queries(\s|\(|$)') { $queriesIndex = $i; break }
+    }
+    if ($queriesIndex -lt 0) { throw 'APK 静态核对失败：Manifest 缺少 <queries>' }
+    $queriesIndent = $treeLines[$queriesIndex].Length - $treeLines[$queriesIndex].TrimStart().Length
+    $declaredPackages = New-Object 'System.Collections.Generic.HashSet[string]'
+    for ($i = $queriesIndex + 1; $i -lt $treeLines.Count; $i++) {
+        $line = $treeLines[$i]
+        if ($line.Trim().Length -eq 0) { continue }
+        $indent = $line.Length - $line.TrimStart().Length
+        if ($indent -le $queriesIndent) { break }
+        $match = [regex]::Match($line, 'name\(0x01010003\)="([^"]+)"')
+        if ($match.Success) { [void]$declaredPackages.Add($match.Groups[1].Value) }
+    }
+    $requiredPackages = @($slotsJson.slots | Select-Object -ExpandProperty package) + 'dev.deepal.medicard.bridge.tpl'
+    foreach ($required in $requiredPackages) {
+        if (-not $declaredPackages.Contains($required)) { throw "APK 静态核对失败：Manifest <queries> 缺少 $required" }
+    }
+    if ($treeText -match 'android\.permission\.QUERY_ALL_PACKAGES') { throw 'APK 静态核对失败：不应申请全量包可见性权限' }
+    '通过：Manifest <queries> 覆盖 26 个槽位包与桥模板包（未申请 QUERY_ALL_PACKAGES）'
 }
 finally {
     $zip.Dispose()

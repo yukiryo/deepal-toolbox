@@ -1,26 +1,14 @@
 package dev.deepal.toolbox.mediacard
 
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageInstaller
-import android.os.Build
-import android.os.IBinder
-import android.os.IInterface
-import android.os.Process
+import dev.deepal.toolbox.apk.ApkModifier
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
-import dev.deepal.toolbox.installer.DirectInstallResultReceiver
-import dev.deepal.toolbox.apk.ApkModifier
-import dev.deepal.toolbox.shizuku.ShizukuGateway
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.Shizuku
-import rikka.shizuku.ShizukuBinderWrapper
-import rikka.shizuku.SystemServiceHelper
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -31,18 +19,26 @@ data class MediaCardInstallResult(
     val channel: String
 )
 
+/** [removed] 为 false 表示没有可用 Shizuku 通道，需要用户到应用详情页手动卸载。 */
+data class MediaCardUninstallResult(
+    val removed: Boolean,
+    val channel: String
+)
+
 /**
  * 把模板桥改包名后装到所选槽位。
  *
  * 换槽位时旧桥必须先卸载：模板把 Provider authority 固定成 `dev.deepal.medicard.bridge`，
  * 两个同时安装会抢同一个 authority。卸载失败就中止，设置保持原样。
+ *
+ * 安装、卸载结果以 Shizuku 的通道为准：工具箱受包可见性限制，PackageManager 在装完的瞬间
+ * 可能查不到目标槽位包，不能拿它判断成败。
  */
 object MediaCardInstaller {
     private const val MODULE = "mediacard"
     private const val MAX_TEMPLATE_BYTES = 4 * 1024 * 1024
     private const val SYSTEM_INSTALL_WAIT_MS = 90_000L
     private const val UNINSTALL_WAIT_MS = 15_000L
-    private const val SHELL_INSTALLER_PACKAGE = "com.android.shell"
 
     suspend fun install(
         context: Context,
@@ -87,16 +83,10 @@ object MediaCardInstaller {
                 )
                 if (state.installedPackage.isNotBlank() && state.installedPackage != target) {
                     onStage("正在卸载旧的卡片来源…")
-                    val removed = uninstall(appContext, state.installedPackage)
-                    if (removed.isFailure) {
-                        val error = removed.exceptionOrNull()
-                            ?: IllegalStateException("卸载旧卡片来源失败")
-                        throw IllegalStateException(
-                            "旧的卡片来源未能卸载，已保持原设置：${error.message.orEmpty()}",
-                            error
-                        )
+                    val removed = uninstall(appContext, state.installedPackage, onStage).getOrThrow()
+                    if (!removed.removed) {
+                        throw IllegalStateException("更换卡片来源前要先卸载旧的桥，请启动并授权 Shizuku。")
                     }
-                    MediaCardSettings.clearInstalled(appContext)
                 }
                 onStage("正在安装到本机…")
                 val outcome = ApkInstaller.installFile(
@@ -105,18 +95,29 @@ object MediaCardInstaller {
                     preferShizuku = true,
                     onStage = onStage
                 ).getOrThrow()
-                if (!outcome.confirmedInstalled) {
+                val confirmed = outcome.confirmedInstalled
+                var waited = false
+                if (MediaCardInstallPolicy.needsInstallWait(confirmed)) {
                     onStage("等待系统安装完成…")
-                    if (!awaitInstalled(appContext, target, SYSTEM_INSTALL_WAIT_MS)) {
-                        throw IllegalStateException("未检测到安装完成；请确认系统安装界面后重新点击安装。")
-                    }
+                    waited = awaitInstalled(appContext, target, SYSTEM_INSTALL_WAIT_MS)
                 }
-                val info = runCatching {
-                    appContext.packageManager.getPackageInfo(target, 0)
-                }.getOrNull() ?: throw IllegalStateException("安装完成但系统未找到卡片来源，请重试。")
-                val version = info.versionName.orEmpty()
+                if (!MediaCardInstallPolicy.installReached(confirmed, waited)) {
+                    throw IllegalStateException("未检测到安装完成，请确认系统安装界面后重试")
+                }
+                val info = runCatching { appContext.packageManager.getPackageInfo(target, 0) }
+                val version = info.getOrNull()?.versionName.orEmpty()
+                val shellPresent = MediaCardPackageQuery.pmPathAvailable(appContext, target)
+                val visibilityBlocked = MediaCardInstallPolicy.visibilityBlocked(info.isSuccess, shellPresent)
+                if (visibilityBlocked) {
+                    ToolboxDiagnostics.event(
+                        MODULE,
+                        "visibility",
+                        DiagnosticResult.SUCCESS,
+                        "PackageManager 看不到已安装的卡片来源=$target，已按 pm path 结果判定"
+                    )
+                }
                 if (!MediaCardSettings.writeInstalled(appContext, target, version)) {
-                    throw IllegalStateException("卡片来源已安装，但设置未能保存，请重新点击安装。")
+                    throw IllegalStateException("卡片来源已安装，但设置没能保存，请重新点一次「安装」。")
                 }
                 MediaCardBridge.reset()
                 val reachable = runCatching { MediaCardBridge.status(appContext) != null }.getOrDefault(false)
@@ -125,7 +126,9 @@ object MediaCardInstaller {
                     "install",
                     DiagnosticResult.SUCCESS,
                     "卡片来源=$target 版本=${version.ifBlank { "未知" }} 通道=${outcome.channel.name} " +
-                        "确认完成=${outcome.confirmedInstalled} 桥可连接=$reachable"
+                        "确认完成=${outcome.confirmedInstalled} pmPath=${MediaCardInstallPolicy.shellLabel(shellPresent)} " +
+                        "getPackageInfo=${if (info.isSuccess) "成功" else "未找到"} " +
+                        "可见性拦截=$visibilityBlocked 桥可连接=$reachable"
                 )
                 if (MediaCardSettings.enabled(appContext)) {
                     MediaCardService.restart(appContext)
@@ -140,6 +143,69 @@ object MediaCardInstaller {
             MediaCardSettings.writeError(
                 appContext,
                 "安装卡片来源失败：" + (error.message ?: error.javaClass.simpleName)
+            )
+        }
+    }
+
+    /**
+     * 卸载已装的卡片来源：有 Shizuku 时用 shell 身份 `pm uninstall --user 0`，确认消失后清设置；
+     * 没有 Shizuku 时返回 `removed = false`，由页面引导用户去应用详情页手动卸载。
+     */
+    suspend fun uninstall(
+        context: Context,
+        packageName: String,
+        onStage: (String) -> Unit = {}
+    ): Result<MediaCardUninstallResult> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        ToolboxDiagnostics.initialize(appContext)
+        val target = packageName.trim()
+        ToolboxDiagnostics.event(MODULE, "uninstall", DiagnosticResult.START, "开始卸载卡片来源=$target")
+        runCatching {
+            if (target.isEmpty()) throw IllegalArgumentException("没有可卸载的卡片来源")
+            onStage("正在卸载…")
+            val shizukuUid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
+            val shell = if (shizukuUid == 0 || shizukuUid == 2000) {
+                MediaCardPackageQuery.uninstall(appContext, target)
+            } else {
+                null
+            }
+            if (shell == null) {
+                ToolboxDiagnostics.event(
+                    MODULE,
+                    "uninstall",
+                    DiagnosticResult.FAILURE,
+                    "没有可用的 shell 卸载通道（Shizuku uid=$shizukuUid），改为在应用详情页手动卸载=$target"
+                )
+                return@runCatching MediaCardUninstallResult(removed = false, channel = "pm")
+            }
+            val gone = awaitGone(appContext, target, UNINSTALL_WAIT_MS)
+            val info = runCatching { appContext.packageManager.getPackageInfo(target, 0) }
+            val shellPresent = MediaCardPackageQuery.pmPathAvailable(appContext, target)
+            ToolboxDiagnostics.event(
+                MODULE,
+                "uninstall",
+                if (gone) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                "卡片来源=$target 通道=shizuku 退出码=${shell.exitCode} 已消失=$gone " +
+                    "pmPath=${MediaCardInstallPolicy.shellLabel(shellPresent)} " +
+                    "getPackageInfo=${if (info.isSuccess) "成功" else "未找到"}"
+            )
+            if (!gone) {
+                val reason = shell.stderr.trim().ifBlank { shell.stdout.trim() }.take(120)
+                throw IllegalStateException(
+                    "系统没能卸载卡片来源" + (if (reason.isNotBlank()) "（$reason）" else "") +
+                        "，请到应用详情页手动卸载"
+                )
+            }
+            MediaCardSettings.clearInstalled(appContext)
+            if (MediaCardSettings.enabled(appContext)) {
+                MediaCardService.stop(appContext)
+            }
+            MediaCardUninstallResult(removed = true, channel = "shizuku")
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain(MODULE, "uninstall", "卸载卡片来源失败", error)
+            MediaCardSettings.writeError(
+                appContext,
+                "卸载卡片来源失败：" + (error.message ?: error.javaClass.simpleName)
             )
         }
     }
@@ -166,114 +232,11 @@ object MediaCardInstaller {
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
 
-    private suspend fun uninstall(context: Context, packageName: String): Result<Unit> = runCatching {
-        if (!MediaCardSlots.isInstalled(context, packageName)) return@runCatching
-        val shizuku = ShizukuGateway.state(context)
-        if (!shizuku.running || !shizuku.granted || shizuku.preV11) {
-            throw IllegalStateException("更换卡片来源需要先自动卸载旧桥，请启动并授权 Shizuku 后重试。")
-        }
-        val shizukuUid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
-        if (shizukuUid != 0 && shizukuUid != 2000) {
-            throw IllegalStateException("Shizuku 卸载身份不受支持，请改用 shell 或 root 启动 Shizuku。")
-        }
-        ToolboxDiagnostics.event(
-            MODULE,
-            "uninstall",
-            DiagnosticResult.START,
-            "开始卸载旧卡片来源=$packageName"
-        )
-        uninstallWithShizuku(context, packageName)
-        if (!awaitGone(context, packageName, UNINSTALL_WAIT_MS)) {
-            throw IllegalStateException("系统未能在限定时间内卸载旧的卡片来源，请手动卸载后重试。")
-        }
-        ToolboxDiagnostics.event(
-            MODULE,
-            "uninstall",
-            DiagnosticResult.SUCCESS,
-            "旧卡片来源已卸载=$packageName"
-        )
-    }.onFailure { error ->
-        ToolboxDiagnostics.eventChain(MODULE, "uninstall", "卸载旧卡片来源失败", error)
-    }
-
-    /**
-     * 通过 Shizuku 拿 shell 身份的 IPackageInstaller，调用公开的 PackageInstaller.uninstall；
-     * 构造时把 installerPackageName 固定为 com.android.shell，和现有直接安装走同一套隐藏 API。
-     */
-    private fun uninstallWithShizuku(context: Context, packageName: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val exempted = HiddenApiBypass.addHiddenApiExemptions(
-                "Landroid/os/ServiceManager;",
-                "Landroid/content/pm/IPackageManager",
-                "Landroid/content/pm/IPackageInstaller",
-                "Landroid/content/pm/PackageInstaller;"
-            )
-            if (!exempted) throw IllegalStateException("系统未开放卡片来源卸载所需接口")
-        }
-        val packageBinder = SystemServiceHelper.getSystemService("package")
-            ?: throw IllegalStateException("系统包管理服务不可用")
-        val packageManagerStub = Class.forName("android.content.pm.IPackageManager\$Stub")
-        val packageManagerInterface = Class.forName("android.content.pm.IPackageManager")
-        val packageManager = packageManagerStub
-            .getMethod("asInterface", IBinder::class.java)
-            .invoke(null, ShizukuBinderWrapper(packageBinder))
-            ?: throw IllegalStateException("无法连接系统包管理服务")
-        val rawInstaller = packageManagerInterface
-            .getMethod("getPackageInstaller")
-            .invoke(packageManager)
-            ?: throw IllegalStateException("系统未返回安装器服务")
-        val rawInstallerBinder = (rawInstaller as IInterface).asBinder()
-        val installerInterface = Class.forName("android.content.pm.IPackageInstaller")
-        val installerStub = Class.forName("android.content.pm.IPackageInstaller\$Stub")
-        val wrappedInstaller = installerStub
-            .getMethod("asInterface", IBinder::class.java)
-            .invoke(null, ShizukuBinderWrapper(rawInstallerBinder))
-            ?: throw IllegalStateException("无法包装系统安装器服务")
-        val installer = createPackageInstaller(
-            installerInterface,
-            wrappedInstaller,
-            Process.myUid() / 100_000
-        )
-        val statusIntent = Intent(context, DirectInstallResultReceiver::class.java)
-            .setAction("dev.deepal.toolbox.mediacard.UNINSTALL_RESULT")
-        val pending = PendingIntent.getBroadcast(
-            context,
-            7412,
-            statusIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        installer.uninstall(packageName, pending.intentSender)
-    }
-
-    private fun createPackageInstaller(
-        installerInterface: Class<*>,
-        wrappedInstaller: Any,
-        userId: Int
-    ): PackageInstaller {
-        val fourArgCtor = runCatching {
-            PackageInstaller::class.java.getConstructor(
-                installerInterface,
-                String::class.java,
-                String::class.java,
-                Int::class.javaPrimitiveType
-            )
-        }.getOrNull()
-        if (fourArgCtor != null) {
-            return fourArgCtor.newInstance(wrappedInstaller, SHELL_INSTALLER_PACKAGE, null, userId)
-        }
-        val threeArgCtor = PackageInstaller::class.java.getConstructor(
-            installerInterface,
-            String::class.java,
-            Int::class.javaPrimitiveType
-        )
-        return threeArgCtor.newInstance(wrappedInstaller, SHELL_INSTALLER_PACKAGE, userId)
-    }
-
     private suspend fun awaitInstalled(context: Context, packageName: String, timeoutMs: Long): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (MediaCardSlots.isInstalled(context, packageName)) return true
-            delay(400L)
+            delay(1_000L)
         }
         return MediaCardSlots.isInstalled(context, packageName)
     }
@@ -282,7 +245,7 @@ object MediaCardInstaller {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (!MediaCardSlots.isInstalled(context, packageName)) return true
-            delay(250L)
+            delay(500L)
         }
         return !MediaCardSlots.isInstalled(context, packageName)
     }

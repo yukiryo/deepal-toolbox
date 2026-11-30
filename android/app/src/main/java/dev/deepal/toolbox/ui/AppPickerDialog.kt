@@ -361,6 +361,7 @@ object AppPickerDialog {
                 holder.badgeView.text = item.label.trim().firstOrNull()?.uppercase() ?: "?"
                 holder.labelView.text = item.label
                 holder.packageView.text = item.packageName
+                holder.packageView.visibility = if (item.packageName.isBlank()) View.GONE else View.VISIBLE
                 if (multiState != null && holder.checkBox != null) {
                     holder.checkBox.isChecked = multiState.isSelected(item.packageName)
                     if (rebound) {

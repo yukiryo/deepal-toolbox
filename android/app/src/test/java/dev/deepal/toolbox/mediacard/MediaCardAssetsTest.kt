@@ -1,6 +1,7 @@
 package dev.deepal.toolbox.mediacard
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -53,9 +54,44 @@ class MediaCardAssetsTest {
         }
     }
 
+    @Test
+    fun manifestQueriesCoverEverySlotAndTemplatePackage() {
+        val manifest = resolveManifestFile().readText(Charsets.UTF_8)
+        val queries = manifest.substringAfter("<queries>", "").substringBefore("</queries>")
+        assertTrue("Manifest 缺少 <queries>，卡片槽位包会因包可见性查不到", queries.isNotBlank())
+        val declared = Regex("<package\\s+android:name=\"([^\"]+)\"")
+            .findAll(queries)
+            .map { it.groupValues[1] }
+            .toSet()
+        val expected = MediaCardSlots.ALL.map { it.packageName } + MediaCardSlots.TEMPLATE_PACKAGE
+        expected.forEach { packageName ->
+            assertTrue("Manifest <queries> 缺少 $packageName", packageName in declared)
+        }
+        assertFalse(
+            "不应申请全量包可见性权限",
+            manifest.contains("android.permission.QUERY_ALL_PACKAGES")
+        )
+    }
+
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
+
+    private fun resolveManifestFile(): File {
+        val start = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        var current: File? = start
+        repeat(6) {
+            val base = current ?: return@repeat
+            val candidates = listOf(
+                File(base, "src/main/AndroidManifest.xml"),
+                File(base, "app/src/main/AndroidManifest.xml"),
+                File(base, "android/app/src/main/AndroidManifest.xml")
+            )
+            candidates.firstOrNull { it.isFile }?.let { return it }
+            current = base.parentFile
+        }
+        throw AssertionError("找不到 AndroidManifest.xml（当前工作目录：$start）")
+    }
 
     private fun resolveAssetsDir(): File {
         val start = File(System.getProperty("user.dir") ?: ".").absoluteFile

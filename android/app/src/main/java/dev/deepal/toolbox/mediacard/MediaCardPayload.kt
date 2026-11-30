@@ -83,4 +83,11 @@ object MediaCardPayloads {
         if (hasNext) result = result or ACTION_NEXT
         return result
     }
+
+    /**
+     * 点卡片的跳转目标：设置里手动指定了就用它，空字符串表示跟随当前正在播放的来源。
+     * 没有会话（来源包名为空）时不传目标，桥保留自己的默认行为。
+     */
+    fun jumpTarget(override: String?, sourcePackage: String?): String =
+        override?.trim().orEmpty().ifBlank { sourcePackage?.trim().orEmpty() }
 }

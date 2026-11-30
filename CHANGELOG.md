@@ -2,6 +2,31 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.21] - 2026-11-30
+
+### 修复
+
+- **修好实车点「安装」后提示「安装完成，但系统未找到卡片来源，请重试」**：
+  - 根因是包可见性限制：工具箱 `targetSdk=36`，`AndroidManifest.xml` 的 `<queries>` 只登记了 Shizuku 与一条 `MAIN/LAUNCHER`，装完的 26 个槽位包名用 `getPackageInfo` 查不到，于是把“已经装好”判成“没找到”（同一原因还会把已占用的槽位误判成可用）。现在 `<queries>` 显式列出全部 26 个槽位包与桥模板包 `dev.deepal.medicard.bridge.tpl`，不申请全量包可见性权限。
+  - 新增 `mediacard/MediaCardPackageQuery`：用 Shizuku 的 shell 身份跑 `pm path <包名>` 复核安装结果、`pm uninstall --user 0` 执行卸载；新增 `mediacard/MediaCardInstallPolicy`：把安装/卸载判定抽成纯逻辑，Shizuku 回调已确认完成就直接算装好，不再依赖 `getPackageInfo`（版本号查不到只记“未知”），未确认时才最多等 90 秒，仍不确认才报「未检测到安装完成，请确认系统安装界面后重试」。
+  - `MediaCardSlots.isInstalled` 改为“先看 PackageManager，看不见再用 `pm path` 复核”，不再把已经装好的槽位误判为可用；批量扫槽位占用改用只问 PackageManager 的 `visibleInstalled`，避免逐个起 shell 进程。
+  - 安装、卸载诊断事件（`mediacard/install`、`mediacard/uninstall`）新增字段：使用通道（shizuku/pm）、`pm path` 结果、`getPackageInfo` 结果、是否因包可见性失败；失败文案改成能直接照做的下一步（「确认系统安装界面」/「到应用详情页手动卸载」）。
+
+### 新增
+
+- **「主页媒体卡片」改成一屏两态**：未安装时只显示卡片来源下拉（仅未被占用的槽位）+「安装」；装好后直接显示「已安装：<来源>（<包名>）」+「卸载」，下拉与安装按钮收起并提示「已安装 X，先卸载才能换」。安装成功立刻刷新成已安装状态，不需要重开页面；卸载优先用 Shizuku 的 `pm uninstall --user 0` 并确认包已消失后才清设置，没有 Shizuku 时打开该包的应用详情页让用户手动卸载、返回后自动刷新；开关是开着的会一并停掉前台服务。
+- **点卡片默认跳转到“正在播放的那个 App”**：跳转目标默认值改为空字符串（= 跟随当前接管源），删除固定酷狗默认值；`MediaCardPublisher` 每次发布按“手动设置优先、否则用当前播放来源的包名”传给桥，并在诊断里记录跳转目标与来源包名是否一致；跳转目标的 AppPicker 增加第一项「自动：跟随正在播放」，面板状态行会提示跳转目标应用不可用。
+
+### 变更
+
+- 版本号由 `0.5.20 / code55` 升为 `0.5.21 / code56`；包名 `dev.deepal.toolbox` 与官方 v2/v3 发行签名不变，可直接覆盖升级，原有自动缩放规则、横屏应用列表、夜间模式、HUD 与媒体卡片偏好都会保留。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 22 套共 178/178 全部通过：新增 `MediaCardInstallPolicyTest`（7 项，覆盖“PackageManager 看不见但 `pm path` 有 → 已安装”“Shizuku 已确认完成时不再查包信息”），`MediaCardPayloadTest` 5→6 项（跟随播放来源的跳转目标），`MediaCardAssetsTest` 3→4 项（新增 Manifest `<queries>` 必须覆盖 26 个槽位包与桥模板的守卫）。
+- `:app:assembleRelease`（含 `lintVitalRelease`）零报错；`scripts\verify-android.ps1` 全部通过（`versionCode=56`、`versionName=0.5.21`、minSdk 26/targetSdk 36、正圆透明底图标、不含 Mono 运行库、双 ABI `libadb.so`、`assets/runtime.dex`、桥模板 SHA256 与 26 槽位、**新增 Manifest `<queries>` 覆盖校验**、v2/v3 官方签名 `CN=Deepal Toolbox`）；最终 APK DEX 含 `MediaCardPackageQuery`、`MediaCardInstallPolicy`、`MediaCardUninstallResult` 与 `moe.shizuku.server.IShizukuService`。
+- 未验收边界：本轮 `0.5.21` **实车未测，也未运行 MuMu 模拟器**；安装判定修复、卸载交互、`pm path`/`pm uninstall` 的 Shizuku shell 通道与“跟随正在播放”跳转都需要实车补验。
+
 ## [0.5.20] - 2026-11-30
 
 ### 新增
