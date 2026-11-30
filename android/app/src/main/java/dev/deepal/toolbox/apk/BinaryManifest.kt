@@ -13,7 +13,9 @@ data class ManifestInfo(
     val packageName: String,
     val versionName: String,
     val versionCode: Long,
-    val activityCount: Int
+    val activityCount: Int,
+    val providerAuthorities: List<String> = emptyList(),
+    val launcherActivityCount: Int = 0
 )
 
 /**
@@ -71,7 +73,22 @@ object BinaryManifest {
         if (packageName.isNullOrBlank()) throw bad("清单缺少应用包名。")
         val applications = root.children.filter { it.name == "application" }
         if (applications.size != 1) throw bad("清单必须包含且仅包含一个 application 节点。")
-        val activities = applications[0].children.count { it.name == "activity" }
+        val application = applications[0]
+        val activities = application.children.filter { it.name == "activity" }
+        val launcherActivities = activities.count { activity ->
+            activity.children.any { child ->
+                child.name == "intent-filter" && child.children.any { category ->
+                    category.name == "category" &&
+                        category.attribute("name", ANDROID_NS)?.text == "android.intent.category.LAUNCHER"
+                }
+            }
+        }
+        val providerAuthorities = application.children
+            .filter { it.name == "provider" }
+            .mapNotNull { it.attribute("authorities", ANDROID_NS)?.text }
+            .flatMap { it.split(';') }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
         val low = root.attribute("versionCode", ANDROID_NS)
         val high = root.attribute("versionCodeMajor", ANDROID_NS)
         val versionCode = (low?.data ?: 0L) or ((high?.data ?: 0L) shl 32)
@@ -79,7 +96,9 @@ object BinaryManifest {
             packageName = packageName,
             versionName = root.attribute("versionName", ANDROID_NS)?.text ?: "未知",
             versionCode = versionCode,
-            activityCount = activities
+            activityCount = activities.size,
+            providerAuthorities = providerAuthorities,
+            launcherActivityCount = launcherActivities
         )
     }
 

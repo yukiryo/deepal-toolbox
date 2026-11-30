@@ -13,7 +13,10 @@ import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
+import dev.deepal.toolbox.hud.HudLyricsBridge
 import dev.deepal.toolbox.landscape.ForceLandscapeService
+import dev.deepal.toolbox.mediacard.MediaCardService
+import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 
 class BootRestoreService : Service() {
@@ -198,6 +201,27 @@ class BootRestoreService : Service() {
             if (snapshot.hudLyricsEnabled) {
                 val restored = HudGateway.restore(this)
                 results += if (restored) "HUD 歌词桥=已请求" else "HUD 歌词桥=等待权限或未启用"
+            }
+            val mediaCard = MediaCardSettings.state(this)
+            if (mediaCard.enabled) {
+                if (mediaCard.installedPackage.isBlank() || !HudLyricsBridge.hasAccess(this)) {
+                    results += "主页媒体卡片=等待已安装来源或媒体读取权限"
+                    ToolboxDiagnostics.event(
+                        "mediacard",
+                        "boot_restore",
+                        DiagnosticResult.FAILURE,
+                        "开机恢复跳过：已安装来源=${mediaCard.installedPackage.isNotBlank()}；媒体读取权限=${HudLyricsBridge.hasAccess(this)}"
+                    )
+                } else {
+                    val started = MediaCardService.start(this)
+                    results += if (started) "主页媒体卡片=已请求" else "主页媒体卡片=请求失败"
+                    ToolboxDiagnostics.event(
+                        "mediacard",
+                        "boot_restore",
+                        if (started) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                        "开机恢复主页媒体卡片；来源=${mediaCard.installedPackage}；已请求=$started"
+                    )
+                }
             }
             val summary = results.joinToString("；").ifEmpty { "无已开启功能" }
             ToolboxPreferences.recordLiveStatus(

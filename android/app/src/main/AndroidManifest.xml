@@ -83,6 +83,16 @@
         </service>
 
         <service
+            android:name=".mediacard.MediaCardService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled media card publisher for the vehicle home card." />
+        </service>
+
+        <service
             android:name=".hud.HudLyricsNotificationListenerService"
             android:exported="true"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">

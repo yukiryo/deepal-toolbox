@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -15,6 +16,7 @@ import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.hud.HudLyricSources
 import dev.deepal.toolbox.hud.HudState
 import dev.deepal.toolbox.hud.HudStatusPolicy
+import dev.deepal.toolbox.mediacard.MediaCardPanel
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
@@ -89,6 +91,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var unmatchedDisplayOptionView: ExpandableOptionView? = null
     private var unmatchedCustomInput: InlineInputField? = null
     private var unmatchedSaveJob: Job? = null
+    private var mediaCardPanel: MediaCardPanel? = null
 
     init {
         refreshLayout()
@@ -100,6 +103,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         val context = activity.uiContext
         updating = false
+        mediaCardPanel?.dispose()
+        mediaCardPanel = null
         val column = context.column()
         context.addPageHeader(column, "HUD 歌词桥", "读取系统正在播放的音乐元数据，将逐句同步歌词推送到深蓝车机 HUD。")
 
@@ -388,6 +393,18 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         rightCol.addView(context.card(display, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         context.addSpace(rightCol, 16)
+        val mediaCard = MediaCardPanel(context, object : MediaCardPanel.Host {
+            override fun showMessage(message: String) = activity.showMessage(message)
+            override fun showError(message: String) = activity.showError(message)
+            override fun fitDialog(dialog: AlertDialog) = activity.fitDialogWindow(dialog)
+        })
+        mediaCardPanel = mediaCard
+        rightCol.addView(
+            mediaCard.view,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        context.addSpace(rightCol, 16)
         val access = context.column(20)
         val (permRow, pChip) = context.keyValueRow("媒体读取权限", "检查中")
         permissionChip = pChip
@@ -458,6 +475,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         val next = HudGateway.state(activity)
         applyState(next)
+        mediaCardPanel?.refresh()
         val now = SystemClock.elapsedRealtime()
         if (next.enabled && next.notificationAccess && !next.running && now - lastEnsureAt >= 4000) {
             lastEnsureAt = now
@@ -775,6 +793,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         unmatchedSaveJob?.cancel()
         speedTestJob?.cancel()
         refreshJob?.cancel()
+        mediaCardPanel?.dispose()
         scope.cancel(CancellationException("页面已关闭"))
     }
 
