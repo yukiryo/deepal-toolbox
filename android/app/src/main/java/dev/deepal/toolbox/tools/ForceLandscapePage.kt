@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.text.TextUtils
-import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
@@ -36,7 +35,6 @@ import dev.deepal.toolbox.ui.addSectionHeader
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.beginSmoothLayoutChange
 import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
@@ -162,12 +160,9 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         chooseApp = context.button("选择应用", style = ButtonStyle.TONAL) { chooseApps() }
         context.addPaneInset(selection, chooseApp!!)
         usageChip = context.statusBadge("检查中")
-        usageText = context.addListRow(
-            column = selection,
-            title = "使用情况访问",
-            subtitle = "",
-            trailing = usageChip
-        ).subtitleView
+        context.addListRow(column = selection, title = "使用情况访问", trailing = usageChip)
+        usageText = context.text("", TextStyles.BodyMedium)
+        context.addPaneInset(selection, usageText!!)
         authorizeUsage = context.button("前往允许使用情况访问", style = ButtonStyle.OUTLINED) {
             openSettings(
                 Settings.ACTION_USAGE_ACCESS_SETTINGS,
@@ -178,12 +173,9 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
 
         context.addSectionHeader(focus, "权限")
         overlayChip = context.statusBadge("检查中")
-        permissionText = context.addListRow(
-            column = focus,
-            title = "悬浮窗权限",
-            subtitle = "",
-            trailing = overlayChip
-        ).subtitleView
+        context.addListRow(column = focus, title = "悬浮窗权限", trailing = overlayChip)
+        permissionText = context.text("", TextStyles.BodyMedium)
+        context.addPaneInset(focus, permissionText!!)
         authorize = context.button("前往允许悬浮窗权限", style = ButtonStyle.TONAL) {
             openSettings(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -194,12 +186,9 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
 
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             notificationChip = context.statusBadge("检查中")
-            notificationText = context.addListRow(
-                column = focus,
-                title = "通知栏快捷停止（可选）",
-                subtitle = "",
-                trailing = notificationChip
-            ).subtitleView
+            context.addListRow(column = focus, title = "通知栏快捷停止（可选）", trailing = notificationChip)
+            notificationText = context.text("", TextStyles.BodyMedium)
+            context.addPaneInset(focus, notificationText!!)
             allowNotifications = context.button("允许通知", style = ButtonStyle.OUTLINED) {
                 logAction("landscape", "notification", "申请通知权限")
                 runCatching {

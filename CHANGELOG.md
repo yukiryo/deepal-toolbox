@@ -6,15 +6,21 @@
 
 ### 修复与变更
 
-- **双列页面的剩余高度改用官方 `Space` + `layout_weight` 分配，卡片不再被按比例拉高**：
-  - 新增 `ui/layout/EqualHeightPanelRow.kt`：双列先按自然高度量一遍，取可见列最大值当行高，再按行高复测；矮列多出来的高度交给卡片之间的 `android.widget.Space`（`height = 0`、`layout_weight = 1`）。卡片本身保持 `wrap_content` 不拉伸变形（Material 3 卡片规范无「两列等高」要求）。
-  - 单个间距上限 `24dp`，超出上限的余量补给该列最后一张卡，避免极端高度差下页面出现「断开的两块」；单卡列没有间距可分配，卡片拉伸到行高且卡内唯一内容垂直居中，不再贴顶留空（吸收余量的最后一张卡同样居中）。
-  - 竖排 / 只有 0～1 个可见列时完全回退普通 `LinearLayout`（例：安装 APK 页本机模式左面板隐藏）。
-  - `ViewKit` 新增 `panelRow(wide)` / `addPanelColumn(...)`，「修改 APK」「应用自动缩放」「强制锁定横屏」「HUD 歌词桥」「安装 APK」五页删掉各自复制的左右列 `LayoutParams`；「关于」「后台与开机」经 `twoColumnPanels` 自动等高。
-  - 测量策略抽成纯函数 `EqualHeightPanelMeasure`（取最大行高、`GONE` 过滤、间距上限与余量分配），宿主 JVM 单测覆盖。
+- **工具页重排为 Material 3 两窗格（主窗格 + 固定 360dp 支持窗格），彻底删除「拉伸 / 吸收剩余高度」的旧逻辑**：
+  - 新增纯策略 `ui/layout/PanePolicy.kt`：断点按 M3 官方表（Compact <600dp、Medium 600–839dp、Expanded 840–1199dp、Large 1200–1599dp、XL ≥1600dp），≥840dp 用两窗格、不足 840dp 时支持内容落到主窗格下方；支持窗格固定 360dp；列表行高单行 56dp / 双行 72dp / 三行 88dp；间距统一 16dp，不随内容变化。
+  - 新增 `ui/layout/TwoPaneScaffold.kt`：并排时主窗格弹性宽 + 支持窗格固定 360dp + 1dp 分隔线；支持窗格使用独立 surface container 底色，内边距 16dp；两窗格各自沿用 `ConditionalScrollView`，窗格高度就是内容高度。
+  - `ViewKit` 新增 `twoPanePage(...)` / `paneColumn(...)` / `addSectionHeader(...)` / `addCardHeader(...)` / `addListRow(...)`（M3 列表行，24dp 图标槽）；布局诊断日志改为 `ui / pane`，记录模式、页面宽度、支持窗格宽度与间距。
+  - 删除 `ui/layout/EqualHeightPanelRow.kt`、`EqualHeightPanelTest`、旧的 50/50 双列容器与 `keyValueRow`：代码里不再有「按行高拉伸卡片」或「用间距吸收剩余高度」的任何算法。
+  - 七个页面（修改 APK、应用自动缩放、强制锁定横屏、HUD 歌词桥、安装 APK、关于、后台与开机）统一为「页头 → 主窗格（设置项列表）+ 支持窗格（状态 / 说明 / 操作按钮 / 进度 / 错误卡）」，所有开关、下拉、按钮回调、1 秒轮询与可见性切换逻辑保持不变。
+  - 自动闸 `LayoutPanelGuardTest` 改为两条硬规则：页面出现手写双列 `LayoutParams(0, ..., WRAP_CONTENT, 1f)` 失败（`// allow-two-column: 原因` 白名单）；用 weight / `MATCH_PARENT` 撑开剩余高度或间距（`Space` + `layout_weight`、`weightSum`、高度 `MATCH_PARENT` 的卡片、高度 0 加 weight 的占位）也失败，两者都报 `文件:行号`。新增 `PanePolicyTest` 覆盖断点分流、360dp 与 56/72/88dp。
 - **选择应用弹窗列表高度按实际行数自适应**：列表高度 = `min(视口上限, 行数 × 60dp + 8dp)`，搜索过滤后实时更新，不再固定撑满或固定留白。
 - **更新弹窗说明卡与主体高度修正**：说明卡上限统一走 dp（短文案自适应、长文案封顶滚动），修掉 `min(dp(240), 系统像素 × 0.34)` 的 px/dp 混算；主体外套高度上限为 0.8 × 视口的封顶 `ScrollView`，界面大小放大到 200% 时底部按钮不再被裁。
-- **新增布局自动闸 `LayoutPanelGuardTest`**：扫描工具页源码，出现手写双列 `LinearLayout.LayoutParams(0, ..., WRAP_CONTENT, 1f)` 直接失败并给出 `文件:行号`，确属标题栏/按钮行的用 `// allow-two-column: 原因` 放行；`docs\交接台账.md` 新增「页面布局规范」小节（含两条官方出处链接）。
+
+### 验证
+
+- 宿主单元测试 `:app:testDebugUnitTest` 15 套 145/145 通过（`EqualHeightPanelTest` 随旧实现删除，新增 `PanePolicyTest` 6 项与改造后的 `LayoutPanelGuardTest` 2 项）。
+- `:app:assembleRelease` 通过；版本号保持 `0.5.19 / versionCode 54` 未改，未发 GitHub Release。
+- 见 `docs\发布记录.md` 与本次交付报告中的模拟器实测与未验收边界。
 
 ## [0.5.19] - 2026-11-27
 

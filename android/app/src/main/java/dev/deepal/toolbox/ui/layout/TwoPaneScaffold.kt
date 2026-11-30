@@ -172,7 +172,10 @@ class PaneColumnView(context: Context) : LinearLayout(context) {
         }
         val marginParams = layoutParams as MarginLayoutParams
         val position = if (index < 0) childCount else index
+        // 间距统一由窗格发：首项 0，其余固定 16dp；子项自带的纵向外边距全部归零，
+        // 避免「内容不同间距就变」的旧写法（M3 spacing：间距统一，不随内容变化）。
         marginParams.topMargin = if (position == 0) 0 else context.dp(PanePolicy.GAP_DP)
+        marginParams.bottomMargin = 0
         super.addView(child, index, marginParams)
     }
 }

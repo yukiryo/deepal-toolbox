@@ -431,14 +431,6 @@ fun Context.addCardHeader(column: LinearLayout, title: String, trailing: View? =
     return row
 }
 
-/** 一条 M3 列表行：标题、可选副标题、可选尾部控件（开关/徽章/按钮）。 */
-class ListRow(
-    val view: LinearLayout,
-    val titleView: MaterialTextView,
-    val subtitleView: MaterialTextView?,
-    val trailingView: View?
-)
-
 /**
  * M3 列表行：单行 56dp、双行 72dp（三行 88dp），行内 16dp 水平内边距，前置图标槽 24dp。
  * 出处：https://m3.material.io/components/lists/specs
@@ -450,12 +442,15 @@ fun Context.addListRow(
     trailing: View? = null,
     onClick: (() -> Unit)? = null,
     @DrawableRes iconRes: Int? = null
-): ListRow {
-    val lines = if (subtitle.isNullOrEmpty()) 1 else 2
+) {
+    // subtitle 为 null 是单行行（56dp）；传空串表示「副标题稍后填充」，仍按双行行（72dp）排版。
+    val lines = if (subtitle == null) 1 else 2
+    // 行高直接按 M3 规范定死（单行 56dp / 双行 72dp）：行内文字一律单行省略，
+    // 所以行高是确定值，不会因为文案长短变化。
+    val rowHeightPx = dp(PanePolicy.listRowHeightDp(lines))
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(PanePolicy.listRowHeightDp(lines))
         setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
     }
     if (onClick != null) {
@@ -513,52 +508,8 @@ fun Context.addListRow(
     }
     column.addView(
         row,
-        LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, rowHeightPx)
     )
-    return ListRow(row, titleView, subtitleView, trailing)
-}
-
-/** 旧的 50/50 双列容器（批量 1 期间其他页面还在用，批量 2 全部拆除后删除）。 */
-fun Context.panelRow(wide: Boolean): LinearLayout = LinearLayout(this).apply {
-    orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-}.also {
-    logAction("ui", "panel_row", "面板容器：${if (wide) "宽屏双列" else "窄屏竖排"}")
-}
-
-/** 把整列（自己已经装了多张卡）挂到双列容器里，列内剩余高度由模具分配。 */
-fun Context.addPanelColumn(panels: LinearLayout, column: View, wide: Boolean, first: Boolean) {
-    panels.addView(column, panelColumnParams(wide, first))
-}
-
-fun Context.addPanel(
-    panels: LinearLayout,
-    child: View,
-    wide: Boolean,
-    first: Boolean,
-    style: CardStyle = CardStyle.FILLED
-): MaterialCardView {
-    val card = card(child, style)
-    addPanelColumn(panels, card, wide, first)
-    return card
-}
-
-fun Context.twoColumnPanels(wide: Boolean, first: View, second: View): LinearLayout = panelRow(wide).apply {
-    addPanelColumn(this, first, wide, true)
-    addPanelColumn(this, second, wide, false)
-}
-
-private fun Context.panelColumnParams(wide: Boolean, first: Boolean): LinearLayout.LayoutParams = if (wide) {
-    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-        if (first) marginEnd = dp(16f)
-    }
-} else {
-    LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT
-    ).apply { if (first) bottomMargin = dp(16f) }
 }
 
 private class MaxWidthFrameLayout(
@@ -660,28 +611,6 @@ fun Context.segmentedGroup(
         if (idx >= 0) onSelect(idx)
     }
     return group
-}
-
-fun Context.keyValueRow(
-    label: String,
-    initialValue: String,
-    initialTone: BadgeTone = BadgeTone.NEUTRAL
-): Pair<LinearLayout, MaterialTextView> {
-    val badge = statusBadge(initialValue, initialTone)
-    val row = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(44f)
-        setPadding(0, dp(4f), 0, dp(4f))
-        addView(
-            text(label, TextStyles.BodyLarge, TextTone.PRIMARY),
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(12f)
-            }
-        )
-        addView(badge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    }
-    return row to badge
 }
 
 fun Context.noticeCard(title: String, lines: List<String>): MaterialCardView {
@@ -808,6 +737,7 @@ fun Context.inlineInput(
     value: String,
     maxLength: Int = 80,
     helperText: String? = null,
+    horizontalInsetDp: Int = 0,
     onChange: (String) -> Unit
 ): InlineInputField {
     val box = TextInputLayout(this).apply {
@@ -843,6 +773,9 @@ fun Context.inlineInput(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
+            val inset = dp(horizontalInsetDp.toFloat())
+            marginStart = inset
+            marginEnd = inset
             topMargin = dp(4f)
             bottomMargin = dp(8f)
         }
