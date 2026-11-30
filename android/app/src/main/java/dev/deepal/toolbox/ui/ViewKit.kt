@@ -15,6 +15,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
@@ -40,7 +41,9 @@ import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
-import dev.deepal.toolbox.ui.layout.EqualHeightPanelRow
+import dev.deepal.toolbox.ui.layout.PaneColumnView
+import dev.deepal.toolbox.ui.layout.PanePolicy
+import dev.deepal.toolbox.ui.layout.TwoPaneScaffold
 import kotlin.math.roundToInt
 
 interface ToolPage {
@@ -323,15 +326,206 @@ fun Context.addCard(
 }
 
 /**
- * 双列面板容器：宽屏用 [EqualHeightPanelRow] 做「剩余高度分配」，窄屏就是普通竖排 LinearLayout。
- * 页面只能通过它建双列，不要再手写 `LinearLayout.LayoutParams(0, ..., 1f)`（有自动闸挡着）。
+ * 两窗格页面骨架（M3 canonical example: supporting pane）：页头下面直接是「主窗格 + 支持窗格」。
+ *
+ * - 主窗格（focus）：弹性宽，放**设置项** —— [addSectionHeader] + [addListRow] 组成分组列表；
+ * - 支持窗格（supporting）：并排时固定 360dp，放**状态、说明、操作按钮、进度、错误卡**；
+ *   窗口 <840dp 时落到主窗格下方，宽度弹性。
+ *
+ * 窗格内永远是单列自然高度，没有「把剩余高度分给卡片或间距」的逻辑。
+ * 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
  */
-fun Context.panelRow(wide: Boolean): LinearLayout = (if (wide) {
-    EqualHeightPanelRow(this).apply { orientation = LinearLayout.HORIZONTAL }
-} else {
-    LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-}).also {
-    logAction("ui", "panel_row", "面板容器：${if (wide) "宽屏双列等高" else "窄屏竖排"}")
+fun Context.twoPanePage(
+    page: LinearLayout,
+    widthDp: Float,
+    focusContent: (LinearLayout) -> Unit,
+    supportingContent: (LinearLayout) -> Unit
+): TwoPaneScaffold {
+    val mode = PanePolicy.paneMode(widthDp)
+    val focus = paneColumn()
+    val supporting = paneColumn(horizontalPaddingDp = 16, verticalPaddingDp = 16)
+    focusContent(focus)
+    supportingContent(supporting)
+    val scaffold = TwoPaneScaffold(this).apply { bind(mode, focus, supporting) }
+    page.addView(
+        scaffold,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    logAction(
+        "ui",
+        "pane",
+        "两窗格：模式=${mode.name}；页面宽度=${widthDp.roundToInt()}dp；支持窗格=" +
+            (if (mode == PanePolicy.PaneMode.SIDE_BY_SIDE) "360dp" else "弹性") +
+            "；间距=16dp",
+        DiagnosticResult.SUCCESS
+    )
+    return scaffold
+}
+
+/** 窗格内单列容器：自然高度，子项之间固定 16dp（M3 spacing：间距统一，不随内容变化）。 */
+fun Context.paneColumn(horizontalPaddingDp: Int = 0, verticalPaddingDp: Int = 0): LinearLayout =
+    PaneColumnView(this).apply {
+        val horizontal = dp(horizontalPaddingDp.toFloat())
+        val vertical = dp(verticalPaddingDp.toFloat())
+        setPadding(horizontal, vertical, horizontal, vertical)
+    }
+
+/** 窗格里的整宽控件（分段按钮、下拉选择、说明文字）：跟列表行一样留 16dp 横向内边距。 */
+fun Context.addPaneInset(column: LinearLayout, child: View) {
+    column.addView(
+        child,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = dp(16f)
+            marginEnd = dp(16f)
+        }
+    )
+}
+
+/** 分组标题：沿用现有 `TitleSmall` 字级与 `TextTone`，不自造字号。 */
+fun Context.addSectionHeader(column: LinearLayout, label: String): MaterialTextView {
+    val header = text(label, TextStyles.TitleSmall, TextTone.ACCENT).apply {
+        setPadding(dp(16f), 0, dp(16f), 0)
+    }
+    column.addView(
+        header,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    return header
+}
+
+/** 卡片标题栏：标题弹性 + 尾部徽章/按钮（卡片内排布，不是双列面板）。 */
+fun Context.addCardHeader(column: LinearLayout, title: String, trailing: View? = null): LinearLayout {
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    row.addView(
+        text(title, TextStyles.TitleLarge, TextTone.PRIMARY),
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    )
+    trailing?.let { view ->
+        row.addView(
+            view,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8f) }
+        )
+    }
+    column.addView(
+        row,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    return row
+}
+
+/** 一条 M3 列表行：标题、可选副标题、可选尾部控件（开关/徽章/按钮）。 */
+class ListRow(
+    val view: LinearLayout,
+    val titleView: MaterialTextView,
+    val subtitleView: MaterialTextView?,
+    val trailingView: View?
+)
+
+/**
+ * M3 列表行：单行 56dp、双行 72dp（三行 88dp），行内 16dp 水平内边距，前置图标槽 24dp。
+ * 出处：https://m3.material.io/components/lists/specs
+ */
+fun Context.addListRow(
+    column: LinearLayout,
+    title: String,
+    subtitle: String? = null,
+    trailing: View? = null,
+    onClick: (() -> Unit)? = null,
+    @DrawableRes iconRes: Int? = null
+): ListRow {
+    val lines = if (subtitle.isNullOrEmpty()) 1 else 2
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(PanePolicy.listRowHeightDp(lines))
+        setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
+    }
+    if (onClick != null) {
+        row.background = roundedRipple(Color.TRANSPARENT, cornerDp = 12f)
+        row.isClickable = true
+        row.isFocusable = true
+        row.attachPressFeedback(0.985f)
+        row.setOnClickListener { onClick() }
+    }
+    if (iconRes != null) {
+        row.addView(
+            ImageView(this).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(colorOf(R.color.deepal_on_surface_variant))
+            },
+            LinearLayout.LayoutParams(dp(24f), dp(24f)).apply { marginEnd = dp(12f) }
+        )
+    }
+    val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    val titleView = text(title, TextStyles.BodyLarge, TextTone.PRIMARY).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    texts.addView(
+        titleView,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    val subtitleView = subtitle?.let { value ->
+        text(value, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }.also { view ->
+            texts.addView(
+                view,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+    }
+    // 列表行内部：文字区弹性、尾部控件固定，这是行内排布，不是双列面板
+    row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    trailing?.let { view ->
+        row.addView(
+            view,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(12f) }
+        )
+    }
+    column.addView(
+        row,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    return ListRow(row, titleView, subtitleView, trailing)
+}
+
+/** 旧的 50/50 双列容器（批量 1 期间其他页面还在用，批量 2 全部拆除后删除）。 */
+fun Context.panelRow(wide: Boolean): LinearLayout = LinearLayout(this).apply {
+    orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+}.also {
+    logAction("ui", "panel_row", "面板容器：${if (wide) "宽屏双列" else "窄屏竖排"}")
 }
 
 /** 把整列（自己已经装了多张卡）挂到双列容器里，列内剩余高度由模具分配。 */

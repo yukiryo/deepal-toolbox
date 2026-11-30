@@ -27,9 +27,12 @@ import dev.deepal.toolbox.ui.ExpandableOptionView
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.addCard
+import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPanel
-import dev.deepal.toolbox.ui.addPanelColumn
+import dev.deepal.toolbox.ui.addPaneInset
+import dev.deepal.toolbox.ui.addSectionHeader
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.beginSmoothLayoutChange
 import dev.deepal.toolbox.ui.button
@@ -38,16 +41,16 @@ import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.findMotionRoot
-import dev.deepal.toolbox.ui.keyValueRow
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.noticeCard
-import dev.deepal.toolbox.ui.panelRow
+import dev.deepal.toolbox.ui.paneColumn
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
+import dev.deepal.toolbox.ui.twoPanePage
 import dev.deepal.toolbox.ui.updateBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -112,12 +115,22 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         readState()
         val column = context.column()
         context.addPageHeader(column, "强制锁定横屏", "支持全局持续横屏，或仅在指定应用前台时自动切换横屏。")
+        // M3 两窗格：主窗格放设置项，支持窗格放状态、说明与主操作。
+        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
+        context.twoPanePage(
+            page = column,
+            widthDp = activity.pageWidthDp,
+            focusContent = { focus -> buildSettingsPane(focus) },
+            supportingContent = { supporting -> buildStatusPane(supporting) }
+        )
+        view = context.scroll(column)
+        updateControls()
+    }
 
-        val panels = context.panelRow(activity.wideLayout)
-
-        val scopeCard = context.column(20)
-        scopeCard.addView(context.text("生效范围", TextStyles.TitleLarge))
-        context.addSpace(scopeCard, 12)
+    /** 主窗格：生效范围、指定应用、权限 —— 全部是设置项，按 M3 列表行拆开。 */
+    private fun buildSettingsPane(focus: LinearLayout) {
+        val context = activity.uiContext
+        context.addSectionHeader(focus, "生效范围")
         scopeOptionView = ExpandableOptionView(context).apply {
             setHeaderText(if (selectedScope == 0) "生效范围：全局" else "生效范围：指定应用")
             setItems(listOf("全局", "指定应用"), if (selectedScope == 0) 0 else 1) { which ->
@@ -127,104 +140,97 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 commitSelection(nextScope, selectedApps)
             }
         }
-        scopeCard.addView(
-            scopeOptionView,
+        context.addPaneInset(focus, scopeOptionView!!)
+        scopeText = context.text("", TextStyles.BodyMedium)
+        context.addPaneInset(focus, scopeText!!)
+
+        val selection = context.paneColumn().apply {
+            visibility = if (selectedScope == 1) View.VISIBLE else View.GONE
+        }
+        appSelection = selection
+        focus.addView(
+            selection,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        context.addSpace(scopeCard, 12)
-        scopeText = context.text("", TextStyles.BodyMedium)
-        scopeCard.addView(scopeText)
-        appSelection = context.column(0)
-        appSelection?.let { selection ->
-            context.addSpace(selection, 14)
-            appText = context.text("尚未选择应用。", TextStyles.BodyLarge, TextTone.PRIMARY)
-            selection.addView(appText)
-            context.addSpace(selection, 10)
-            appListRows = context.column(0).apply {
-                visibility = View.GONE
-            }
-            selection.addView(
-                appListRows,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-            chooseApp = context.button("选择应用", style = ButtonStyle.TONAL) { chooseApps() }
-            selection.addView(chooseApp, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            context.addSpace(selection, 14)
-            val (usageRow, uChip) = context.keyValueRow("使用情况访问", "检查中")
-            usageChip = uChip
-            selection.addView(usageRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            usageText = context.text("", TextStyles.BodyMedium)
-            selection.addView(usageText)
-            context.addSpace(selection, 10)
-            authorizeUsage = context.button("前往允许使用情况访问", style = ButtonStyle.OUTLINED) {
-                openSettings(Settings.ACTION_USAGE_ACCESS_SETTINGS, "无法打开使用情况访问页面，请在系统设置中允许深蓝工具箱使用情况访问权限。")
-            }
-            selection.addView(authorizeUsage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        }
-        scopeCard.addView(appSelection)
-        context.addPanel(panels, scopeCard, activity.wideLayout, first = true)
-
-        val rightCol = context.column(0)
-        val controls = context.column(20)
-        val ctrlHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        ctrlHeader.addView(
-            context.text("横屏控制", TextStyles.TitleLarge),
-            // allow-two-column: 卡片标题栏的左右布局，不是双列面板
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        appText = context.text("尚未选择应用。", TextStyles.BodyLarge, TextTone.PRIMARY)
+        context.addPaneInset(selection, appText!!)
+        appListRows = context.paneColumn().apply { visibility = View.GONE }
+        selection.addView(
+            appListRows,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
+        chooseApp = context.button("选择应用", style = ButtonStyle.TONAL) { chooseApps() }
+        context.addPaneInset(selection, chooseApp!!)
+        usageChip = context.statusBadge("检查中")
+        usageText = context.addListRow(
+            column = selection,
+            title = "使用情况访问",
+            subtitle = "",
+            trailing = usageChip
+        ).subtitleView
+        authorizeUsage = context.button("前往允许使用情况访问", style = ButtonStyle.OUTLINED) {
+            openSettings(
+                Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                "无法打开使用情况访问页面，请在系统设置中允许深蓝工具箱使用情况访问权限。"
+            )
+        }
+        context.addPaneInset(selection, authorizeUsage!!)
+
+        context.addSectionHeader(focus, "权限")
+        overlayChip = context.statusBadge("检查中")
+        permissionText = context.addListRow(
+            column = focus,
+            title = "悬浮窗权限",
+            subtitle = "",
+            trailing = overlayChip
+        ).subtitleView
+        authorize = context.button("前往允许悬浮窗权限", style = ButtonStyle.TONAL) {
+            openSettings(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                "无法打开悬浮窗授权页面，请在系统设置中允许深蓝工具箱显示在其他应用上层。"
+            )
+        }
+        context.addPaneInset(focus, authorize!!)
+
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            notificationChip = context.statusBadge("检查中")
+            notificationText = context.addListRow(
+                column = focus,
+                title = "通知栏快捷停止（可选）",
+                subtitle = "",
+                trailing = notificationChip
+            ).subtitleView
+            allowNotifications = context.button("允许通知", style = ButtonStyle.OUTLINED) {
+                logAction("landscape", "notification", "申请通知权限")
+                runCatching {
+                    activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 6111)
+                }.onFailure { actionError = "暂时无法申请通知权限，仍可开启横屏锁定，并在此页面停止。" }
+                updateControls()
+            }
+            context.addPaneInset(focus, allowNotifications!!)
+        }
+    }
+
+    /** 支持窗格：运行状态、主操作按钮与使用说明。 */
+    private fun buildStatusPane(supporting: LinearLayout) {
+        val context = activity.uiContext
+        val status = context.column(20)
         stateChip = context.statusBadge("未开启", BadgeTone.NEUTRAL)
-        ctrlHeader.addView(stateChip)
-        controls.addView(ctrlHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(controls, 12)
+        context.addCardHeader(status, "横屏控制", stateChip)
+        context.addSpace(status, 12)
         stateText = context.text("正在读取状态。", TextStyles.BodyLarge, TextTone.PRIMARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setTextIsSelectable(true)
         }
-        controls.addView(stateText)
-        context.addSpace(controls, 12)
-        val (overlayRow, oChip) = context.keyValueRow("悬浮窗权限", "检查中")
-        overlayChip = oChip
-        controls.addView(overlayRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        permissionText = context.text("", TextStyles.BodyMedium)
-        controls.addView(permissionText)
-        context.addSpace(controls, 10)
-        authorize = context.button("前往允许悬浮窗权限", style = ButtonStyle.TONAL) {
-            openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "无法打开悬浮窗授权页面，请在系统设置中允许深蓝工具箱显示在其他应用上层。")
-        }
-        controls.addView(authorize, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(controls, 10)
+        status.addView(stateText)
+        context.addSpace(status, 14)
         toggle = context.button("开启横屏锁定", style = ButtonStyle.FILLED) { toggleService() }
-        controls.addView(toggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        rightCol.addView(context.card(controls, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            context.addSpace(rightCol, 16)
-            val notifications = context.column(20)
-            val (notifRow, nChip) = context.keyValueRow("通知栏快捷停止（可选）", "检查中")
-            notificationChip = nChip
-            notifications.addView(notifRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            context.addSpace(notifications, 6)
-            notificationText = context.text("", TextStyles.BodyMedium)
-            notifications.addView(notificationText)
-            context.addSpace(notifications, 10)
-            allowNotifications = context.button("允许通知", style = ButtonStyle.OUTLINED) {
-                logAction("landscape", "notification", "申请通知权限")
-                runCatching { activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 6111) }
-                    .onFailure { actionError = "暂时无法申请通知权限，仍可开启横屏锁定，并在此页面停止。" }
-                updateControls()
-            }
-            notifications.addView(allowNotifications, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            rightCol.addView(context.card(notifications, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        }
-
-        context.addPanelColumn(panels, rightCol, activity.wideLayout, first = false)
-        column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        context.addSpace(column, 20)
-        column.addView(
+        status.addView(
+            toggle,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addCard(supporting, status, CardStyle.FILLED)
+        supporting.addView(
             context.noticeCard(
                 "使用说明",
                 listOf(
@@ -234,8 +240,6 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             ),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        view = context.scroll(column)
-        updateControls()
     }
 
     private fun readState() {
@@ -496,32 +500,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         }
         val context = activity.uiContext
         rows.visibility = View.VISIBLE
-        selectedApps.forEachIndexed { index, app ->
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(context.dp(16f), context.dp(12f), context.dp(8f), context.dp(12f))
-            }
-            val titleCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            titleCol.addView(
-                context.text(app.label, TextStyles.TitleMedium, TextTone.PRIMARY).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-            )
-            titleCol.addView(
-                context.text(app.packageName, TextStyles.BodySmall, TextTone.SECONDARY).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-            )
-            row.addView(
-                titleCol,
-                // allow-two-column: 已选应用行的名称与移除按钮左右排布，不是双列面板
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = context.dp(8f)
-                }
-            )
+        selectedApps.forEach { app ->
             val removeBtn = context.button("移除", style = ButtonStyle.TEXT) {
                 removeApp(app)
             }.apply {
@@ -534,15 +513,11 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 isEnabled = !isBusy
             }
             appRowButtons.add(removeBtn)
-            row.addView(
-                removeBtn,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-            rows.addView(
-                context.card(row, CardStyle.OUTLINED),
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = context.dp(if (index < selectedApps.lastIndex) 8f else 10f)
-                }
+            context.addListRow(
+                column = rows,
+                title = app.label.ifBlank { app.packageName },
+                subtitle = app.packageName,
+                trailing = removeBtn
             )
         }
     }
