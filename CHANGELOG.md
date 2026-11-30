@@ -2,6 +2,34 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.20] - 2026-11-30
+
+### 新增
+
+- **「HUD 歌词桥」页新增「主页媒体卡片」：把正在播放的音乐送到车机主页卡片**：
+  - 新增 `mediacard/` 模块九个文件：`MediaCardSlots.kt`（26 个实车卡片来源槽位，已被真实应用占用的槽位自动不可选）、`MediaCardSettings.kt`（`mediacard-v1` 偏好：开关、来源、跳转目标、已装包名与版本、最近状态）、`MediaCardInstaller.kt`（校验内置模板 → 改包名 → Shizuku 静默安装、不可用时回退系统安装界面 → 写回实际包名与版本；换来源先卸载旧桥，卸载失败保持原设置）、`MediaCardBridge.kt`（固定 `content://dev.deepal.medicard.bridge` 通道的 `publish` / `stop` / `status`，卡片上的播放/暂停/上一首/下一首经 PendingIntent 回传到工具箱）、`MediaCardPayload.kt`（媒体会话→卡片数据的纯逻辑映射）、`MediaCardPublisher.kt`（按「正在播放 + 最近进度更新时间」近似音频焦点选源；播放中每秒发布一次，暂停、停止各发一次；封面缩到最长边 512、JPEG 80，超过 200 KB 再降质）、`MediaCardYield.kt`（车机原生播放器、喜马拉雅、海贝等自己占着卡片时主动让位）、`MediaCardService.kt`（`specialUse` 前台服务）、`MediaCardPanel.kt`（总开关、卡片来源下拉、安装/更换、点卡片跳转和一行状态）。
+  - `HudLyricsPage.kt` 在右栏挂载这块面板；`BootRestoreService.kt` 开机时按开关、已安装来源和媒体读取权限恢复服务；`AndroidManifest.xml` 只登记一个 `specialUse` 前台服务，**没有新增任何权限**。
+  - APK 内嵌桥模板 `assets/bridge/template.apk` 与校验值 `template.sha256`（安装前必比对）及 `slots.json` 26 个槽位清单；`scripts\verify-android.ps1` 增加模板包名、Provider authority、无启动图标与槽位一致核对。
+  - 安装、改包名、发布、让位、停止与异常全部写入 `ToolboxDiagnostics` 的 `mediacard` 域，日志不记录封面内容和私钥。
+  - 补充 `MediaCardSlotsTest`（3 项）、`MediaCardPayloadTest`（5 项）、`MediaCardYieldTest`（6 项）、`MediaCardAssetsTest`（3 项）宿主单元测试。
+
+### 修复
+
+- **「修改 APK」恢复在本机真正完成的重新签名，不再依赖外部签名程序**：
+  - 旧实现读取环境变量 `DEEPAL_APKSIGNER` 调用电脑上的签名程序，在 Android 上不可能成功，导致改造包无法安装。现在改为应用内自带签名：`apk/LocalSigningKey.kt`（自签 RSA 证书与私钥，只保存在应用私有目录）、`apk/Der.kt`（最小 DER 编码，不依赖 BouncyCastle 或 JDK 内部 API）、`apk/ApkSigningService.kt`（重写并重签单个 APK：无关文件按原压缩方式复制不重压、移除旧 v1 签名、写入 v1 JAR 与 v2 签名块）、`apk/BinaryManifest.kt`（读写二进制清单 AXML，改完再解析校验）。
+  - 重整 `apk/ApkModifier.kt` 的重打包链路，新增 `ApkModifier.repackage` 统一完成改包名与重签，「主页媒体卡片」直接复用同一条链路。
+  - 补充 `BinaryManifestTest`（5 项）、`LocalSigningKeyTest`（4 项）、`ApkSigningServiceTest`（4 项）、`ApkRepackageTest`（2 项）宿主单元测试。
+
+### 变更
+
+- 版本号由 `0.5.19 / code54` 升为 `0.5.20 / code55`；包名 `dev.deepal.toolbox` 和官方 v2/v3 发行签名不变，可直接覆盖升级，原有自动缩放规则、横屏应用列表、夜间模式与 HUD 偏好都会保留。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 21 套共 169/169 全部通过（`HudLyricsBridgeTest` 32、`AutoScaleRuntimeTest` 18、`HudDisplayOptionsTest` 12、`UpdateManagerTest` 12、`ApkInstallerTest` 11、`AppPickerTest` 11、`PreferencesRuleTest` 10、`MotionPolicyTest` 8、`ScalePolicyTest` 7、`MediaCardYieldTest` 6、`LandscapePolicyTest` 5、`BinaryManifestTest` 5、`MediaCardPayloadTest` 5、`GitHubProxyTest` 4、`HudLyricsPagePolicyTest` 4、`ApkSigningServiceTest` 4、`LocalSigningKeyTest` 4、`MediaCardSlotsTest` 3、`MediaCardAssetsTest` 3、`DiagnosticsTest` 3、`ApkRepackageTest` 2）。
+- `:app:assembleRelease` 零报错；`scripts\verify-android.ps1` 与 APK 内容/DEX 核对全部通过（`dev.deepal.toolbox`、`versionCode=55`、`versionName=0.5.20`、minSdk 26 / targetSdk 36、正圆透明底自适应主图标与正圆 `roundIcon`、双 ABI `libadb.so` + `assets/runtime.dex`、不含 Mono 运行库、内嵌桥模板与 `template.sha256` 一致、`slots.json` 26 槽位、官方 v2/v3 签名 `CN=Deepal Toolbox`、DEX 包含 `MediaCardService`、`MediaCardBridge`、`MediaCardInstaller`、`MediaCardPanel`）。
+- 未验收边界：本轮 `0.5.20` **实车未测**，也未运行 MuMu 模拟器实测；主页媒体卡片的真实槽位安装与车机卡片点亮、卡片控件回传、音频焦点近似选源、主动让位、换来源卸载、系统安装界面等待确认、开机恢复，以及 0.5.19 起的 HUD 歌词来源选择/测速/刷新等实机表现均待实车验证。
+
 ## [0.5.19] - 2026-11-27
 
 ### 新增与优化
