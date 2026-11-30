@@ -19,7 +19,10 @@
 .PARAMETER ReportDir
     Markdown 报告目录。默认系统临时目录。
 .PARAMETER KeepInstalled
-    测完保留已安装应用（默认卸载）。
+    测完是否保留已安装应用，默认 $true（保留安装与偏好，验收看到的就是用户真实状态）。
+    要测完卸载用 -KeepInstalled:$false（只在 PowerShell 会话内有效；powershell -File 不能给开关赋 false）。
+.PARAMETER CleanInstall
+    干净安装：装包前先卸载旧安装，清空应用偏好后再全新安装。默认不走（保留现场）。
 .NOTES
     退出码：0 = 全绿；1 = 某步失败（报告写明失败步骤与原始输出）；2 = 实例起不来。
 #>
@@ -31,7 +34,8 @@ param(
     [int]$BootTimeoutSec = 120,
     [int]$AdbTimeoutSec = 90,
     [int]$AppStartTimeoutSec = 60,
-    [switch]$KeepInstalled
+    [switch]$KeepInstalled = $true,
+    [switch]$CleanInstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -266,7 +270,17 @@ try {
     }
     Add-Step '读取设备信息与 wm 原值' $true $sw.Elapsed.TotalSeconds ("{0} / Android {1} (API {2}) / 原值 {3}@{4}dpi" -f $props['ro.product.model'], $props['ro.build.version.release'], $props['ro.build.version.sdk'], $origSize, $origDensity)
 
-    # 6) 装包
+    # 6) 干净安装前先卸载旧安装（-CleanInstall）：会清空应用偏好
+    if ($CleanInstall) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $delText = Invoke-DeviceAdb -Arguments @('uninstall', $script:PackageName) -AllowFail
+        $sw.Stop()
+        $delOk = ($delText -match 'Success') -or ($delText -match 'not installed')
+        Add-Step '干净安装：卸载旧安装（-CleanInstall）' $delOk $sw.Elapsed.TotalSeconds ($delText -replace "`n", ' ')
+        if (-not $delOk) { throw ("-CleanInstall 卸载失败：`n$delText") }
+    }
+
+    # 7) 装包
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $installText = Invoke-Adb -Arguments @('install', '-r', $ApkPath) -AllowFail
     $sw.Stop()
@@ -280,7 +294,7 @@ try {
     }
     Add-Step '安装 APK' $true $sw.Elapsed.TotalSeconds (($installText -replace "`n", ' ') + '；' + ("{0:N2} MB" -f ($apkItem.Length / 1MB)))
 
-    # 7) 切车机规格（wm size / wm density），断言 Override 与 dumpsys 的 cur 同时成立
+    # 8) 切车机规格（wm size / wm density），断言 Override 与 dumpsys 的 cur 同时成立
     $sw = [Diagnostics.Stopwatch]::StartNew()
     [void](Invoke-DeviceAdb -Arguments @('shell', 'wm', 'size', $script:TargetSize) -AllowFail)
     [void](Invoke-DeviceAdb -Arguments @('shell', 'wm', 'density', [string]$script:TargetDensity) -AllowFail)
@@ -299,7 +313,7 @@ try {
     }
     Add-Step '切换车机规格（wm size/density）' $true $sw.Elapsed.TotalSeconds ("Override {0}@{1}dpi；app 实际 {2}" -f $script:TargetSize, $script:TargetDensity, $curActual)
 
-    # 8) 启动应用（am start -W）
+    # 9) 启动应用（am start -W）
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $component = $script:PackageName + '/.MainActivity'
     $resolved = Invoke-DeviceAdb -Arguments @('shell', 'cmd', 'package', 'resolve-activity', '--brief', $script:PackageName) -AllowFail
@@ -325,7 +339,7 @@ try {
     }
     Add-Step '启动应用（am start -W）' $true $sw.Elapsed.TotalSeconds ("{0}；TotalTime {1}；pid {2}" -f $component, $totalTime, $pidText)
 
-    # 9) 截图（先等界面稳定，避免截到启动帧）
+    # 10) 截图（先等界面稳定，避免截到启动帧）
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Seconds 3
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -360,7 +374,7 @@ try {
     }
     Add-Step '截图' $true $sw.Elapsed.TotalSeconds ("{0}x{1}，{2:N0} 字节" -f $imgW, $imgH, $shotItem.Length)
 
-    # 10) 日志扫描（不执行 logcat -c）
+    # 11) 日志扫描（不执行 logcat -c）
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $logText = Invoke-DeviceAdb -Arguments @('logcat', '-d', '-t', '400') -AllowFail
     $logLines = @($logText -split "`n" | Where-Object { $_ })
@@ -420,14 +434,16 @@ finally {
         $uninstallOk = $true
         $sw = [Diagnostics.Stopwatch]::StartNew()
         if ($KeepInstalled) {
-            $uninstallDetail = '按 -KeepInstalled 保留已安装应用'
+            $pkgText = Invoke-DeviceAdb -Arguments @('shell', 'pm', 'list', 'packages', $script:PackageName) -AllowFail
+            $uninstallOk = $pkgText -match [regex]::Escape($script:PackageName)
+            $uninstallDetail = '按 -KeepInstalled 保留安装与偏好；已安装=' + $uninstallOk
         } else {
             $del = Invoke-DeviceAdb -Arguments @('uninstall', $script:PackageName) -AllowFail
             $uninstallOk = $del -match 'Success'
             $uninstallDetail = ($del -replace "`n", ' ')
         }
         $sw.Stop()
-        Add-Step '卸载 / 保留已安装应用' $uninstallOk $sw.Elapsed.TotalSeconds $uninstallDetail
+        Add-Step '确认安装保留 / 卸载' $uninstallOk $sw.Elapsed.TotalSeconds $uninstallDetail
     }
 
     if ($script:ExitCode -eq 2 -and -not $script:Failure) { $script:Failure = '实例未就绪' }
@@ -437,6 +453,9 @@ finally {
 # ---------------------------------------------------------------- 报告
 $reportPath = Join-Path $ReportDir ("deepal-verify-emulator-{0}.md" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $allOk = ($script:Steps | Where-Object { -not $_.Ok }).Count -eq 0 -and -not $script:Failure
+$policyInstall = if ($CleanInstall) { '干净安装（-CleanInstall：装前已卸载旧安装，应用偏好被清空）' } else { '沿用模拟器上已装的版本与偏好（保留现场）' }
+$policyAfter = if ($KeepInstalled) { '测完保留安装' } else { '测完卸载' }
+$policyText = $policyInstall + '；' + $policyAfter
 $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('# MuMu 模拟器验收报告')
 [void]$lines.Add('')
@@ -450,6 +469,9 @@ $apkHash = '（文件不存在）'
 if ($apkExists) { try { $apkHash = Get-Sha256 -Path $ApkPath } catch { $apkHash = '（计算失败）' } }
 [void]$lines.Add(('- APK：`{0}`（{1:N2} MB，SHA256 {2}）' -f $ApkPath, ($apkBytes / 1MB), $apkHash))
 [void]$lines.Add(('- MuMu 实例：index {0}（`{1}`）' -f $MuMuIndex, $script:Serial))
+[void]$lines.Add(('- 现场策略：**{0}**' -f $policyText))
+[void]$lines.Add('')
+[void]$lines.Add('- 截图说明：布局与「界面大小」等应用偏好相关，跨报告对比截面前先核对上一行的现场策略。')
 [void]$lines.Add('')
 [void]$lines.Add('## 设备信息')
 [void]$lines.Add('')
@@ -551,6 +573,7 @@ if ($script:Screenshot -and (Test-Path -LiteralPath $script:Screenshot)) {
     Write-Host ('截图：' + $script:Screenshot)
 }
 Write-Host ('报告：' + $reportPath)
+Write-Host ('现场策略：' + $policyText)
 if ($allOk) {
     Write-Host '结论：全绿'
 } else {
