@@ -27,16 +27,12 @@ import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.addCard
-import dev.deepal.toolbox.ui.addCardHeader
-import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPaneCard
+import dev.deepal.toolbox.ui.addPanel
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.beginSmoothLayoutChange
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
-import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.findMotionRoot
@@ -44,13 +40,12 @@ import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.pulseSubtle
-import dev.deepal.toolbox.ui.safeError
 import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.safeError
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoPanePage
 import dev.deepal.toolbox.ui.updateBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -121,39 +116,42 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             "为多个应用分别设置 25%–200% 缩放比例，进入前台时自动生效，离开自动恢复（需 Shizuku）。"
         )
 
-        // M3 两窗格：主窗格放应用列表与缩放规则，支持窗格放 Shizuku 状态与操作。
-        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
-        context.twoPanePage(
-            page = column,
-            widthDp = activity.pageWidthDp,
-            focusContent = { focus -> buildSettingsPane(focus) },
-            supportingContent = { supporting -> buildStatusPane(supporting) }
-        )
+        val panels = LinearLayout(context).apply {
+            orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        }
 
-        view = context.scroll(column)
-        renderRules()
-        stateText.text = describeState()
-        updateControls()
-    }
-
-    /** 主窗格：「应用列表」分组一张卡片，应用条目本身仍是卡内的小卡片。 */
-    private fun buildSettingsPane(focus: LinearLayout) {
-        val context = activity.uiContext
-        val listCard = context.addPaneCard(focus, "应用列表")
+        val applications = context.column(20)
+        applications.addView(context.text("应用列表", TextStyles.TitleLarge))
+        context.addSpace(applications, 8)
         listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
-        context.addCardInset(listCard, listHint)
-        ruleRows = context.cardColumn()
-        context.addCardInset(listCard, ruleRows)
+        applications.addView(listHint)
+        context.addSpace(applications, 12)
+        ruleRows = context.column(0)
+        applications.addView(
+            ruleRows,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
         addApp = context.button("添加应用", style = ButtonStyle.TONAL) { loadApps() }
-        context.addCardInset(listCard, addApp)
-    }
+        applications.addView(
+            addApp,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addPanel(panels, applications, activity.wideLayout, first = true)
 
-    /** 支持窗格：Shizuku 状态与启用/停用操作。 */
-    private fun buildStatusPane(supporting: LinearLayout) {
-        val context = activity.uiContext
+        val rightCol = context.column(0)
+
         val shizuku = context.column(20)
+        val shizukuHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        shizukuHeader.addView(
+            context.text("Shizuku 状态", TextStyles.TitleLarge),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
         statusChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
-        context.addCardHeader(shizuku, "Shizuku 状态", statusChip)
+        shizukuHeader.addView(statusChip)
+        shizuku.addView(shizukuHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(shizuku, 12)
         stateText = context.text("正在读取状态。", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -166,10 +164,14 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             authorize,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        context.addCard(supporting, shizuku, CardStyle.FILLED)
+        rightCol.addView(
+            context.card(shizuku, CardStyle.FILLED),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
 
+        context.addSpace(rightCol, 16)
         val actions = context.column(20)
-        context.addCardHeader(actions, "操作")
+        actions.addView(context.text("操作", TextStyles.TitleLarge))
         context.addSpace(actions, 12)
         enable = context.button("启用自动缩放", style = ButtonStyle.FILLED) { enableAutoScale() }
         actions.addView(
@@ -200,7 +202,23 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             TextStyles.BodyMedium
         )
         actions.addView(componentHint)
-        context.addCard(supporting, actions, CardStyle.FILLED)
+        rightCol.addView(
+            context.card(actions, CardStyle.FILLED),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        val rightParams = if (activity.wideLayout) {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        } else {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        panels.addView(rightCol, rightParams)
+        column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        view = context.scroll(column)
+        renderRules()
+        stateText.text = describeState()
+        updateControls()
     }
 
     private fun renderRules() {
@@ -228,7 +246,6 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             titleCol.addView(context.text(rule.packageName, TextStyles.BodySmall, TextTone.SECONDARY).apply {
                 setTextIsSelectable(true)
             })
-            // allow-two-column: 应用行的名称与百分比左右排布，不是双列面板
             topRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             val percentText = context.text("${rule.percent}%", TextStyles.TitleLarge, TextTone.ACCENT).apply {
                 typeface = Typeface.DEFAULT_BOLD
@@ -344,6 +361,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                     }
                 )
             }
+            footerRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
 
             val remove = context.button("移除", style = ButtonStyle.TEXT) { removeRule(rule) }.apply {
                 minimumHeight = context.dp(48f)
@@ -367,6 +385,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 context.card(row, CardStyle.OUTLINED),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             )
+            context.addSpace(ruleRows, 12)
         }
         updateControls()
     }

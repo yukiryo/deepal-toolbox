@@ -83,7 +83,6 @@ import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.iconPlate
-import dev.deepal.toolbox.ui.layout.PanePolicy
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.pulseSubtle
 import dev.deepal.toolbox.ui.roundedRipple
@@ -144,7 +143,6 @@ class MainActivity : AppCompatActivity() {
     private var windowWidthDp = 0f
     private var windowHeightDp = 0f
     private var drawerWidthDp = 280
-    private var paneMode = PanePolicy.PaneMode.STACKED
     private var toolPage: ToolPage? = null
     private var showingAbout = false
     private var toolTitle = ""
@@ -175,13 +173,6 @@ class MainActivity : AppCompatActivity() {
         private set
     var wideLayout: Boolean = false
         private set
-
-    /**
-     * 页面可用宽度（dp）：两窗格按 M3 断点表分流（≥840dp 并排），见 [PanePolicy.paneMode]。
-     * 侧边导航栏常驻时扣掉它的宽度，折叠展开会改变可用宽度并触发页面重建。
-     */
-    val pageWidthDp: Float
-        get() = windowWidthDp - if (permanentDrawer && sidebarExpanded) drawerWidthDp.toFloat() else 0f
 
     private val openApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         pendingApkSelection?.complete(uri)
@@ -741,7 +732,9 @@ class MainActivity : AppCompatActivity() {
         val expanding = !sidebarExpanded
         sidebarExpanded = !sidebarExpanded
         toolbar.navigationContentDescription = if (sidebarExpanded) "收起导航菜单" else "展开导航菜单"
-        val layoutModeChanged = updateWideLayout()
+        val previousWide = wideLayout
+        updateWideLayout()
+        val layoutModeChanged = previousWide != wideLayout
         val motionEnabled = ToolboxMotion.isMotionEnabled(uiContext)
         logAction(
             "navigation",
@@ -847,14 +840,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun closeNavigation() = drawer?.closeDrawer(GravityCompat.START)
 
-    /** 重新判定首页双列与两窗格断点；返回布局模式是否变化（需要重建页面）。 */
-    private fun updateWideLayout(): Boolean {
-        val previousWide = wideLayout
-        val previousPaneMode = paneMode
-        val contentWidth = pageWidthDp
+    private fun updateWideLayout() {
+        val contentWidth = windowWidthDp - if (permanentDrawer && sidebarExpanded) drawerWidthDp.toFloat() else 0f
         wideLayout = windowWidthDp > windowHeightDp && contentWidth >= 800f && windowHeightDp >= 360f
-        paneMode = PanePolicy.paneMode(contentWidth)
-        return previousWide != wideLayout || previousPaneMode != paneMode
     }
 
     private fun showDisplaySize() {

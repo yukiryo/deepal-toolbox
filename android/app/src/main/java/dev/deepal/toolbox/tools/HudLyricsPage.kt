@@ -2,6 +2,7 @@ package dev.deepal.toolbox.tools
 
 import android.graphics.Typeface
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import com.google.android.material.button.MaterialButton
@@ -22,18 +23,14 @@ import dev.deepal.toolbox.ui.InlineInputField
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.addCard
-import dev.deepal.toolbox.ui.addCardHeader
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.inlineInput
+import dev.deepal.toolbox.ui.keyValueRow
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.noticeCard
@@ -42,7 +39,6 @@ import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoPanePage
 import dev.deepal.toolbox.ui.updateBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -106,31 +102,140 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         updating = false
         val column = context.column()
         context.addPageHeader(column, "HUD 歌词桥", "读取系统正在播放的音乐元数据，将逐句同步歌词推送到深蓝车机 HUD。")
-        // M3 两窗格：主窗格放歌词来源/显示/权限设置项，支持窗格放运行状态、正在播放与错误卡。
-        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
-        context.twoPanePage(
-            page = column,
-            widthDp = activity.pageWidthDp,
-            focusContent = { focus -> buildSettingsPane(focus) },
-            supportingContent = { supporting -> buildStatusPane(supporting) }
-        )
-        view = context.scroll(column)
-        applyState(state)
-    }
 
-    /** 主窗格：同步开关、歌词来源、歌词显示与媒体读取权限 —— 每个分组一张卡片。 */
-    private fun buildSettingsPane(focus: LinearLayout) {
-        val context = activity.uiContext
-        val syncCard = context.addPaneCard(focus, "同步到 HUD")
-        toggle = context.materialSwitch("", state.enabled) { value ->
+        val panels = LinearLayout(context).apply {
+            orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        }
+
+        val leftCol = context.column(0)
+
+        val main = context.column(20)
+        val mainHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        mainHeader.addView(
+            context.text("运行状态", TextStyles.TitleLarge),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        statusChip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
+        mainHeader.addView(statusChip)
+        main.addView(mainHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(main, 6)
+        toggle = context.materialSwitch("同步歌词到 HUD", state.enabled) { value ->
             if (updating || disposed) return@materialSwitch
             if (!value) logAction("hud", "toggle", "用户关闭 HUD 歌词桥")
             else logAction("hud", "toggle", "用户开启 HUD 歌词桥")
             applyState(HudGateway.setEnabled(activity, value))
         }.apply { contentDescription = "开启或关闭 HUD 歌词桥" }
-        context.addListRow(syncCard, "同步歌词到 HUD", "把逐句歌词推送到车机 HUD。", trailing = toggle)
+        main.addView(toggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(main, 6)
+        status = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        main.addView(status)
+        leftCol.addView(context.card(main, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val sourceCard = context.addPaneCard(focus, "歌词来源")
+        context.addSpace(leftCol, 16)
+        val current = context.column(20)
+        val playingHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        playingHeader.addView(
+            context.text("正在播放", TextStyles.TitleLarge),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        lyricSourceChip = context.statusBadge("待机", BadgeTone.NEUTRAL)
+        playingHeader.addView(lyricSourceChip)
+        refreshButton = context.button(
+            HudLyricsPagePolicy.refreshButtonLabel(isRefreshing),
+            style = ButtonStyle.TONAL
+        ) {
+            triggerManualRefresh()
+        }.apply {
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = context.dp(40f)
+            minimumHeight = context.dp(40f)
+            insetTop = 0
+            insetBottom = 0
+            cornerRadius = context.dp(12f)
+            setPadding(context.dp(14f), context.dp(6f), context.dp(14f), context.dp(6f))
+            setSingleLine(true)
+            maxLines = 1
+            contentDescription = "刷新当前歌词与 HUD 连接"
+            isEnabled = HudLyricsPagePolicy.isRefreshEnabled(
+                enabled = state.enabled,
+                notificationAccess = state.notificationAccess,
+                refreshing = isRefreshing
+            )
+        }
+        playingHeader.addView(
+            refreshButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = context.dp(8f)
+            }
+        )
+        current.addView(playingHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(current, 12)
+        songTitleView = context.text("尚未检测到正在播放的音乐", TextStyles.TitleMedium, TextTone.PRIMARY).apply {
+            setTextIsSelectable(true)
+        }
+        current.addView(songTitleView)
+        context.addSpace(current, 4)
+        nowPlaying = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
+        current.addView(nowPlaying)
+        context.addSpace(current, 14)
+        val lyricBox = context.column(16)
+        currentLyricView = context.text("播放音乐后会在这里显示当前同步歌词。", TextStyles.TitleMedium, TextTone.ACCENT).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setTextIsSelectable(true)
+        }
+        lyricBox.addView(currentLyricView)
+        context.addSpace(lyricBox, 6)
+        nextLyricsView = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+            setTextIsSelectable(true)
+        }
+        lyricBox.addView(nextLyricsView)
+        current.addView(context.card(lyricBox, CardStyle.OUTLINED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(current, 12)
+        connection = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
+        current.addView(connection)
+        leftCol.addView(context.card(current, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val leftParams = if (activity.wideLayout) {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(16f) }
+        } else {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(16f) }
+        }
+        panels.addView(leftCol, leftParams)
+
+        val rightCol = context.column(0)
+
+        val sourceCard = context.column(20)
+        val sourceHeaderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val sourceMeta = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        sourceMeta.addView(context.text("歌词来源", TextStyles.TitleLarge))
+        context.addSpace(sourceMeta, 4)
+        sourceSummaryText = context.text(
+            HudLyricSources.formatSpeedStatus(state.sourceLatencies, isTestingSpeed),
+            TextStyles.BodyMedium,
+            TextTone.SECONDARY
+        )
+        sourceMeta.addView(sourceSummaryText)
+        sourceHeaderRow.addView(
+            sourceMeta,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
         speedTestButton = context.button(
             HudLyricsPagePolicy.speedTestButtonLabel(isTestingSpeed),
             style = ButtonStyle.TONAL
@@ -141,12 +246,20 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             isEnabled = !isTestingSpeed
             contentDescription = "测试各歌词源延迟"
         }
-        context.addListRow(column = sourceCard, title = "歌词来源", trailing = speedTestButton)
-        sourceSummaryText = context.text(
-            HudLyricSources.formatSpeedStatus(state.sourceLatencies, isTestingSpeed),
-            TextStyles.BodyMedium
+        sourceHeaderRow.addView(
+            speedTestButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = context.dp(12f)
+            }
         )
-        context.addCardInset(sourceCard, sourceSummaryText!!)
+        sourceCard.addView(
+            sourceHeaderRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(sourceCard, 12)
         renderedSourceItems = emptyList()
         val initialSourceItems = HudLyricSources.formatOptionItems(state.sourceLatencies)
         sourceOptionView = ExpandableOptionView(context).apply {
@@ -161,13 +274,24 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             }
         }
         renderedSourceItems = initialSourceItems
-        context.addCardInset(sourceCard, sourceOptionView!!)
-
-        val displayCard = context.addPaneCard(focus, "歌词显示")
-        context.addCardInset(
-            displayCard,
-            context.text("设置纯音乐或未匹配歌词时 HUD 的显示内容。", TextStyles.BodyMedium)
+        sourceCard.addView(
+            sourceOptionView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         )
+        rightCol.addView(
+            context.card(sourceCard, CardStyle.FILLED),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        context.addSpace(rightCol, 16)
+        val display = context.column(20)
+        display.addView(context.text("歌词显示", TextStyles.TitleLarge))
+        context.addSpace(display, 6)
+        display.addView(context.text("设置纯音乐或未匹配歌词时 HUD 的显示内容。", TextStyles.BodyMedium))
+        context.addSpace(display, 12)
         val pureLabels = listOf(HudDisplayOptions.PURE_MUSIC_DEFAULT, "歌名", "自定义", "不显示")
         pureDisplayOptionView = ExpandableOptionView(context).apply {
             contentDescription = "设置纯音乐时显示内容"
@@ -194,14 +318,19 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 unmatchedDisplayOptionView?.collapse()
             }
         }
-        context.addCardInset(displayCard, pureDisplayOptionView!!)
+        display.addView(
+            pureDisplayOptionView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
         pureCustomInput = context.inlineInput(
-            displayCard,
+            display,
             hint = "自定义纯音乐显示内容",
             value = state.pureMusicCustom,
             maxLength = HudDisplayOptions.MAX_CUSTOM_LENGTH,
-            helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存",
-            horizontalInsetDp = 0
+            helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存"
         ) { text ->
             if (state.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) {
                 scheduleSaveCustom(true, text)
@@ -209,6 +338,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         }.apply {
             visibility = if (state.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
         }
+        context.addSpace(display, 8)
         val unmatchedLabels = listOf(HudDisplayOptions.UNMATCHED_DEFAULT, "歌名", "自定义", "不显示")
         unmatchedDisplayOptionView = ExpandableOptionView(context).apply {
             contentDescription = "设置未匹配到歌词时显示内容"
@@ -235,14 +365,19 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 pureDisplayOptionView?.collapse()
             }
         }
-        context.addCardInset(displayCard, unmatchedDisplayOptionView!!)
+        display.addView(
+            unmatchedDisplayOptionView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
         unmatchedCustomInput = context.inlineInput(
-            displayCard,
+            display,
             hint = "自定义未匹配显示内容",
             value = state.unmatchedCustom,
             maxLength = HudDisplayOptions.MAX_CUSTOM_LENGTH,
-            helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存",
-            horizontalInsetDp = 0
+            helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存"
         ) { text ->
             if (state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) {
                 scheduleSaveCustom(false, text)
@@ -250,112 +385,57 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         }.apply {
             visibility = if (state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
         }
+        rightCol.addView(context.card(display, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val permissionCard = context.addPaneCard(focus, "媒体读取权限")
-        permissionChip = context.statusBadge("检查中")
-        context.addListRow(column = permissionCard, title = "媒体读取权限", trailing = permissionChip)
+        context.addSpace(rightCol, 16)
+        val access = context.column(20)
+        val (permRow, pChip) = context.keyValueRow("媒体读取权限", "检查中")
+        permissionChip = pChip
+        access.addView(permRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(access, 6)
         permission = context.text("", TextStyles.BodyMedium)
-        context.addCardInset(permissionCard, permission!!)
+        access.addView(permission)
+        context.addSpace(access, 12)
         openAccess = context.button("前往允许通知使用权", style = ButtonStyle.FILLED) {
             val result = HudGateway.openAccessSettings(activity)
             if (result.isFailure) activity.showError("未能打开媒体读取权限页面，请在系统设置中进入通知使用权。")
             update()
         }
-        context.addCardInset(permissionCard, openAccess!!)
-        context.addCardInset(
-            permissionCard,
-            context.text(
-                "在系统列表中找到“深蓝工具箱”，打开通知使用权。工具箱只读取媒体标题、歌手、专辑、播放状态和进度，不读取通知正文。",
-                TextStyles.BodyMedium
-            )
-        )
-    }
+        access.addView(openAccess, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(access, 12)
+        access.addView(context.text("在系统列表中找到“深蓝工具箱”，打开通知使用权。工具箱只读取媒体标题、歌手、专辑、播放状态和进度，不读取通知正文。", TextStyles.BodyMedium))
+        rightCol.addView(context.card(access, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-    /** 支持窗格：运行状态、正在播放、错误卡与匹配说明。 */
-    private fun buildStatusPane(supporting: LinearLayout) {
-        val context = activity.uiContext
-        val main = context.column(20)
-        statusChip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
-        context.addCardHeader(main, "运行状态", statusChip)
-        context.addSpace(main, 8)
-        status = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        main.addView(status)
-        context.addCard(supporting, main, CardStyle.FILLED)
-
-        val current = context.column(20)
-        lyricSourceChip = context.statusBadge("待机", BadgeTone.NEUTRAL)
-        context.addCardHeader(current, "正在播放", lyricSourceChip)
-        context.addSpace(current, 12)
-        songTitleView = context.text("尚未检测到正在播放的音乐", TextStyles.TitleMedium, TextTone.PRIMARY).apply {
-            setTextIsSelectable(true)
-        }
-        current.addView(songTitleView)
-        context.addSpace(current, 4)
-        nowPlaying = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
-        current.addView(nowPlaying)
-        context.addSpace(current, 14)
-        val lyricBox = context.column(16)
-        currentLyricView = context.text("播放音乐后会在这里显示当前同步歌词。", TextStyles.TitleMedium, TextTone.ACCENT).apply {
-            typeface = Typeface.DEFAULT_BOLD
-            setTextIsSelectable(true)
-        }
-        lyricBox.addView(currentLyricView)
-        context.addSpace(lyricBox, 6)
-        nextLyricsView = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            setTextIsSelectable(true)
-        }
-        lyricBox.addView(nextLyricsView)
-        current.addView(
-            context.card(lyricBox, CardStyle.OUTLINED),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(current, 12)
-        connection = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
-        current.addView(connection)
-        context.addSpace(current, 12)
-        refreshButton = context.button(
-            HudLyricsPagePolicy.refreshButtonLabel(isRefreshing),
-            style = ButtonStyle.TONAL
-        ) {
-            triggerManualRefresh()
-        }.apply {
-            minimumHeight = context.dp(48f)
-            contentDescription = "刷新当前歌词与 HUD 连接"
-            isEnabled = HudLyricsPagePolicy.isRefreshEnabled(
-                enabled = state.enabled,
-                notificationAccess = state.notificationAccess,
-                refreshing = isRefreshing
-            )
-        }
-        current.addView(
-            refreshButton,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addCard(supporting, current, CardStyle.FILLED)
-
+        context.addSpace(rightCol, 16)
         val errorContent = context.column(16)
         error = context.text("", TextStyles.BodyMedium, TextTone.ON_ERROR_CONTAINER).apply { setTextIsSelectable(true) }
         errorContent.addView(error)
         errorCard = context.card(errorContent, CardStyle.ERROR).apply { visibility = View.GONE }
-        supporting.addView(
-            errorCard,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        rightCol.addView(errorCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        supporting.addView(
+        val rightParams = if (activity.wideLayout) {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        } else {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        panels.addView(rightCol, rightParams)
+        column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        context.addSpace(column, 20)
+        column.addView(
             context.noticeCard(
                 "匹配与避让说明",
                 listOf(
                     "支持大多数公开系统媒体元数据的音乐播放器；可选自动并发竞速或指定网易云音乐、QQ 音乐、酷狗音乐、LRCLIB（指定来源未命中时自动回退其余来源兜底），支持各源延迟测速与本地缓存。",
-                    "若遇到切歌进度滞后，或车机导航、语音短暂抢占后 HUD 歌词停滞不动，可点击「正在播放」里的「刷新」一键重连 HUD 焦点并重搜歌词（弱网时自动保留已有歌词）。",
+                    "若遇到切歌进度滞后，或车机导航、语音短暂抢占后 HUD 歌词停滞不动，可点击「正在播放」右上角的「刷新」一键重连 HUD 焦点并重搜歌词（弱网时自动保留已有歌词）。",
                     "切歌或正在匹配歌词期间，HUD 不显示占位内容；匹配成功后立即同步显示。",
                     "检测到车机定制 QQ 音乐或蓝牙音乐播放时，工具箱会自动避让，避免与车机原生 HUD 显示冲突。"
                 )
             ),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
+        view = context.scroll(column)
+        applyState(state)
     }
 
     private fun startPolling() {

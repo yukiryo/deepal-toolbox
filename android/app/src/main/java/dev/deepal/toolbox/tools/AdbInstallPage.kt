@@ -2,6 +2,7 @@ package dev.deepal.toolbox.tools
 
 import android.net.Uri
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import com.google.android.material.button.MaterialButton
@@ -21,23 +22,17 @@ import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.addCard
-import dev.deepal.toolbox.ui.addCardHeader
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPaneCard
+import dev.deepal.toolbox.ui.addPanel
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
-import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.checkBox
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
-import dev.deepal.toolbox.ui.paneCardHost
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.scroll
@@ -46,7 +41,6 @@ import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoPanePage
 import dev.deepal.toolbox.ui.updateBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -132,22 +126,21 @@ class AdbInstallPage(
         val context = activity.uiContext
         val column = context.column()
         context.addPageHeader(column, "安装 APK", "使用 Shizuku 或系统安装界面安装到本机，或配置 ADB 参数安装到其他设备。")
-        // M3 两窗格：主窗格放安装目标与 ADB 参数，支持窗格放安装状态、进度与操作。
-        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
-        context.twoPanePage(
-            page = column,
-            widthDp = activity.pageWidthDp,
-            focusContent = { focus -> buildSettingsPane(focus) },
-            supportingContent = { supporting -> buildStatusPane(supporting) }
-        )
-        view = context.scroll(column)
-        updateControls()
-    }
 
-    /** 主窗格：安装目标、选择安装包、连接设备 —— 每个分组一张卡片。 */
-    private fun buildSettingsPane(focus: LinearLayout) {
-        val context = activity.uiContext
-        val destinationCard = context.addPaneCard(focus, "安装目标")
+        val destinationContent = context.column(20)
+        val destHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        destHeader.addView(
+            context.text("安装目标", TextStyles.TitleLarge),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        shizukuChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
+        destHeader.addView(shizukuChip)
+        destinationContent.addView(destHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(destinationContent, 12)
+
         val destGroup = context.segmentedGroup(
             listOf("本机（Shizuku）", "其他设备（ADB）"),
             if (localDestination) 0 else 1
@@ -157,41 +150,25 @@ class AdbInstallPage(
             statusText = if (localDestination) "安装目标：本机。选择 APK 后点击“安装到本机”。" else "安装目标：ADB 设备。请确认设备地址和连接端口。"
             updateControls()
         }
-        context.addCardInset(destinationCard, destGroup)
-        shizukuChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
-        context.addListRow(destinationCard, "本机安装（Shizuku）", trailing = shizukuChip)
-        shizukuSection = context.cardColumn().apply {
+        destinationContent.addView(destGroup, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        shizukuSection = context.column(0).apply {
+            context.addSpace(this, 12)
             shizukuInfo = context.text("正在检查 Shizuku 权限…", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             }
-            context.addCardInset(this, shizukuInfo!!)
+            addView(shizukuInfo)
+            context.addSpace(this, 10)
             authorizeShizuku = context.button("授权 Shizuku", style = ButtonStyle.TONAL) { authorizeShizuku() }
-            context.addCardInset(this, authorizeShizuku!!)
+            addView(authorizeShizuku, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
-        context.addCardInset(destinationCard, shizukuSection!!)
+        destinationContent.addView(shizukuSection, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        column.addView(context.card(destinationContent, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(column, 18)
 
-        val packageCard = context.addPaneCard(focus, "选择安装包")
-        choose = context.button("选择 APK", style = ButtonStyle.TONAL) { chooseApk() }
-        context.addCardInset(packageCard, choose!!)
-        fileInfo = context.text(fileText, TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
-        context.addCardInset(packageCard, fileInfo!!)
-        l06Options = context.cardColumn()
-        l06Options?.let { options ->
-            passwordInput = context.input(options, "L06 密码（可选，仅本次使用）", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) { }
-            flag = context.checkBox("写入 L06 安装标记", applyFlag) { applyFlag = it }
-            options.addView(flag)
-            context.addCardInset(
-                options,
-                context.text("启用后会先执行 setprop vecentek.model 1，再安装应用。标准 ADB 不使用此标记。", TextStyles.BodyMedium)
-            )
-        }
-        context.addCardInset(packageCard, l06Options!!)
-
-        val connectionCard = context.addPaneCard(focus, "连接设备")
-        targetCard = connectionCard.paneCardHost()
-        targetCard?.visibility = if (localDestination) View.GONE else View.VISIBLE
-        val target = context.cardColumn()
-        context.addCardInset(connectionCard, target)
+        val panels = LinearLayout(context).apply { orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL }
+        val target = context.column(20)
+        target.addView(context.text("连接设备", TextStyles.TitleLarge))
+        context.addSpace(target, 12)
         val searchButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val discover = context.button("无线调试", style = ButtonStyle.OUTLINED) {
             showNetworkResults = false
@@ -201,20 +178,15 @@ class AdbInstallPage(
             showNetworkResults = true
             showMissingAdb("局域网设备搜索")
         }
-        searchButtons.addView(
-            discover,
-            // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8f) }
-        )
-        // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
+        searchButtons.addView(discover, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8f) })
         searchButtons.addView(scan, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        context.addCardInset(target, searchButtons)
-        val fields = context.cardColumn()
-        context.addCardInset(target, fields)
-        hostInput = context.input(fields, "设备 IP（IPv4 / IPv6）", host, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) { host = it.trim() }
-        connectionPortInput = context.input(fields, "连接端口", connectionPort, InputType.TYPE_CLASS_NUMBER) { connectionPort = it.trim() }
+        target.addView(searchButtons, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(target, 12)
+        hostInput = context.input(target, "设备 IP（IPv4 / IPv6）", host, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) { host = it.trim() }
+        connectionPortInput = context.input(target, "连接端口", connectionPort, InputType.TYPE_CLASS_NUMBER) { connectionPort = it.trim() }
         addressHint = context.text("IPv6 本地地址请保留 % 后的网卡编号，例如 fe80::1%7。从列表选择会自动保留。", TextStyles.BodyMedium)
-        context.addCardInset(fields, addressHint!!)
+        target.addView(addressHint)
+        context.addSpace(target, 12)
         val modeGroup = context.segmentedGroup(
             listOf("标准 ADB", "L06 兼容"),
             if (modeCompatible) 1 else 0
@@ -222,68 +194,64 @@ class AdbInstallPage(
             modeCompatible = index == 1
             updateControls()
         }
-        context.addCardInset(fields, modeGroup)
+        target.addView(modeGroup, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(target, 12)
         val connectionButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val connect = context.button("连接设备", style = ButtonStyle.TONAL) { showMissingAdb("连接设备") }
         val disconnect = context.button("断开", style = ButtonStyle.OUTLINED) { showMissingAdb("断开连接") }
-        // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
         connectionButtons.addView(connect, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8f) })
         connectionButtons.addView(disconnect, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addCardInset(fields, connectionButtons)
+        target.addView(connectionButtons, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(target, 12)
         connectionInfo = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
-        context.addCardInset(fields, connectionInfo!!)
-        context.addCardInset(fields, context.text("首次无线配对", TextStyles.TitleMedium, TextTone.PRIMARY))
-        context.addCardInset(
-            fields,
-            context.text(
-                "标准 ADB 首次无线连接时，在设备上打开“使用配对码配对设备”。配对端口与连接端口不同。",
-                TextStyles.BodyMedium
-            )
-        )
-        pairingHostInput = context.input(fields, "配对设备 IP（IPv4 / IPv6）", pairingHost, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) { pairingHost = it.trim() }
-        pairingPortInput = context.input(fields, "配对端口", pairingPort, InputType.TYPE_CLASS_NUMBER) { pairingPort = it.trim() }
-        context.addCardInset(
-            fields,
-            context.button("输入配对码", style = ButtonStyle.OUTLINED) { showMissingAdb("无线配对") }
-        )
-    }
+        target.addView(connectionInfo)
+        context.addSpace(target, 20)
+        target.addView(context.text("首次无线配对", TextStyles.TitleMedium))
+        context.addSpace(target, 6)
+        target.addView(context.text("标准 ADB 首次无线连接时，在设备上打开“使用配对码配对设备”。配对端口与连接端口不同。", TextStyles.BodyMedium))
+        context.addSpace(target, 8)
+        pairingHostInput = context.input(target, "配对设备 IP（IPv4 / IPv6）", pairingHost, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) { pairingHost = it.trim() }
+        pairingPortInput = context.input(target, "配对端口", pairingPort, InputType.TYPE_CLASS_NUMBER) { pairingPort = it.trim() }
+        target.addView(context.button("输入配对码", style = ButtonStyle.OUTLINED) { showMissingAdb("无线配对") }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        targetCard = context.addPanel(panels, target, activity.wideLayout, true)
 
-    /** 支持窗格：安装状态、进度、主操作与无线调试搜索结果。 */
-    private fun buildStatusPane(supporting: LinearLayout) {
-        val context = activity.uiContext
         val packageColumn = context.column(20)
-        context.addCardHeader(packageColumn, "安装 APK")
+        packageColumn.addView(context.text("安装 APK", TextStyles.TitleLarge))
         context.addSpace(packageColumn, 12)
-        install = context.button("安装到本机", style = ButtonStyle.FILLED) { installApk() }
-        packageColumn.addView(
-            install,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(packageColumn, 14)
-        status = context.text(statusText, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        choose = context.button("选择 APK", style = ButtonStyle.TONAL) { chooseApk() }
+        packageColumn.addView(choose, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(packageColumn, 12)
+        fileInfo = context.text(fileText, TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
+        packageColumn.addView(fileInfo)
+        l06Options = context.column(0)
+        l06Options?.let { options ->
+            context.addSpace(options, 12)
+            passwordInput = context.input(options, "L06 密码（可选，仅本次使用）", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) { }
+            flag = context.checkBox("写入 L06 安装标记", applyFlag) { applyFlag = it }
+            options.addView(flag)
+            options.addView(context.text("启用后会先执行 setprop vecentek.model 1，再安装应用。标准 ADB 不使用此标记。", TextStyles.BodyMedium))
         }
+        packageColumn.addView(l06Options)
+        context.addSpace(packageColumn, 16)
+        install = context.button("安装到本机", style = ButtonStyle.FILLED) { installApk() }
+        packageColumn.addView(install, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        context.addSpace(packageColumn, 14)
+        status = context.text(statusText, TextStyles.BodyMedium, TextTone.SECONDARY).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         packageColumn.addView(status)
         context.addSpace(packageColumn, 12)
         progress = context.progress()
-        packageColumn.addView(
-            progress,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        packageColumn.addView(progress, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(packageColumn, 10)
         cancel = context.button("取消操作", style = ButtonStyle.OUTLINED) { cancel() }
-        packageColumn.addView(
-            cancel,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        packageColumn.addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(packageColumn, 8)
-        packageColumn.addView(
-            context.text("取消会停止工具箱等待；设备若已开始安装，可能仍会继续。请在设备上确认最终结果。", TextStyles.BodyMedium)
-        )
-        context.addCard(supporting, packageColumn, CardStyle.FILLED)
+        packageColumn.addView(context.text("取消会停止工具箱等待；设备若已开始安装，可能仍会继续。请在设备上确认最终结果。", TextStyles.BodyMedium))
+        context.addPanel(panels, packageColumn, activity.wideLayout, false)
+        column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        networkSection = context.cardColumn()
+        networkSection = context.column(0)
         networkSection?.let { section ->
+            context.addSpace(section, 18)
             val netCard = context.column(20)
             resultsTitle = context.text("无线调试服务（0）", TextStyles.TitleLarge)
             netCard.addView(resultsTitle)
@@ -301,11 +269,9 @@ class AdbInstallPage(
             netCard.addView(networkRows, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             section.addView(context.card(netCard, CardStyle.SUBTLE), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
-        // allow-bare-pane: 「无线调试结果」外层容器里面装的已经是卡片，整块还需要随安装目标显隐
-        supporting.addView(
-            networkSection,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        column.addView(networkSection, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        view = context.scroll(column)
+        updateControls()
     }
 
     private fun chooseApk() {

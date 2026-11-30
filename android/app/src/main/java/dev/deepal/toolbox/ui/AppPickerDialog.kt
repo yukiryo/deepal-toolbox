@@ -88,15 +88,8 @@ object AppPickerDialog {
         }
     }
 
-    /** 列表行高（dp）：行内 minimumHeight = 60dp，再加上下内边距 8dp。 */
-    const val LIST_ROW_HEIGHT_DP = 60f
-
-    /** 列表高度跟着实际行数走（不撑满、不留空），上限仍受视口约束。 */
-    fun computeListHeightDp(windowHeightDp: Float, rowCount: Int): Float {
-        val cap = (windowHeightDp - 240f).coerceIn(120f, 360f)
-        val content = rowCount.coerceAtLeast(0) * LIST_ROW_HEIGHT_DP + 8f
-        return minOf(cap, content)
-    }
+    fun computeListHeightDp(windowHeightDp: Float): Float =
+        (windowHeightDp - 240f).coerceIn(120f, 360f)
 
     fun formatStatusText(
         totalCount: Int,
@@ -237,20 +230,11 @@ object AppPickerDialog {
         val displayHeight = context.resources.displayMetrics.heightPixels
         val density = context.resources.displayMetrics.density
         val heightDp = if (density > 0f) displayHeight / density else 480f
-        val listParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            context.dp(computeListHeightDp(heightDp, filteredApps.size))
+        val listHeightDp = computeListHeightDp(heightDp)
+        root.addView(
+            listView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dp(listHeightDp))
         )
-        root.addView(listView, listParams)
-
-        fun applyListHeight() {
-            val target = context.dp(computeListHeightDp(heightDp, filteredApps.size))
-            val params = listView.layoutParams
-            if (params != null && params.height != target) {
-                params.height = target
-                listView.layoutParams = params
-            }
-        }
 
         var dialogRef: AlertDialog? = null
         val iconScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -451,7 +435,6 @@ object AppPickerDialog {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 currentQuery = s?.toString()?.trim().orEmpty()
                 filteredApps = filterApps(apps, currentQuery)
-                applyListHeight()
                 adapter.notifyDataSetChanged()
                 if (filteredApps.isEmpty()) {
                     if (emptyText.visibility != View.VISIBLE) {
