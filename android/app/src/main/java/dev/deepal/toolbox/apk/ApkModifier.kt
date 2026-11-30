@@ -11,9 +11,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
-import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 data class ApkOptions(
     val enableSplit: Boolean = false,
@@ -25,6 +23,12 @@ data class ApkInspection(
     val manifestCount: Int,
     val manifestBytes: Int,
     val hasRuntimeDex: Boolean
+)
+
+data class ApkRepackageResult(
+    val templatePackage: String,
+    val targetPackage: String,
+    val certificateSha256: String
 )
 
 object ApkModifier {
@@ -54,22 +58,32 @@ object ApkModifier {
             runCatching {
                 validateOptions(options)
                 copyInput(appContext, input, source)
-                val inspection = inspect(source)
+                val scan = scan(source)
                 ToolboxDiagnostics.event(
                     "apk", "inspect", DiagnosticResult.SUCCESS,
-                    "清单数量=${inspection.manifestCount} 清单大小=${inspection.manifestBytes} 条目=${inspection.entries}"
+                    "清单数量=1 清单大小=${scan.manifestBytes} 条目=${scan.entries}"
                 )
-                val runtime = if (options.dpi != null) readRuntime(appContext) else null
                 val manifest = readManifest(source)
-                val rewritten = rewrite(source, staged, manifest, runtime, options)
-                val signed = signWithConfiguredTool(appContext, staged)
-                if (!signed) {
-                    staged.delete()
-                    throw IOException("已生成未签名中间包，但本机没有可用的签名工具；没有写回成品，原 APK 未改变。")
+                val payloads = runtimePayloads(appContext, scan, options)
+                ToolboxDiagnostics.event("apk", "sign", DiagnosticResult.START, "使用本机签名身份重写并重签")
+                val signed = try {
+                    ApkSigningService.rewriteAndSign(source, staged, manifest, payloads, keyDirectory(appContext))
+                } catch (error: Throwable) {
+                    ToolboxDiagnostics.eventChain("apk", "sign", "本机重签名失败", error)
+                    throw error
                 }
+                ToolboxDiagnostics.event(
+                    "apk", "sign", DiagnosticResult.SUCCESS,
+                    "本机签名完成 证书=${signed.certificateSha256.take(16)}…"
+                )
+                ToolboxDiagnostics.event(
+                    "apk", "rewrite", DiagnosticResult.SUCCESS,
+                    "输出条目=${signed.entries} 移除旧签名=${signed.removedSignatures} " +
+                        "分屏兼容=${options.enableSplit} 应用内DPI=${options.dpi ?: "未启用"}"
+                )
                 writeOutput(appContext, staged, output)
                 val digest = sha256File(staged)
-                val message = "已完成结构处理并签名：条目=${rewritten.entries} SHA256=${digest.take(16)}…"
+                val message = "已完成本机重签名：条目=${signed.entries} 证书=${signed.certificateSha256.take(16)}… SHA256=${digest.take(16)}…"
                 ToolboxDiagnostics.event("apk", "modify", DiagnosticResult.SUCCESS, message)
                 message
             }.onFailure { error ->
@@ -82,17 +96,62 @@ object ApkModifier {
         }
     }
 
+    /**
+     * 用内置的本机签名身份把模板 APK 改成目标包名并重签。
+     * 证书沿用本机签名密钥，旧包只有在同一身份下才能覆盖升级。
+     */
+    suspend fun repackage(
+        context: Context,
+        templateApk: File,
+        targetPackage: String,
+        outFile: File
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        ToolboxDiagnostics.initialize(appContext)
+        ToolboxDiagnostics.event("apk", "repackage", DiagnosticResult.START, "开始改包名")
+        runCatching {
+            val result = repackageCore(templateApk, targetPackage, outFile, keyDirectory(appContext))
+            val message = "改包名完成：${result.templatePackage} → ${result.targetPackage} 证书=${result.certificateSha256.take(16)}…"
+            ToolboxDiagnostics.event("apk", "repackage", DiagnosticResult.SUCCESS, message)
+            message
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain("apk", "repackage", "改包名失败", error)
+            runCatching { if (outFile.exists()) outFile.delete() }
+        }
+    }
+
+    /** 改包名的纯逻辑核心：读模板清单 → 改包名 → 重签，宿主 JVM 可直接调用。 */
+    internal fun repackageCore(
+        templateApk: File,
+        targetPackage: String,
+        outFile: File,
+        keyDirectory: File
+    ): ApkRepackageResult {
+        if (!templateApk.isFile) throw IOException("模板 APK 不存在")
+        if (templateApk.canonicalFile == outFile.canonicalFile) throw IOException("输出文件不能覆盖模板 APK")
+        val manifest = readManifest(templateApk)
+        val templatePackage = BinaryManifest.read(manifest).packageName
+        val rewritten = BinaryManifest.setPackageName(manifest, targetPackage)
+        val signed = ApkSigningService.rewriteAndSign(templateApk, outFile, rewritten, emptyList(), keyDirectory)
+        return ApkRepackageResult(templatePackage, targetPackage, signed.certificateSha256)
+    }
+
     fun inspect(context: Context, input: Uri): Result<ApkInspection> = runCatching {
         val cache = File(context.applicationContext.cacheDir, "apk-modifier")
         if (!cache.exists() && !cache.mkdirs()) throw IOException("cache directory unavailable")
         val source = File(cache, "inspect-${System.currentTimeMillis()}.apk")
         try {
             copyInput(context.applicationContext, input, source)
-            inspect(source)
+            val scan = scan(source)
+            ApkInspection(scan.entries, 1, scan.manifestBytes, scan.names.contains(RUNTIME_DEX))
         } finally {
             source.delete()
         }
     }.onFailure { error -> ToolboxDiagnostics.eventChain("apk", "inspect", "读取安装包失败", error) }
+
+    /** 沿用 C# 版 `LocalApplicationData/DeepalToolbox/signing` 在 Android 上的落点。 */
+    private fun keyDirectory(context: Context): File =
+        File(context.applicationContext.filesDir, ".local/share/DeepalToolbox/signing")
 
     private fun validateOptions(options: ApkOptions) {
         if (!options.enableSplit && options.dpi == null) {
@@ -123,28 +182,35 @@ object ApkModifier {
         if (target.length() == 0L) throw IOException("所选 APK 是空文件")
     }
 
-    private fun inspect(source: File): ApkInspection {
-        var manifestCount = 0
+    private fun runtimePayloads(context: Context, scan: Scan, options: ApkOptions): List<ApkPayloadChange> {
+        if (options.dpi == null) return emptyList()
+        val runtime = readRuntime(context)
+        return listOf(
+            ApkPayloadChange(RUNTIME_DEX, runtime.dex, scan.names.contains(RUNTIME_DEX)),
+            ApkPayloadChange(RUNTIME_SHA256, runtime.sha.toByteArray(Charsets.UTF_8), scan.names.contains(RUNTIME_SHA256))
+        )
+    }
+
+    private fun scan(source: File): Scan {
         var manifestBytes = 0
         var entries = 0
-        var hasRuntimeDex = false
+        val names = HashSet<String>()
         ZipInputStream(source.inputStream()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 entries++
-                val safeName = validateEntryName(entry.name)
-                if (safeName == MANIFEST) {
-                    manifestCount++
+                val name = validateEntryName(entry.name)
+                if (!names.add(name)) throw IOException("APK 中存在重复条目：$name")
+                if (name == MANIFEST) {
                     val bytes = readBounded(zip, MAX_MANIFEST)
                     manifestBytes = bytes.size
                     if (bytes.size < 4) throw IOException("APK 清单内容异常")
                 }
-                if (safeName == RUNTIME_DEX) hasRuntimeDex = true
                 zip.closeEntry()
             }
         }
-        if (manifestCount != 1) throw IOException("APK 必须包含唯一的 AndroidManifest.xml 清单")
-        return ApkInspection(entries, manifestCount, manifestBytes, hasRuntimeDex)
+        if (names.count { it == MANIFEST } != 1) throw IOException("APK 必须包含唯一的 AndroidManifest.xml 清单")
+        return Scan(entries, manifestBytes, names)
     }
 
     private fun readManifest(source: File): ByteArray {
@@ -171,96 +237,6 @@ object ApkModifier {
         return RuntimePayload(dex, sha)
     }
 
-    private fun rewrite(
-        source: File,
-        staged: File,
-        manifest: ByteArray,
-        runtime: RuntimePayload?,
-        options: ApkOptions
-    ): RewriteResult {
-        var written = 0
-        var removedSignatures = 0
-        ZipInputStream(source.inputStream()).use { input ->
-            ZipOutputStream(staged.outputStream()).use { output ->
-                val names = HashSet<String>()
-                while (true) {
-                    val entry = input.nextEntry ?: break
-                    val name = validateEntryName(entry.name)
-                    if (!names.add(name)) throw IOException("APK 中存在重复条目：$name")
-                    if (isOldSignature(name)) {
-                        removedSignatures++
-                        input.closeEntry()
-                        continue
-                    }
-                    if (name == RUNTIME_DEX || name == RUNTIME_SHA256) {
-                        input.closeEntry()
-                        continue
-                    }
-                    val copy = ZipEntry(name).apply {
-                        time = 0L
-                        method = ZipEntry.DEFLATED
-                    }
-                    output.putNextEntry(copy)
-                    if (name == MANIFEST) {
-                        output.write(manifest)
-                    } else {
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                        }
-                    }
-                    output.closeEntry()
-                    written++
-                    input.closeEntry()
-                }
-                if (runtime != null) {
-                    output.putNextEntry(ZipEntry(RUNTIME_DEX).apply { time = 0L; method = ZipEntry.DEFLATED })
-                    output.write(runtime.dex)
-                    output.closeEntry()
-                    output.putNextEntry(ZipEntry(RUNTIME_SHA256).apply { time = 0L; method = ZipEntry.DEFLATED })
-                    output.write(runtime.sha.toByteArray(Charsets.UTF_8))
-                    output.closeEntry()
-                    written += 2
-                }
-            }
-        }
-        ToolboxDiagnostics.event(
-            "apk", "rewrite", DiagnosticResult.SUCCESS,
-            "保留条目=$written 移除旧签名=$removedSignatures 分屏兼容=${options.enableSplit} 应用内DPI=${options.dpi ?: "未启用"}"
-        )
-        return RewriteResult(written, removedSignatures)
-    }
-
-    private fun signWithConfiguredTool(context: Context, staged: File): Boolean {
-        val program = System.getenv("DEEPAL_APKSIGNER")?.let(::File)
-        if (program == null || !program.isFile) {
-            ToolboxDiagnostics.event(
-                "apk", "sign", DiagnosticResult.FAILURE,
-                "未配置可用的 apksigner；中间包已丢弃，未生成未签名成品"
-            )
-            return false
-        }
-        val process = runCatching {
-            ProcessBuilder(program.absolutePath, "sign", "--v2-signing-enabled", "true", "--v3-signing-enabled", "true", staged.absolutePath)
-                .directory(context.applicationContext.cacheDir)
-                .redirectErrorStream(true)
-                .start()
-        }.getOrElse { error ->
-            ToolboxDiagnostics.eventChain("apk", "sign", "无法启动签名工具", error)
-            return false
-        }
-        val output = process.inputStream.bufferedReader().use { it.readText().take(2048) }
-        val exit = process.waitFor()
-        if (exit != 0) {
-            ToolboxDiagnostics.event("apk", "sign", DiagnosticResult.FAILURE, "签名工具返回 $exit：${output.lineSequence().firstOrNull().orEmpty()}")
-            return false
-        }
-        ToolboxDiagnostics.event("apk", "sign", DiagnosticResult.SUCCESS, "签名工具已完成")
-        return true
-    }
-
     private fun writeOutput(context: Context, staged: File, output: Uri) {
         val stream = context.contentResolver.openOutputStream(output, "wt")
             ?: throw IOException("无法打开输出位置")
@@ -272,15 +248,6 @@ object ApkModifier {
         val parts = name.split('/')
         if (parts.any { it == ".." }) throw IOException("APK 条目路径不安全")
         return name
-    }
-
-    private fun isOldSignature(name: String): Boolean {
-        if (name.equals("META-INF/MANIFEST.MF", ignoreCase = true)) return true
-        if (!name.startsWith("META-INF/", ignoreCase = true)) return false
-        val leaf = name.removePrefix("META-INF/")
-        if (leaf.contains('/')) return false
-        return leaf.startsWith("SIG-", ignoreCase = true) ||
-            listOf(".SF", ".RSA", ".DSA", ".EC").any { leaf.endsWith(it, ignoreCase = true) }
     }
 
     private fun readBounded(stream: InputStream, limit: Int): ByteArray {
@@ -328,5 +295,5 @@ object ApkModifier {
     }
 
     private data class RuntimePayload(val dex: ByteArray, val sha: String)
-    private data class RewriteResult(val entries: Int, val removedSignatures: Int)
+    private data class Scan(val entries: Int, val manifestBytes: Int, val names: Set<String>)
 }
