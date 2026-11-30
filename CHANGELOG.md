@@ -2,6 +2,24 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.5.24] - 2026-12-01
+
+### 变更
+
+- **「卡片来源」弹窗的标题全部换成应用名称**：26 个槽位里原来有 14 个直接拿包名当标题（如 `com.edog.car`），弹窗里上下两行是同一串字，看不出对应哪个应用。现在按联网查证结果补全为应用名：
+  - `com.edog.car` → 云听、`cn.cbct.seefmcar` → 听见广播、`com.qiwu.watch` → 晓悟互动小说、`io.dushu.car` → 帆书（原樊登读书）、`com.leting.car` → 乐听头条、`com.sohu.newsclient` → 搜狐新闻、`bubei.tingshu.hd` → 懒人畅听、`com.hhdd.kadahd` → KaDa阅读HD、`com.koudaistory.car.changan` → 口袋故事、`com.mampod.ergedd.car` → 儿歌点点、`com.qinlin.ahaschool` → ahakid启蒙、`com.duoduo.child.storyhd` → 儿歌多多HD、`com.qiwu.story` → 晓悟故事、`com.sohu.newsautoplatform` → 搜狐新闻（车机版）。
+  - 其中 `com.qiwu.story` 与 `com.sohu.newsautoplatform` 没有公开的应用商店页面，名称按包名与厂商产品线推断，已在交付说明里标注。
+  - 顺带修正两个原有名称：`cn.kuwo.tingshucar` 由「酷我听书」改为「酷我畅听」，`com.lizhi.smartlife.lzbk.car` 由「荔枝」改为「荔枝播客」。
+- 「卡片来源」弹窗的行在标题与包名相同时不再重复显示第二行包名，作为兜底保护。
+- 新增宿主测试断言：26 个槽位标题不能为空、不能等于包名。
+- 版本号由 `0.5.23 / code58` 升为 `0.5.24 / code59`；包名 `dev.deepal.toolbox` 与官方 v2/v3 发行签名不变，可直接覆盖升级，原有偏好与设置都会保留。
+
+### 验证
+
+- 全工程 Kotlin JUnit 宿主单元测试 24 套共 189/189 全部通过（`MediaCardAssetsTest` 新增 1 项槽位标题守卫）。
+- `:app:assembleRelease`（含 `lintVitalRelease`）零报错；`scripts\verify-android.ps1` 全部通过（`versionCode=59`、`versionName=0.5.24`、minSdk 26/targetSdk 36、桥模板 SHA256 与 26 槽位、Manifest `<queries>` 覆盖、v2/v3 官方签名 `CN=Deepal Toolbox`）；APK 大小与 SHA256 见 `outputs/SHA256.txt` 与 `docs\发布记录.md`。
+- 未验收边界：本轮未跑实车；「卡片来源」弹窗在车机上的显示效果沿用 0.5.23 的规格验证，新名称只是文本变化。
+
 ## [0.5.23] - 2026-12-01
 
 ### 修复

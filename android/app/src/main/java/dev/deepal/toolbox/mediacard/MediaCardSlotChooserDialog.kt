@@ -106,7 +106,9 @@ object MediaCardSlotChooserDialog {
             orientation = LinearLayout.VERTICAL
         }
         textColumn.addView(context.text(choice.slot.label, TextStyles.TitleMedium, TextTone.PRIMARY))
-        textColumn.addView(context.text(choice.slot.packageName, TextStyles.BodySmall, TextTone.SECONDARY))
+        if (choice.slot.label != choice.slot.packageName) {
+            textColumn.addView(context.text(choice.slot.packageName, TextStyles.BodySmall, TextTone.SECONDARY))
+        }
         row.addView(
             textColumn,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {

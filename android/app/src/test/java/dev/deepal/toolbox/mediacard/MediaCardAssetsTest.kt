@@ -41,6 +41,18 @@ class MediaCardAssetsTest {
     }
 
     @Test
+    fun slotsNeverUsePackageNameAsTitle() {
+        val parsed = MediaCardSlots.parse(
+            File(resolveAssetsDir(), "slots.json").readText(Charsets.UTF_8)
+        )
+        assertTrue("槽位标题不能为空", parsed.none { it.label.isBlank() })
+        assertTrue(
+            "槽位标题不能等于包名：${parsed.filter { it.label == it.packageName }.map { it.packageName }}",
+            parsed.none { it.label == it.packageName }
+        )
+    }
+
+    @Test
     fun templateApkKeepsPlaceholderPackageFixedAuthorityAndNoLauncherEntry() {
         val template = File(resolveAssetsDir(), "template.apk")
         ZipFile(template).use { zip ->

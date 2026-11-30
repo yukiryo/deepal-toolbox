@@ -23,7 +23,12 @@ class MediaCardSlotsTest {
         assertNull(MediaCardSlots.find(null))
         assertEquals("酷我音乐（cn.kuwo.kwmusiccar）", MediaCardSlots.displayName("cn.kuwo.kwmusiccar"))
         assertEquals("com.example.missing", MediaCardSlots.displayName("com.example.missing"))
-        assertEquals("cn.cbct.seefmcar", MediaCardSlots.displayName("cn.cbct.seefmcar"))
+        assertEquals("听见广播（cn.cbct.seefmcar）", MediaCardSlots.displayName("cn.cbct.seefmcar"))
+        // 标题与包名相同时只显示包名一次（槽位清单已全部补成应用名，这里用合成槽位守住兜底逻辑）。
+        assertEquals(
+            "com.example.app",
+            MediaCardSlot("com.example.app", "com.example.app").displayName
+        )
         assertEquals("", MediaCardSlots.displayName(""))
     }
 
