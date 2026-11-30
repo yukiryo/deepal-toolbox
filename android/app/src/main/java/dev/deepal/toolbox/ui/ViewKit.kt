@@ -40,6 +40,7 @@ import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.ui.layout.EqualHeightPanelRow
 import kotlin.math.roundToInt
 
 interface ToolPage {
@@ -321,6 +322,23 @@ fun Context.addCard(
     return materialCard
 }
 
+/**
+ * 双列面板容器：宽屏用 [EqualHeightPanelRow] 做「剩余高度分配」，窄屏就是普通竖排 LinearLayout。
+ * 页面只能通过它建双列，不要再手写 `LinearLayout.LayoutParams(0, ..., 1f)`（有自动闸挡着）。
+ */
+fun Context.panelRow(wide: Boolean): LinearLayout = (if (wide) {
+    EqualHeightPanelRow(this).apply { orientation = LinearLayout.HORIZONTAL }
+} else {
+    LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+}).also {
+    logAction("ui", "panel_row", "面板容器：${if (wide) "宽屏双列等高" else "窄屏竖排"}")
+}
+
+/** 把整列（自己已经装了多张卡）挂到双列容器里，列内剩余高度由模具分配。 */
+fun Context.addPanelColumn(panels: LinearLayout, column: View, wide: Boolean, first: Boolean) {
+    panels.addView(column, panelColumnParams(wide, first))
+}
+
 fun Context.addPanel(
     panels: LinearLayout,
     child: View,
@@ -329,38 +347,24 @@ fun Context.addPanel(
     style: CardStyle = CardStyle.FILLED
 ): MaterialCardView {
     val card = card(child, style)
-    val params = if (wide) {
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            if (first) marginEnd = dp(16f)
-        }
-    } else {
-        LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { if (first) bottomMargin = dp(16f) }
-    }
-    panels.addView(card, params)
+    addPanelColumn(panels, card, wide, first)
     return card
 }
 
-fun Context.twoColumnPanels(wide: Boolean, first: View, second: View): LinearLayout = LinearLayout(this).apply {
-    orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-    val firstParams = if (wide) {
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(16f)
-        }
-    } else {
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(16f)
-        }
+fun Context.twoColumnPanels(wide: Boolean, first: View, second: View): LinearLayout = panelRow(wide).apply {
+    addPanelColumn(this, first, wide, true)
+    addPanelColumn(this, second, wide, false)
+}
+
+private fun Context.panelColumnParams(wide: Boolean, first: Boolean): LinearLayout.LayoutParams = if (wide) {
+    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+        if (first) marginEnd = dp(16f)
     }
-    val secondParams = if (wide) {
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-    } else {
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-    }
-    addView(first, firstParams)
-    addView(second, secondParams)
+} else {
+    LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply { if (first) bottomMargin = dp(16f) }
 }
 
 private class MaxWidthFrameLayout(

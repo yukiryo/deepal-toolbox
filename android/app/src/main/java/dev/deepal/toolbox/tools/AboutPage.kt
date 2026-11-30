@@ -130,6 +130,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 TextTone.SECONDARY
             )
         )
+        // allow-two-column: 简介卡里图标与文字左右排布，不是双列面板
         heroContent.addView(heroTexts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         context.addCard(column, heroContent, CardStyle.FILLED)
         context.addSpace(column, 18)
@@ -314,6 +315,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         context.addSpace(proxyMeta, 2)
         proxySummaryText = context.text(buildSpeedTestStatusText(), TextStyles.BodyMedium)
         proxyMeta.addView(proxySummaryText)
+        // allow-two-column: 卡片标题栏的左右布局，不是双列面板
         proxyHeaderRow.addView(proxyMeta, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         val speedTestButton = context.button("测速", style = ButtonStyle.TONAL) {}
@@ -451,6 +453,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             info.addView(context.text("mtf🏳️‍⚧️ · Indie Developer", TextStyles.BodyMedium))
             context.addSpace(info, 6)
             info.addView(context.text("github.com/yukiryo", TextStyles.LabelLarge, TextTone.ACCENT))
+            // allow-two-column: 作者卡里头像与文字左右排布，不是双列面板
             addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
     }

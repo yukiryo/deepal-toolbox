@@ -29,6 +29,7 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addPanel
+import dev.deepal.toolbox.ui.addPanelColumn
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.beginSmoothLayoutChange
 import dev.deepal.toolbox.ui.button
@@ -38,6 +39,7 @@ import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.findMotionRoot
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
+import dev.deepal.toolbox.ui.panelRow
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.pulseSubtle
 import dev.deepal.toolbox.ui.scroll
@@ -116,9 +118,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             "为多个应用分别设置 25%–200% 缩放比例，进入前台时自动生效，离开自动恢复（需 Shizuku）。"
         )
 
-        val panels = LinearLayout(context).apply {
-            orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        }
+        val panels = context.panelRow(activity.wideLayout)
 
         val applications = context.column(20)
         applications.addView(context.text("应用列表", TextStyles.TitleLarge))
@@ -147,6 +147,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         }
         shizukuHeader.addView(
             context.text("Shizuku 状态", TextStyles.TitleLarge),
+            // allow-two-column: 卡片标题栏的左右布局，不是双列面板
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         statusChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
@@ -207,12 +208,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
-        val rightParams = if (activity.wideLayout) {
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        } else {
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-        panels.addView(rightCol, rightParams)
+        context.addPanelColumn(panels, rightCol, activity.wideLayout, first = false)
         column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         view = context.scroll(column)
@@ -246,6 +242,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             titleCol.addView(context.text(rule.packageName, TextStyles.BodySmall, TextTone.SECONDARY).apply {
                 setTextIsSelectable(true)
             })
+            // allow-two-column: 应用行的名称与百分比左右排布，不是双列面板
             topRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             val percentText = context.text("${rule.percent}%", TextStyles.TitleLarge, TextTone.ACCENT).apply {
                 typeface = Typeface.DEFAULT_BOLD

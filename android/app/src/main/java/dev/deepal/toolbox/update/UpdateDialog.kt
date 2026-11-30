@@ -6,6 +6,7 @@ import android.net.Uri
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
@@ -63,6 +64,7 @@ object UpdateDialog {
         var dialog: AlertDialog? = null
         var downloadedApkFile: File? = null
         var installing = false
+        val dm = context.resources.displayMetrics
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -116,7 +118,7 @@ object UpdateDialog {
             }
         )
 
-        val scrollContainer = ScrollView(context).apply {
+        val scrollContainer = MaxHeightScrollView(context, notesMaxHeightPx(dm)).apply {
             isFillViewport = true
             val pad = context.dp(16f)
             setPadding(pad, pad, pad, pad)
@@ -131,11 +133,12 @@ object UpdateDialog {
         }
         scrollContainer.addView(bodyView)
         val notesCard = context.card(scrollContainer, CardStyle.FILLED)
-        val dm = context.resources.displayMetrics
-        val maxHeight = min(context.dp(240f), (dm.heightPixels * 0.34f).toInt().coerceAtLeast(context.dp(88f)))
         root.addView(
             notesCard,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxHeight).apply {
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
                 topMargin = context.dp(16f)
                 bottomMargin = context.dp(16f)
             }
@@ -407,8 +410,20 @@ object UpdateDialog {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
+        // 弹窗主体封顶 0.8 × 视口高：界面大小放大到 200% 时底部按钮不再被裁掉。
+        val dialogScroll = MaxHeightScrollView(context, (dm.heightPixels * 0.8f).toInt()).apply {
+            isFillViewport = false
+            addView(
+                root,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
         val builtDialog = MaterialAlertDialogBuilder(context)
-            .setView(root)
+            .setView(dialogScroll)
             .setOnDismissListener {
                 if (activeDialog === dialog) activeDialog = null
                 downloadJob?.cancel()
@@ -437,6 +452,14 @@ object UpdateDialog {
         )
     }
 
+    /** 说明卡上限：统一走 dp（短文案自适应不撑满，长文案封顶滚动）。 */
+    private fun notesMaxHeightPx(dm: android.util.DisplayMetrics): Int {
+        val density = if (dm.density > 0f) dm.density else 1f
+        val viewportHeightDp = dm.heightPixels / density
+        val capDp = min(240f, viewportHeightDp * 0.34f).coerceAtLeast(88f)
+        return (capDp * density + 0.5f).toInt()
+    }
+
     private fun formatSize(bytes: Long): String {
         if (bytes <= 0) return "0 B"
         val df = DecimalFormat("#.##")
@@ -455,6 +478,25 @@ object UpdateDialog {
             bps >= 1024 * 1024 -> "${df.format(bps.toDouble() / (1024 * 1024))} MB/s"
             bps >= 1024 -> "${df.format(bps.toDouble() / 1024)} KB/s"
             else -> "$bps B/s"
+        }
+    }
+}
+
+/**
+ * 只在内容超高时封顶的 ScrollView：短内容按自身高度铺开，长内容在上限内滚动。
+ * 用于更新说明卡（短文案自适应、长文案封顶滚动）和整个弹窗主体（界面大小放大时底部按钮不被裁）。
+ */
+private class MaxHeightScrollView(
+    context: Context,
+    private val maxHeightPx: Int
+) : ScrollView(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (maxHeightPx > 0 && measuredHeight > maxHeightPx) {
+            super.onMeasure(
+                widthMeasureSpec,
+                MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            )
         }
     }
 }

@@ -22,6 +22,7 @@ import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addPanel
+import dev.deepal.toolbox.ui.addPanelColumn
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
@@ -32,6 +33,7 @@ import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.noticeCard
+import dev.deepal.toolbox.ui.panelRow
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.scroll
@@ -91,9 +93,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         val context = activity.uiContext
         val column = context.column()
         context.addPageHeader(column, "修改 APK", "选择完整 APK，勾选需要的修改项，再保存或直接跳转安装。")
-        val panels = LinearLayout(context).apply {
-            orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        }
+        val panels = context.panelRow(activity.wideLayout)
 
         val inputColumn = context.column(20)
         inputColumn.addView(context.text("安装包", TextStyles.TitleLarge))
@@ -152,19 +152,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         }
         modificationColumn.addView(selectionHint)
         inputPanel.addView(context.card(modificationColumn, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        val inputPanelParams = if (activity.wideLayout) {
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = context.dp(16f)
-            }
-        } else {
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = context.dp(16f)
-            }
-        }
-        panels.addView(inputPanel, inputPanelParams)
+        context.addPanelColumn(panels, inputPanel, activity.wideLayout, first = true)
 
         val outputColumn = context.column(20)
         val outputHeader = LinearLayout(context).apply {
@@ -173,6 +161,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         }
         outputHeader.addView(
             context.text("修改与安装", TextStyles.TitleLarge),
+            // allow-two-column: 卡片标题栏的左右布局，不是双列面板
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         statusChip = context.statusBadge("待选择", BadgeTone.NEUTRAL)

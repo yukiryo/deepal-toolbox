@@ -24,6 +24,7 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addPanel
+import dev.deepal.toolbox.ui.addPanelColumn
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
@@ -33,6 +34,7 @@ import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
+import dev.deepal.toolbox.ui.panelRow
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.scroll
@@ -134,6 +136,7 @@ class AdbInstallPage(
         }
         destHeader.addView(
             context.text("安装目标", TextStyles.TitleLarge),
+            // allow-two-column: 卡片标题栏的左右布局，不是双列面板
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         shizukuChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
@@ -165,7 +168,7 @@ class AdbInstallPage(
         column.addView(context.card(destinationContent, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(column, 18)
 
-        val panels = LinearLayout(context).apply { orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL }
+        val panels = context.panelRow(activity.wideLayout)
         val target = context.column(20)
         target.addView(context.text("连接设备", TextStyles.TitleLarge))
         context.addSpace(target, 12)
@@ -178,7 +181,12 @@ class AdbInstallPage(
             showNetworkResults = true
             showMissingAdb("局域网设备搜索")
         }
-        searchButtons.addView(discover, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8f) })
+        searchButtons.addView(
+            discover,
+            // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8f) }
+        )
+        // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
         searchButtons.addView(scan, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         target.addView(searchButtons, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         context.addSpace(target, 12)
@@ -199,6 +207,7 @@ class AdbInstallPage(
         val connectionButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val connect = context.button("连接设备", style = ButtonStyle.TONAL) { showMissingAdb("连接设备") }
         val disconnect = context.button("断开", style = ButtonStyle.OUTLINED) { showMissingAdb("断开连接") }
+        // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
         connectionButtons.addView(connect, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8f) })
         connectionButtons.addView(disconnect, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         target.addView(connectionButtons, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))

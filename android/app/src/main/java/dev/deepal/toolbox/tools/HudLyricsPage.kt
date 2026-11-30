@@ -27,6 +27,7 @@ import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
+import dev.deepal.toolbox.ui.addPanelColumn
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.inlineInput
@@ -34,6 +35,7 @@ import dev.deepal.toolbox.ui.keyValueRow
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.noticeCard
+import dev.deepal.toolbox.ui.panelRow
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setVisibilityAnimated
@@ -103,9 +105,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         val column = context.column()
         context.addPageHeader(column, "HUD 歌词桥", "读取系统正在播放的音乐元数据，将逐句同步歌词推送到深蓝车机 HUD。")
 
-        val panels = LinearLayout(context).apply {
-            orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        }
+        val panels = context.panelRow(activity.wideLayout)
 
         val leftCol = context.column(0)
 
@@ -116,6 +116,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         }
         mainHeader.addView(
             context.text("运行状态", TextStyles.TitleLarge),
+            // allow-two-column: 卡片标题栏的左右布局，不是双列面板
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         statusChip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
@@ -144,6 +145,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         }
         playingHeader.addView(
             context.text("正在播放", TextStyles.TitleLarge),
+            // allow-two-column: 卡片标题栏的左右布局，不是双列面板
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         lyricSourceChip = context.statusBadge("待机", BadgeTone.NEUTRAL)
@@ -207,12 +209,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         current.addView(connection)
         leftCol.addView(context.card(current, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val leftParams = if (activity.wideLayout) {
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(16f) }
-        } else {
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(16f) }
-        }
-        panels.addView(leftCol, leftParams)
+        context.addPanelColumn(panels, leftCol, activity.wideLayout, first = true)
 
         val rightCol = context.column(0)
 
@@ -234,6 +231,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         sourceMeta.addView(sourceSummaryText)
         sourceHeaderRow.addView(
             sourceMeta,
+            // allow-two-column: 卡片标题栏的左右布局，不是双列面板
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         speedTestButton = context.button(
@@ -413,12 +411,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         errorCard = context.card(errorContent, CardStyle.ERROR).apply { visibility = View.GONE }
         rightCol.addView(errorCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val rightParams = if (activity.wideLayout) {
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        } else {
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-        panels.addView(rightCol, rightParams)
+        context.addPanelColumn(panels, rightCol, activity.wideLayout, first = false)
         column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         context.addSpace(column, 20)

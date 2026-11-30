@@ -29,6 +29,7 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addPageHeader
 import dev.deepal.toolbox.ui.addPanel
+import dev.deepal.toolbox.ui.addPanelColumn
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.beginSmoothLayoutChange
 import dev.deepal.toolbox.ui.button
@@ -41,6 +42,7 @@ import dev.deepal.toolbox.ui.keyValueRow
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.noticeCard
+import dev.deepal.toolbox.ui.panelRow
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setVisibilityAnimated
@@ -111,9 +113,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         val column = context.column()
         context.addPageHeader(column, "强制锁定横屏", "支持全局持续横屏，或仅在指定应用前台时自动切换横屏。")
 
-        val panels = LinearLayout(context).apply {
-            orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        }
+        val panels = context.panelRow(activity.wideLayout)
 
         val scopeCard = context.column(20)
         scopeCard.addView(context.text("生效范围", TextStyles.TitleLarge))
@@ -172,6 +172,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         }
         ctrlHeader.addView(
             context.text("横屏控制", TextStyles.TitleLarge),
+            // allow-two-column: 卡片标题栏的左右布局，不是双列面板
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         stateChip = context.statusBadge("未开启", BadgeTone.NEUTRAL)
@@ -219,12 +220,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             rightCol.addView(context.card(notifications, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
-        val rightParams = if (activity.wideLayout) {
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        } else {
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-        panels.addView(rightCol, rightParams)
+        context.addPanelColumn(panels, rightCol, activity.wideLayout, first = false)
         column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         context.addSpace(column, 20)
@@ -521,6 +517,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             )
             row.addView(
                 titleCol,
+                // allow-two-column: 已选应用行的名称与移除按钮左右排布，不是双列面板
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = context.dp(8f)
                 }
