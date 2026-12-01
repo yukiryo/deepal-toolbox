@@ -74,6 +74,7 @@ internal class MediaCardPublisher(private val context: Context) {
     private var lastLoggedKey = ""
     private var lastTargetPackage = ""
     private var failureNoticed = false
+    private var lastPublishAt = 0L
 
     private val controlSender: IntentSender? by lazy { buildControlSender() }
 
@@ -324,7 +325,8 @@ internal class MediaCardPublisher(private val context: Context) {
             return 1_000L
         }
         val key = chosen.trackKey()
-        if (mode != Mode.PAUSED || lastTrackKey != key) {
+        val sincePublish = SystemClock.elapsedRealtime() - lastPublishAt
+        if (mode != Mode.PAUSED || lastTrackKey != key || sincePublish >= PAUSED_HEARTBEAT_MS) {
             if (publish(chosen, MediaCardPayloads.STATE_PAUSED, settings, "")) {
                 mode = Mode.PAUSED
                 lastTrackKey = key
@@ -373,6 +375,7 @@ internal class MediaCardPublisher(private val context: Context) {
             extrasKeyValues = MediaCardBridge.extrasForKey(settings.installedPackage)
         )
         if (published) {
+            lastPublishAt = SystemClock.elapsedRealtime()
             MediaCardSettings.writeRuntime(
                 appContext,
                 outcome = when (state) {
@@ -566,6 +569,8 @@ internal class MediaCardPublisher(private val context: Context) {
     companion object {
         private const val MODULE = "mediacard"
         private const val CONTROL_REQUEST_CODE = 7411
+        /** 暂停态补发心跳：桥 10 秒收不到 publish 会 withdraw，5 秒重发一次留出余量。 */
+        private const val PAUSED_HEARTBEAT_MS = 5_000L
         private const val MAX_ART_EDGE = 512
         private const val MAX_ART_QUALITY = 80
         private const val MAX_ART_BYTES = 200 * 1024
