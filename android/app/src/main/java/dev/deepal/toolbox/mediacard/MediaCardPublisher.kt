@@ -101,7 +101,7 @@ internal class MediaCardPublisher(private val context: Context) {
     }
 
     fun handleControl(control: String) {
-        val controller = current
+        val controller = current ?: resolveActiveController()
         if (controller == null) {
             ToolboxDiagnostics.event(
                 MODULE,
@@ -127,6 +127,31 @@ internal class MediaCardPublisher(private val context: Context) {
             "卡片控制=$control 来源=${controller.packageName}" +
                 (result.exceptionOrNull()?.let { " 错误=${it.javaClass.simpleName}" } ?: "")
         )
+    }
+
+    /**
+     * 控件回传可能先于发布循环到达（服务刚起来或桥进程重建后），
+     * 此时同步拉一次活跃会话，按与 tick 相同的排除规则和选择逻辑找可控制的来源。
+     */
+    private fun resolveActiveController(): MediaController? {
+        if (!HudLyricsSettings.notificationAccess(appContext)) return null
+        val manager = appContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+            ?: return null
+        val installed = MediaCardSettings.state(appContext).installedPackage
+        val controllers = runCatching {
+            manager.getActiveSessions(HudLyricsSettings.listenerComponent(appContext))
+        }.getOrNull() ?: return null
+        val snapshots = controllers
+            .filter { controller ->
+                val packageName = runCatching { controller.packageName }.getOrNull()
+                packageName != null &&
+                    packageName != appContext.packageName &&
+                    packageName != installed
+            }
+            .mapNotNull { snapshot(it) }
+            .filter { it.packageName.isNotBlank() }
+        return (pick(snapshots.filter { it.isPlaying() }) ?: pick(snapshots.filter { it.isPaused() }))
+            ?.controller
     }
 
     private suspend fun tick(): Long {
@@ -506,9 +531,13 @@ internal class MediaCardPublisher(private val context: Context) {
         ToolboxDiagnostics.event(MODULE, "error", DiagnosticResult.FAILURE, message)
     }
 
+    /**
+     * 回传通道的 base intent 不能带 action：系统合并 fill-in Intent 时，
+     * 若双方都有 action 且没申请 FILL_IN_ACTION，fill-in 的 action 会连同 extras 一起被丢弃。
+     * 控制动作由桥写入 action 与 control extra，这里只固定目标组件。
+     */
     private fun buildControlSender(): IntentSender? = runCatching {
         val intent = Intent(appContext, MediaCardService::class.java)
-            .setAction(MediaCardService.ACTION_CONTROL)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
         PendingIntent.getService(appContext, CONTROL_REQUEST_CODE, intent, flags).intentSender

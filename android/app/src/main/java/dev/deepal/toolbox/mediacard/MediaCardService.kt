@@ -36,9 +36,14 @@ class MediaCardService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // 桥回传的 Intent 不带 action，只带 control extra；优先按 extra 识别。
+        val control = intent?.getStringExtra(EXTRA_CONTROL).orEmpty()
+        if (control.isNotEmpty()) {
+            ensurePublisher().handleControl(control)
+            return START_STICKY
+        }
+        // 兼容旧版桥：action=ACTION_CONTROL + control extra 的调用方式。
         if (intent?.action == ACTION_CONTROL) {
-            val control = intent.getStringExtra(EXTRA_CONTROL).orEmpty()
-            if (control.isNotEmpty()) ensurePublisher().handleControl(control)
             return START_STICKY
         }
         if (!MediaCardSettings.enabled(this)) {
