@@ -101,10 +101,13 @@ class AppPickerTest {
 
     @Test
     fun multiSelectListHeightAndStatusTextAdaptToViewport() {
-        assertEquals(120f, AppPickerDialog.computeListHeightDp(360f), 0.01f)
-        assertEquals(120f, AppPickerDialog.computeListHeightDp(280f), 0.01f)
-        assertEquals(240f, AppPickerDialog.computeListHeightDp(480f), 0.01f)
-        assertEquals(360f, AppPickerDialog.computeListHeightDp(720f), 0.01f)
+        // 列表高度 = min(视口上限, 行数 × 60dp + 8dp)：少条目不撑满空白，条目多才封顶滚动
+        assertEquals(8f, AppPickerDialog.computeListHeightDp(720f, 0), 0.01f)
+        assertEquals(68f, AppPickerDialog.computeListHeightDp(720f, 1), 0.01f)
+        assertEquals(308f, AppPickerDialog.computeListHeightDp(720f, 5), 0.01f)
+        assertEquals(360f, AppPickerDialog.computeListHeightDp(720f, 6), 0.01f)
+        assertEquals(240f, AppPickerDialog.computeListHeightDp(480f, 4), 0.01f)
+        assertEquals(120f, AppPickerDialog.computeListHeightDp(360f, 5), 0.01f)
 
         assertEquals(
             "共 5 个应用 · 已选 2 个",

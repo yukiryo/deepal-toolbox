@@ -15,6 +15,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
@@ -40,6 +41,10 @@ import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.ui.layout.PaneColumnView
+import dev.deepal.toolbox.ui.layout.PanePolicy
+import dev.deepal.toolbox.ui.layout.SupportingSectionColumnView
+import dev.deepal.toolbox.ui.layout.TwoPaneScaffold
 import kotlin.math.roundToInt
 
 interface ToolPage {
@@ -321,46 +326,347 @@ fun Context.addCard(
     return materialCard
 }
 
-fun Context.addPanel(
-    panels: LinearLayout,
-    child: View,
-    wide: Boolean,
-    first: Boolean,
-    style: CardStyle = CardStyle.FILLED
-): MaterialCardView {
-    val card = card(child, style)
-    val params = if (wide) {
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            if (first) marginEnd = dp(16f)
+/**
+ * 修正版 M3 两窗格页面根容器（Supporting Pane）：
+ * - 并排（可用宽度 ≥ 840dp）：左主窗格弹性宽（独立滚动），中间固定 24dp 标准间隙，
+ *   右支持窗格固定 360dp 并以独立圆角容器铺满可视区高度（内部独立滚动、分区用 1dp 分隔线隔开）。
+ * - 堆叠（可用宽度 < 840dp）：单层滚动容器内自上而下排布主窗格、24dp 间距、支持窗格。
+ *
+ * 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
+ */
+fun Context.twoPanePageRoot(
+    widthDp: Float,
+    title: String? = null,
+    subtitle: String? = null,
+    focusContent: (LinearLayout) -> Unit,
+    supportingContent: (LinearLayout) -> Unit
+): View {
+    val mode = PanePolicy.paneMode(widthDp)
+    val focus = paneColumn()
+    focusContent(focus)
+
+    val resultView: View = if (mode == PanePolicy.PaneMode.SIDE_BY_SIDE) {
+        val supporting = SupportingSectionColumnView(this).apply {
+            setPadding(dp(20f), dp(12f), dp(20f), dp(12f))
+        }
+        supportingContent(supporting)
+
+        val focusArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        if (title != null) {
+            addPageHeader(focusArea, title, subtitle.orEmpty())
+        }
+        focusArea.addView(
+            focus,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val scaffold = TwoPaneScaffold(this).apply {
+            bindSideBySide(focusArea, supporting)
+        }
+        val bounded = MaxWidthFrameLayout(this, dp(PanePolicy.MAX_PAGE_WIDTH_DP)).apply {
+            markMotionRoot()
+            addView(
+                scaffold,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        FrameLayout(this).apply {
+            addView(
+                bounded,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER_HORIZONTAL
+                )
+            )
         }
     } else {
+        val supporting = SupportingSectionColumnView(this).apply {
+            val pad = dp(20f)
+            setPadding(pad, pad, pad, pad)
+        }
+        supportingContent(supporting)
+
+        val rootColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                dp(PanePolicy.PAGE_HORIZONTAL_MARGIN_DP),
+                dp(PanePolicy.PAGE_VERTICAL_MARGIN_DP),
+                dp(PanePolicy.PAGE_HORIZONTAL_MARGIN_DP),
+                dp(20f)
+            )
+        }
+        if (title != null) {
+            addPageHeader(rootColumn, title, subtitle.orEmpty())
+        }
+        rootColumn.addView(
+            focus,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        addSpace(rootColumn, PanePolicy.paneSpacerDp(mode).toInt())
+        val supportingCard = TwoPaneScaffold.createSupportingContainer(this).apply {
+            addView(
+                supporting,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        rootColumn.addView(
+            supportingCard,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        scroll(rootColumn, maxWidthDp = PanePolicy.MAX_PAGE_WIDTH_DP.toInt())
+    }
+
+    logAction(
+        "ui",
+        "pane",
+        "两窗格：模式=${mode.name}；可用宽=${widthDp.roundToInt()}dp；窗格间距=${PanePolicy.paneSpacerDp(mode).toInt()}dp；支持窗格=" +
+            if (mode == PanePolicy.PaneMode.SIDE_BY_SIDE) "${PanePolicy.SUPPORTING_PANE_WIDTH_DP.toInt()}dp满高" else "堆叠弹性",
+        DiagnosticResult.SUCCESS
+    )
+    return resultView
+}
+
+/** 窗格内单列容器：自然高度，卡片之间固定 16dp（M3 spacing：间距统一，不随内容变化）。 */
+fun Context.paneColumn(horizontalPaddingDp: Int = 0, verticalPaddingDp: Int = 0): LinearLayout =
+    PaneColumnView(this).apply {
+        val horizontal = dp(horizontalPaddingDp.toFloat())
+        val vertical = dp(verticalPaddingDp.toFloat())
+        setPadding(horizontal, vertical, horizontal, vertical)
+    }
+
+/** 主窗格里的分组卡片（M3 Card）：一张卡承载一个分组，卡内距 16dp，卡间 16dp。 */
+fun Context.addPaneCard(pane: LinearLayout, title: String? = null): LinearLayout {
+    val content = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val padding = dp(PanePolicy.GAP_DP)
+        setPadding(padding, padding, padding, padding)
+    }
+    if (title != null) {
+        content.addView(
+            text(title, TextStyles.TitleMedium, TextTone.PRIMARY).apply {
+                setTag(R.id.deepal_pane_card_title, true)
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+    }
+    pane.addView(
+        card(content, CardStyle.FILLED),
         LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { if (first) bottomMargin = dp(16f) }
-    }
-    panels.addView(card, params)
-    return card
+        )
+    )
+    return content
 }
 
-fun Context.twoColumnPanels(wide: Boolean, first: View, second: View): LinearLayout = LinearLayout(this).apply {
-    orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-    val firstParams = if (wide) {
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(16f)
+/** 卡内子分组容器：卡里需要整块显隐的内容，由 [addCardInset] 控制项间间距。 */
+fun Context.cardColumn(): LinearLayout = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+}
+
+/** 需要在页面里整体显隐分组卡片时使用（例如切换安装目标时隐藏「连接设备」整张卡）。 */
+fun View.paneCardHost(): MaterialCardView = parent as MaterialCardView
+
+/** 卡内整宽控件（下拉框、输入框、整宽按钮、说明文字）：占满卡内宽度，与上一项固定 12dp。 */
+fun Context.addCardInset(card: LinearLayout, child: View) {
+    card.addView(
+        child,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = cardItemGap(card)
         }
-    } else {
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(16f)
-        }
+    )
+}
+
+private fun Context.cardItemGap(card: LinearLayout): Int =
+    if (card.childCount == 0) 0 else dp(12f)
+
+/** 卡片或分区标题栏：标题弹性 + 尾部徽章/按钮（行内排布，不是双列面板）。 */
+fun Context.addCardHeader(column: LinearLayout, title: String, trailing: View? = null): LinearLayout {
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
     }
-    val secondParams = if (wide) {
+    row.addView(
+        text(title, TextStyles.TitleLarge, TextTone.PRIMARY),
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-    } else {
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+    )
+    trailing?.let { view ->
+        row.addView(
+            view,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8f) }
+        )
     }
-    addView(first, firstParams)
-    addView(second, secondParams)
+    column.addView(
+        row,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    return row
+}
+
+/**
+ * M3 列表行：单行最小高 56dp、双行最小高 72dp，相邻行之间自动插一条 1dp 分隔线。
+ * 出处：https://m3.material.io/components/lists/specs
+ */
+fun Context.addListRow(
+    column: LinearLayout,
+    title: String,
+    subtitle: String? = null,
+    trailing: View? = null,
+    onClick: (() -> Unit)? = null,
+    @DrawableRes iconRes: Int? = null
+) {
+    val lines = if (subtitle == null) 1 else 2
+    val rowMinHeightPx = dp(PanePolicy.listRowHeightDp(lines))
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = rowMinHeightPx
+        setPadding(0, dp(8f), 0, dp(8f))
+        setTag(R.id.deepal_list_row, true)
+    }
+    if (onClick != null) {
+        row.background = roundedRipple(Color.TRANSPARENT, cornerDp = 12f)
+        row.isClickable = true
+        row.isFocusable = true
+        row.attachPressFeedback(0.985f)
+        row.setOnClickListener { onClick() }
+    }
+    if (iconRes != null) {
+        row.addView(
+            ImageView(this).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(colorOf(R.color.deepal_on_surface_variant))
+            },
+            LinearLayout.LayoutParams(dp(24f), dp(24f)).apply { marginEnd = dp(12f) }
+        )
+    }
+    val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    val titleView = text(title, TextStyles.BodyLarge, TextTone.PRIMARY).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    texts.addView(
+        titleView,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    subtitle?.let { value ->
+        val subtitleView = text(value, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        texts.addView(
+            subtitleView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+    }
+    row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    trailing?.let { view ->
+        row.addView(
+            view,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(12f) }
+        )
+    }
+    val previous = column.getChildAt(column.childCount - 1)
+    val previousIsRow = previous != null && previous.getTag(R.id.deepal_list_row) == true
+    val previousIsTitle = previous != null && previous.getTag(R.id.deepal_pane_card_title) == true
+    if (previousIsRow) {
+        column.addView(
+            dividerView(),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f))
+        )
+    }
+    column.addView(
+        row,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = if (previousIsRow || previousIsTitle) 0 else cardItemGap(column)
+        }
+    )
+}
+
+/**
+ * 支持窗格内的无嵌套分区：外层支持窗格本身已是独立圆角 M3 容器，内部分区直接以 1dp 分隔线隔开，
+ * 避免“大容器套大卡片”的卡中卡视觉负担。
+ */
+fun Context.addSupportingSection(
+    supporting: LinearLayout,
+    title: String? = null,
+    trailing: View? = null
+): LinearLayout {
+    if (supporting.childCount > 0) {
+        addDivider(supporting, verticalMarginDp = 14)
+    }
+    val section = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setTag(R.id.deepal_supporting_section, true)
+    }
+    if (title != null) {
+        addCardHeader(section, title, trailing)
+    }
+    supporting.addView(
+        section,
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    )
+    return section
+}
+
+/** 支持窗格内的无嵌套说明区：带标题、1dp 上分隔线与条目正文，不额外包卡片边框。 */
+fun Context.addSupportingNotice(
+    supporting: LinearLayout,
+    title: String,
+    lines: List<String>
+) {
+    val section = addSupportingSection(supporting)
+    section.addView(text(title, TextStyles.TitleMedium, TextTone.PRIMARY))
+    addSpace(section, 8)
+    lines.forEachIndexed { index, line ->
+        section.addView(text("• $line", TextStyles.BodyMedium, TextTone.SECONDARY))
+        if (index < lines.lastIndex) addSpace(section, 6)
+    }
 }
 
 private class MaxWidthFrameLayout(
@@ -425,7 +731,14 @@ fun Context.cappedScroll(maxHeightDp: Float, child: View): ScrollView = CappedSc
 private class CappedScrollView(context: Context, private val maxHeightDp: Float) : ScrollView(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val capPx = context.dp(maxHeightDp.coerceAtLeast(48f))
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(capPx, MeasureSpec.AT_MOST))
+        val mode = MeasureSpec.getMode(heightMeasureSpec)
+        val size = MeasureSpec.getSize(heightMeasureSpec)
+        val effectiveCap = if (mode == MeasureSpec.AT_MOST || mode == MeasureSpec.EXACTLY) {
+            minOf(capPx, size)
+        } else {
+            capPx
+        }
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(effectiveCap, MeasureSpec.AT_MOST))
     }
 }
 
@@ -483,28 +796,6 @@ fun Context.segmentedGroup(
         if (idx >= 0) onSelect(idx)
     }
     return group
-}
-
-fun Context.keyValueRow(
-    label: String,
-    initialValue: String,
-    initialTone: BadgeTone = BadgeTone.NEUTRAL
-): Pair<LinearLayout, MaterialTextView> {
-    val badge = statusBadge(initialValue, initialTone)
-    val row = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(44f)
-        setPadding(0, dp(4f), 0, dp(4f))
-        addView(
-            text(label, TextStyles.BodyLarge, TextTone.PRIMARY),
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(12f)
-            }
-        )
-        addView(badge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    }
-    return row to badge
 }
 
 fun Context.noticeCard(title: String, lines: List<String>): MaterialCardView {
@@ -631,6 +922,7 @@ fun Context.inlineInput(
     value: String,
     maxLength: Int = 80,
     helperText: String? = null,
+    horizontalInsetDp: Int = 0,
     onChange: (String) -> Unit
 ): InlineInputField {
     val box = TextInputLayout(this).apply {
@@ -666,6 +958,9 @@ fun Context.inlineInput(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
+            val inset = dp(horizontalInsetDp.toFloat())
+            marginStart = inset
+            marginEnd = inset
             topMargin = dp(4f)
             bottomMargin = dp(8f)
         }

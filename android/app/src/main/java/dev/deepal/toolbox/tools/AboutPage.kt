@@ -2,6 +2,7 @@ package dev.deepal.toolbox.tools
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Outline
 import android.net.Uri
 import android.os.Build
@@ -29,26 +30,26 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.ExpandableOptionView
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.addCard
+import dev.deepal.toolbox.ui.addCardInset
+import dev.deepal.toolbox.ui.addListRow
+import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
+import dev.deepal.toolbox.ui.addSupportingNotice
+import dev.deepal.toolbox.ui.addSupportingSection
 import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.card
-import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.iconPlate
 import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.noticeCard
-import dev.deepal.toolbox.ui.scroll
+import dev.deepal.toolbox.ui.roundedRipple
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoColumnPanels
+import dev.deepal.toolbox.ui.twoPanePageRoot
 import dev.deepal.toolbox.update.GitHubProxyManager
 import dev.deepal.toolbox.update.ProxyNode
 import dev.deepal.toolbox.update.UpdateCheckResult
@@ -85,130 +86,24 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         val context = activity.uiContext
         val versionName = resolveVersionName()
-        val column = context.column()
-
-        val heroContent = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val pad = context.dp(20f)
-            setPadding(pad, pad, pad, pad)
-        }
-        val brandIcon = context.iconPlate(
-            iconRes = R.drawable.ic_toolbox,
-            boxSizeDp = 56f,
-            iconSizeDp = 30f,
-            cornerDp = 28f,
-            backgroundColor = R.color.deepal_primary,
-            iconTint = R.color.deepal_on_primary
+        // 修正版 M3 两窗格：主窗格放版本更新与 GitHub 仓库配置，支持窗格固定 360dp 满高承接应用简介、作者、诊断导出与注意事项。
+        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
+        view = context.twoPanePageRoot(
+            widthDp = activity.pageWidthDp,
+            focusContent = { focus -> buildUpdatePane(focus, versionName) },
+            supportingContent = { supporting -> buildInfoPane(supporting, versionName) }
         )
-        heroContent.addView(
-            brandIcon,
-            LinearLayout.LayoutParams(context.dp(56f), context.dp(56f)).apply {
-                marginEnd = context.dp(18f)
-            }
-        )
-        val heroTexts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val titleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleRow.addView(
-            context.text("深蓝工具箱", TextStyles.HeadlineSmall, TextTone.PRIMARY),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = context.dp(10f)
-            }
-        )
-        titleRow.addView(
-            context.statusBadge("v$versionName · Build ${BuildConfig.VERSION_CODE}", BadgeTone.ACTIVE)
-        )
-        heroTexts.addView(titleRow)
-        context.addSpace(heroTexts, 6)
-        heroTexts.addView(
-            context.text(
-                "专为深蓝 L06 车机打造的原生实用工具箱，本地离线运行，无需注册账号，不收集个人隐私。",
-                TextStyles.BodyMedium,
-                TextTone.SECONDARY
-            )
-        )
-        heroContent.addView(heroTexts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        context.addCard(column, heroContent, CardStyle.FILLED)
-        context.addSpace(column, 18)
-
-        val updateCard = context.card(buildUpdateColumn(versionName), CardStyle.FILLED)
-
-        val rightCol = context.column(0)
-        val authorCard = context.card(buildAuthorRow(), CardStyle.FILLED).apply {
-            isClickable = true
-            isFocusable = true
-            attachPressFeedback(0.975f)
-            setOnClickListener {
-                logAction("about", "author_link", "点击作者 GitHub 主页", DiagnosticResult.START)
-                runCatching {
-                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/yukiryo")))
-                }.onFailure { error ->
-                    ToolboxDiagnostics.eventChain("about", "link", "打开作者主页失败", error)
-                    activity.showMessage("此设备未检测到浏览器，可前往 github.com/yukiryo")
-                }
-            }
-        }
-        rightCol.addView(
-            authorCard,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(rightCol, 16)
-
-        val diagContent = context.column(20)
-        diagContent.addView(context.text("诊断与反馈", TextStyles.TitleLarge))
-        context.addSpace(diagContent, 6)
-        diagContent.addView(
-            context.text("遇到功能异常时，可导出已自动脱敏的本地诊断日志，便于快速定位问题。", TextStyles.BodyMedium)
-        )
-        context.addSpace(diagContent, 14)
-        exportButton = context.button("导出诊断日志", style = ButtonStyle.TONAL) {
-            activity.exportDiagnostics { busy ->
-                exportButton?.let { btn ->
-                    btn.isEnabled = !busy
-                    btn.text = if (busy) "正在整理诊断日志…" else "导出诊断日志"
-                }
-            }
-        }
-        diagContent.addView(
-            exportButton,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addCard(rightCol, diagContent, CardStyle.FILLED)
-        context.addSpace(rightCol, 16)
-
-        val notices = context.noticeCard(
-            "注意事项",
-            listOf(
-                "本工具仅供个人学习交流使用，未经作者许可，严禁二次分发、转载、发布修改版或任何形式的商业倒卖。",
-                "行车安全第一，所有应用调试与功能配置请在车辆静止并挂入 P 档时进行。",
-                "卸载工具箱会清除本机重签名身份，后续修改的安装包覆盖更新旧版时需留意签名与数据。"
-            )
-        )
-        rightCol.addView(
-            notices,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-
-        column.addView(
-            context.twoColumnPanels(activity.wideLayout, updateCard, rightCol),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        view = context.scroll(column)
         syncExportButton()
     }
 
-    private fun buildUpdateColumn(versionName: String): LinearLayout {
+    /** 主窗格：版本更新与 GitHub 仓库配置。 */
+    private fun buildUpdatePane(focus: LinearLayout, versionName: String) {
         val context = activity.uiContext
-        val cardContent = context.column(20)
-        cardContent.addView(context.text("版本更新与 GitHub 仓库", TextStyles.TitleLarge))
-        context.addSpace(cardContent, 6)
-        cardContent.addView(
+        val updateCard = context.addPaneCard(focus, "版本更新与 GitHub 仓库")
+        context.addCardInset(
+            updateCard,
             context.text("支持从 GitHub Release 检测更新，并通过并发测速自动选择最快代理节点。", TextStyles.BodyMedium)
         )
-        context.addSpace(cardContent, 16)
 
         val savedToken = UpdatePreferences.getToken(activity)
         val tokenInputLayout = TextInputLayout(context).apply {
@@ -299,22 +194,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 DiagnosticResult.SUCCESS
             )
         }
-        cardContent.addView(
-            tokenInputLayout,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(cardContent, 16)
-
-        val proxyHeaderRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val proxyMeta = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        proxyMeta.addView(context.text("下载加速节点", TextStyles.TitleMedium))
-        context.addSpace(proxyMeta, 2)
-        proxySummaryText = context.text(buildSpeedTestStatusText(), TextStyles.BodyMedium)
-        proxyMeta.addView(proxySummaryText)
-        proxyHeaderRow.addView(proxyMeta, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        context.addCardInset(updateCard, tokenInputLayout)
 
         val speedTestButton = context.button("测速", style = ButtonStyle.TONAL) {}
         speedTestButton.apply {
@@ -340,17 +220,9 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 }
             }
         }
-        proxyHeaderRow.addView(
-            speedTestButton,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = context.dp(12f)
-            }
-        )
-        cardContent.addView(
-            proxyHeaderRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(cardContent, 10)
+        context.addListRow(column = updateCard, title = "下载加速节点", trailing = speedTestButton)
+        proxySummaryText = context.text(buildSpeedTestStatusText(), TextStyles.BodyMedium)
+        context.addCardInset(updateCard, proxySummaryText!!)
 
         val proxyItems = buildProxyOptionLabels()
         proxyOptionView = ExpandableOptionView(context).apply {
@@ -359,40 +231,27 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 handleProxySelection(index)
             }
         }
-        cardContent.addView(
-            proxyOptionView,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(cardContent, 14)
+        context.addCardInset(updateCard, proxyOptionView!!)
 
         val startupSwitch = MaterialSwitch(context).apply {
-            text = "启动时检查更新"
             isChecked = UpdatePreferences.isCheckOnStartup(activity)
-            minimumHeight = context.dp(52f)
+            minimumHeight = context.dp(48f)
             setOnCheckedChangeListener { _, isChecked ->
                 UpdatePreferences.setCheckOnStartup(activity, isChecked)
                 logAction("update", "config", "启动检查更新=$isChecked", DiagnosticResult.SUCCESS)
             }
         }
-        cardContent.addView(
-            startupSwitch,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        context.addListRow(updateCard, "启动时检查更新", trailing = startupSwitch)
 
         val periodicSwitch = MaterialSwitch(context).apply {
-            text = "定时检查更新（每 6 小时）"
             isChecked = UpdatePreferences.isCheckPeriodic(activity)
-            minimumHeight = context.dp(52f)
+            minimumHeight = context.dp(48f)
             setOnCheckedChangeListener { _, isChecked ->
                 UpdatePreferences.setCheckPeriodic(activity, isChecked)
                 logAction("update", "config", "定时检查更新=$isChecked", DiagnosticResult.SUCCESS)
             }
         }
-        cardContent.addView(
-            periodicSwitch,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(cardContent, 16)
+        context.addListRow(updateCard, "定时检查更新（每 6 小时）", trailing = periodicSwitch)
 
         val checkButton = context.button("立即检查更新", style = ButtonStyle.FILLED) {}
         checkButton.setOnClickListener {
@@ -416,11 +275,110 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                 }
             }
         }
-        cardContent.addView(
-            checkButton,
+        context.addCardInset(updateCard, checkButton)
+    }
+
+    /** 支持窗格：应用简介、作者、诊断导出与注意事项（无嵌套卡片）。 */
+    private fun buildInfoPane(supporting: LinearLayout, versionName: String) {
+        val context = activity.uiContext
+        val heroSection = context.addSupportingSection(supporting)
+        val heroRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val brandIcon = context.iconPlate(
+            iconRes = R.drawable.ic_toolbox,
+            boxSizeDp = 52f,
+            iconSizeDp = 28f,
+            cornerDp = 26f,
+            backgroundColor = R.color.deepal_primary,
+            iconTint = R.color.deepal_on_primary
+        )
+        heroRow.addView(
+            brandIcon,
+            LinearLayout.LayoutParams(context.dp(52f), context.dp(52f)).apply {
+                marginEnd = context.dp(14f)
+            }
+        )
+        val heroTexts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(
+            context.text("深蓝工具箱", TextStyles.TitleLarge, TextTone.PRIMARY),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = context.dp(8f)
+            }
+        )
+        titleRow.addView(
+            context.statusBadge("v$versionName · Build ${BuildConfig.VERSION_CODE}", BadgeTone.ACTIVE)
+        )
+        heroTexts.addView(titleRow)
+        context.addSpace(heroTexts, 6)
+        heroTexts.addView(
+            context.text(
+                "专为深蓝 L06 车机打造的原生实用工具箱，本地离线运行，无需注册账号，不收集个人隐私。",
+                TextStyles.BodyMedium,
+                TextTone.SECONDARY
+            )
+        )
+        // allow-two-column: 简介行内图标与文字左右排布，不是双列面板
+        heroRow.addView(heroTexts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        heroSection.addView(
+            heroRow,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        return cardContent
+
+        val authorSection = context.addSupportingSection(supporting)
+        val authorRow = buildAuthorRow().apply {
+            background = context.roundedRipple(Color.TRANSPARENT, cornerDp = 14f)
+            isClickable = true
+            isFocusable = true
+            attachPressFeedback(0.975f)
+            setOnClickListener {
+                logAction("about", "author_link", "点击作者 GitHub 主页", DiagnosticResult.START)
+                runCatching {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/yukiryo")))
+                }.onFailure { error ->
+                    ToolboxDiagnostics.eventChain("about", "link", "打开作者主页失败", error)
+                    activity.showMessage("此设备未检测到浏览器，可前往 github.com/yukiryo")
+                }
+            }
+        }
+        authorSection.addView(
+            authorRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        val diagSection = context.addSupportingSection(supporting, "诊断与反馈")
+        context.addSpace(diagSection, 6)
+        diagSection.addView(
+            context.text("遇到功能异常时，可导出已自动脱敏的本地诊断日志，便于快速定位问题。", TextStyles.BodyMedium)
+        )
+        context.addSpace(diagSection, 12)
+        exportButton = context.button("导出诊断日志", style = ButtonStyle.TONAL) {
+            activity.exportDiagnostics { busy ->
+                exportButton?.let { btn ->
+                    btn.isEnabled = !busy
+                    btn.text = if (busy) "正在整理诊断日志…" else "导出诊断日志"
+                }
+            }
+        }
+        diagSection.addView(
+            exportButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        context.addSupportingNotice(
+            supporting,
+            "注意事项",
+            listOf(
+                "本工具仅供个人学习交流使用，未经作者许可，严禁二次分发、转载、发布修改版或任何形式的商业倒卖。",
+                "行车安全第一，所有应用调试与功能配置请在车辆静止并挂入 P 档时进行。",
+                "卸载工具箱会清除本机重签名身份，后续修改的安装包覆盖更新旧版时需留意签名与数据。"
+            )
+        )
     }
 
     private fun buildAuthorRow(): LinearLayout {
@@ -428,9 +386,8 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         return LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            val pad = context.dp(20f)
-            setPadding(pad, pad, pad, pad)
-            val avatarSize = context.dp(56f)
+            setPadding(context.dp(4f), context.dp(6f), context.dp(4f), context.dp(6f))
+            val avatarSize = context.dp(52f)
             val avatar = ImageView(context).apply {
                 setImageResource(R.drawable.author_avatar)
                 scaleType = ImageView.ScaleType.CENTER_CROP
@@ -443,14 +400,15 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             }
             addView(
                 avatar,
-                LinearLayout.LayoutParams(avatarSize, avatarSize).apply { marginEnd = context.dp(16f) }
+                LinearLayout.LayoutParams(avatarSize, avatarSize).apply { marginEnd = context.dp(14f) }
             )
             val info = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            info.addView(context.text("雪凌Yukiryo", TextStyles.TitleLarge))
-            context.addSpace(info, 4)
+            info.addView(context.text("雪凌Yukiryo", TextStyles.TitleMedium))
+            context.addSpace(info, 2)
             info.addView(context.text("mtf🏳️‍⚧️ · Indie Developer", TextStyles.BodyMedium))
-            context.addSpace(info, 6)
+            context.addSpace(info, 4)
             info.addView(context.text("github.com/yukiryo", TextStyles.LabelLarge, TextTone.ACCENT))
+            // allow-two-column: 作者头像与简介左右排布，不是双列面板
             addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
     }

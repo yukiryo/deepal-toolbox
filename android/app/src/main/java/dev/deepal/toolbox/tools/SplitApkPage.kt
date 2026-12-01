@@ -1,6 +1,5 @@
 package dev.deepal.toolbox.tools
 
-import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import com.google.android.material.button.MaterialButton
@@ -16,29 +15,28 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.CardStyle
-import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.addPageHeader
-import dev.deepal.toolbox.ui.addPanel
+import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.addCardInset
+import dev.deepal.toolbox.ui.addListRow
+import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
+import dev.deepal.toolbox.ui.addSupportingNotice
+import dev.deepal.toolbox.ui.addSupportingSection
 import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.card
+import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.checkBox
-import dev.deepal.toolbox.ui.column
-import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
-import dev.deepal.toolbox.ui.noticeCard
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
-import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
+import dev.deepal.toolbox.ui.twoPanePageRoot
 import dev.deepal.toolbox.ui.updateBadge
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -89,45 +87,43 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
     override fun refreshLayout() {
         if (disposed) return
         val context = activity.uiContext
-        val column = context.column()
-        context.addPageHeader(column, "修改 APK", "选择完整 APK，勾选需要的修改项，再保存或直接跳转安装。")
-        val panels = LinearLayout(context).apply {
-            orientation = if (activity.wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        }
+        // 修正版 M3 两窗格：主窗格放安装包与修改项目，支持窗格固定 360dp 满高承接修改操作与须知。
+        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
+        view = context.twoPanePageRoot(
+            widthDp = activity.pageWidthDp,
+            title = "修改 APK",
+            subtitle = "选择完整 APK，勾选需要的修改项，再保存或直接跳转安装。",
+            focusContent = { focus -> buildSettingsPane(focus) },
+            supportingContent = { supporting -> buildStatusPane(supporting) }
+        )
+        updateControls()
+    }
 
-        val inputColumn = context.column(20)
-        inputColumn.addView(context.text("安装包", TextStyles.TitleLarge))
-        context.addSpace(inputColumn, 14)
+    /** 主窗格：安装包与修改项目 —— 每个分组一张卡片，卡内按 M3 列表行拆开。 */
+    private fun buildSettingsPane(focus: LinearLayout) {
+        val context = activity.uiContext
+        val packageCard = context.addPaneCard(focus, "安装包")
         choose = context.button(if (inputUri == null) "选择 APK" else "更换 APK", style = ButtonStyle.TONAL) { chooseApk() }
-        inputColumn.addView(choose, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(inputColumn, 12)
+        context.addCardInset(packageCard, choose!!)
         fileInfo = context.text(fileText, TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
-        inputColumn.addView(fileInfo)
-        val inputCard = context.card(inputColumn, CardStyle.FILLED)
-        val inputPanel = context.column(0)
-        inputPanel.addView(inputCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(inputPanel, 16)
+        context.addCardInset(packageCard, fileInfo!!)
 
-        val modificationColumn = context.column(20)
-        modificationColumn.addView(context.text("修改项目", TextStyles.TitleLarge))
-        context.addSpace(modificationColumn, 8)
-        splitOption = context.checkBox("分屏兼容", enableSplit) { value ->
+        val optionsCard = context.addPaneCard(focus, "修改项目")
+        splitOption = context.checkBox("", enableSplit) { value ->
             if (disposed || isBusy || enableSplit == value) return@checkBox
             enableSplit = value
             optionsChanged()
         }
-        modificationColumn.addView(splitOption, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        dpiOption = context.checkBox("加入应用内 DPI 工具", includeDpi) { value ->
+        context.addListRow(optionsCard, "分屏兼容", "放宽最小宽度限制，提升分屏与悬浮窗兼容性。", trailing = splitOption)
+        dpiOption = context.checkBox("", includeDpi) { value ->
             if (disposed || isBusy || includeDpi == value) return@checkBox
             includeDpi = value
             optionsChanged()
         }
-        modificationColumn.addView(dpiOption, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        dpiOptions = context.column(0)
-        dpiOptions?.let { options ->
-            context.addSpace(options, 8)
+        context.addListRow(optionsCard, "加入应用内 DPI 工具", "在目标应用内提供 DPI 调节，不改系统 DPI。", trailing = dpiOption)
+        dpiOptions = context.cardColumn().apply {
             dpiInput = context.input(
-                options,
+                this,
                 "初始 DPI（0 跟随系统）",
                 dpiText,
                 android.text.InputType.TYPE_CLASS_NUMBER
@@ -137,79 +133,66 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
                 optionsChanged()
             }
             dpiInputBox = dpiInput?.parent?.parent as? TextInputLayout ?: dpiInput?.parent as? TextInputLayout
-            options.addView(
+            addView(
                 context.text(
                     "填写 0（跟随系统）或 80–1280 的整数。安装后可在目标应用内随时调节，不影响系统 DPI。",
                     TextStyles.BodyMedium
                 )
             )
         }
-        modificationColumn.addView(dpiOptions!!, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(modificationColumn, 12)
-        modificationColumn.addView(context.text("未勾选项目保持原样，原 APK 已有配置不会改动。", TextStyles.BodyMedium))
+        context.addCardInset(optionsCard, dpiOptions!!)
+        context.addCardInset(
+            optionsCard,
+            context.text("未勾选项目保持原样，原 APK 已有配置不会改动。", TextStyles.BodyMedium)
+        )
         selectionHint = context.text("请至少勾选一个修改项目。", TextStyles.BodyMedium, TextTone.ERROR).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        modificationColumn.addView(selectionHint)
-        inputPanel.addView(context.card(modificationColumn, CardStyle.FILLED), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        val inputPanelParams = if (activity.wideLayout) {
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = context.dp(16f)
-            }
-        } else {
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = context.dp(16f)
-            }
-        }
-        panels.addView(inputPanel, inputPanelParams)
+        context.addCardInset(optionsCard, selectionHint!!)
+    }
 
-        val outputColumn = context.column(20)
-        val outputHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        outputHeader.addView(
-            context.text("修改与安装", TextStyles.TitleLarge),
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
+    /** 支持窗格：修改与安装控制 + 安装前须知（无嵌套卡片）。 */
+    private fun buildStatusPane(supporting: LinearLayout) {
+        val context = activity.uiContext
         statusChip = context.statusBadge("待选择", BadgeTone.NEUTRAL)
-        outputHeader.addView(statusChip)
-        outputColumn.addView(outputHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(outputColumn, 14)
+        val outputSection = context.addSupportingSection(supporting, "修改与安装", statusChip)
+        context.addSpace(outputSection, 14)
         install = context.button("", style = ButtonStyle.FILLED) { buildAndInstall() }
-        outputColumn.addView(install, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(outputColumn, 10)
+        outputSection.addView(
+            install,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(outputSection, 10)
         build = context.button("", style = ButtonStyle.TONAL) { buildAndSave() }
-        outputColumn.addView(build, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(outputColumn, 16)
+        outputSection.addView(
+            build,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(outputSection, 14)
         status = context.text(statusText, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        outputColumn.addView(status)
-        context.addSpace(outputColumn, 12)
+        outputSection.addView(status)
+        context.addSpace(outputSection, 12)
         progress = context.progress(indeterminate = true)
-        outputColumn.addView(progress, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        cancel = context.button("取消操作", style = ButtonStyle.OUTLINED) { cancel() }.apply { visibility = View.GONE }
-        context.addSpace(outputColumn, 12)
-        outputColumn.addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addPanel(panels, outputColumn, activity.wideLayout, false)
-        column.addView(panels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        context.addSpace(column, 20)
-        column.addView(
-            context.noticeCard(
-                "安装前须知",
-                listOf(
-                    "新包会重新签名；若设备上已安装不同签名的版本，需先备份数据并卸载旧版。",
-                    "分屏兼容效果仍取决于车机系统策略及目标应用自身实现。"
-                )
-            ),
+        outputSection.addView(
+            progress,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        view = context.scroll(column)
-        updateControls()
+        cancel = context.button("取消操作", style = ButtonStyle.OUTLINED) { cancel() }.apply { visibility = View.GONE }
+        context.addSpace(outputSection, 12)
+        outputSection.addView(
+            cancel,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSupportingNotice(
+            supporting,
+            "安装前须知",
+            listOf(
+                "新包会重新签名；若设备上已安装不同签名的版本，需先备份数据并卸载旧版。",
+                "分屏兼容效果仍取决于车机系统策略及目标应用自身实现。"
+            )
+        )
     }
 
     private fun chooseApk() {

@@ -118,12 +118,12 @@ class MediaCardPanel(
         options = computeOptions()
         lastSnapshot = null
 
-        val content = context.column(20)
+        val content = context.column(16)
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(context.text("主页媒体卡片", TextStyles.TitleLarge))
+        header.addView(context.text("主页媒体卡片", TextStyles.TitleMedium))
         chip = context.statusBadge("未安装", BadgeTone.NEUTRAL)
         header.addView(
             chip,

@@ -7,7 +7,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -30,6 +29,7 @@ import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.cappedScroll
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.markMotionRoot
@@ -116,12 +116,10 @@ object UpdateDialog {
             }
         )
 
-        val scrollContainer = ScrollView(context).apply {
-            isFillViewport = true
-            val pad = context.dp(16f)
-            setPadding(pad, pad, pad, pad)
-            clipToPadding = false
-        }
+        val dm = context.resources.displayMetrics
+        val density = if (dm.density > 0f) dm.density else 1f
+        val viewportHeightDp = dm.heightPixels / density
+        val notesMaxHeightDp = min(240f, viewportHeightDp * 0.34f).coerceAtLeast(88f)
         val bodyView = context.text(
             release.body.ifBlank { "暂无更新说明" },
             TextStyles.BodyMedium,
@@ -129,13 +127,17 @@ object UpdateDialog {
         ).apply {
             setTextIsSelectable(true)
         }
-        scrollContainer.addView(bodyView)
+        val scrollContainer = context.cappedScroll(notesMaxHeightDp, bodyView).apply {
+            val pad = context.dp(16f)
+            setPadding(pad, pad, pad, pad)
+        }
         val notesCard = context.card(scrollContainer, CardStyle.FILLED)
-        val dm = context.resources.displayMetrics
-        val maxHeight = min(context.dp(240f), (dm.heightPixels * 0.34f).toInt().coerceAtLeast(context.dp(88f)))
         root.addView(
             notesCard,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxHeight).apply {
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
                 topMargin = context.dp(16f)
                 bottomMargin = context.dp(16f)
             }
@@ -407,8 +409,10 @@ object UpdateDialog {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
+        // 弹窗主体按视口 0.8 倍 dp 上限封顶滚动：界面大小放到 200% 时底部按钮也不再被裁。
+        val dialogScroll = context.cappedScroll((viewportHeightDp * 0.8f).coerceAtLeast(160f), root)
         val builtDialog = MaterialAlertDialogBuilder(context)
-            .setView(root)
+            .setView(dialogScroll)
             .setOnDismissListener {
                 if (activeDialog === dialog) activeDialog = null
                 downloadJob?.cancel()
