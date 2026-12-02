@@ -17,6 +17,7 @@ internal object ServiceNotifications {
     const val BOOT_CHANNEL = "boot-start"
     const val LANDSCAPE_CHANNEL = "force-landscape"
     const val HUD_CHANNEL = "hud-lyrics-bridge"
+    const val AMBIENT_CHANNEL = "ambient-rhythm"
 
     fun ensureChannel(context: Context, id: String, title: String, description: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return

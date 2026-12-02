@@ -2,6 +2,29 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.7.0] - 2026-12-02
+
+### 新增
+- **「媒体增强」页新增「氛围灯音乐律动」**（`dev.deepal.toolbox.ambient`）：
+  - **采集与风格**：通过系统混音 `Visualizer(0)` 采集节奏（无需 ROOT），内置 `6` 套相邻色渐变风格（深海极光、日落暖光、森林萤火、霓虹紫蓝、赤焰珊瑚、冰川青白），风格内换色保证相邻色平滑过渡不跨色跳变。
+  - **亮度与换色分离**：提供 `5` 种亮度方式，默认 **「音量随动闪」**（随音量大小快起快收闪烁），另支持 **「重音爆闪」**、**「柔和跟拍」**、**「温和慢呼吸」** 与 **「恒定亮度」**；换色过渡提供 **「温和过渡」**（默认）、**「波谷切换」** 与 **「不换色」**，两者完全解耦。
+  - **兜底与还原**：检测到无音源或播放暂停持续 `1.8` 秒后自动切入温和慢呼吸并缓慢相邻换色；关闭开关、切歌让位或服务销毁时执行 `500ms` 淡出并恢复开启前读取到的原始车机氛围灯状态。
+  - **避让与控制**：提供独立 **「接管 QQ 音乐」** 开关（默认关闭，开启前检测到车机原生 QQ 音乐 `com.tinnove.qqmusic` 播放时主动让位）；通话/语音模式（`MODE_IN_CALL` / `MODE_IN_COMMUNICATION` / `MODE_RINGTONE`）强制让位；支持开机自动恢复（`BootRestoreService`）、未授权录音权限时的内嵌快捷授权与系统设置跳转，以及非车机硬件环境自动进入 **「预览模式」**；全链路写入 `ToolboxDiagnostics` 的 `ambient` 脱敏日志。
+
+### 变更
+- 原 **「HUD 歌词桥」** 工具页整合更名为 **「媒体增强」**（`HudLyricsPage`、`MainActivity` 与 `MediaCardService` 提示文案同步），同页按分组顺排「同步到 HUD / 歌词来源 / 歌词显示 / 主页媒体卡片 / 氛围灯音乐律动 / 媒体读取权限」。
+- 新增音频律动所需权限 `RECORD_AUDIO`、`MODIFY_AUDIO_SETTINGS` 与前台服务 `ambient.AmbientRhythmService`（`specialUse`），配置独立保存在 `ambient-rhythm-v1`。
+- 应用版本提升至 `0.7.0 / versionCode 64`。
+
+### 修复
+- 修复 `scripts\verify-emulator.ps1` 在多设备并存场景下调用 `adb` 未传 `-s <serial>` 的问题（`Invoke-Adb` 改为 `Invoke-DeviceAdb`）。
+
+### 已验证与未验收边界
+- **宿主测试**：全工程 Kotlin JUnit `29` 套共 **209/209** 全部通过（`.\构建.ps1 -Target Tests`，`failures=0`、`errors=0`、`skipped=0`；新增 `AmbientRhythmEngineTest` 5 项、`AmbientRhythmPolicyTest` 4 项、`AmbientRhythmSettingsTest` 2 项）。
+- **宿主编译与静态核对**：`.\构建.ps1 -Target Android -Configuration release`（含 `:app:lintVitalRelease`）与 `scripts\verify-android.ps1` 全部通过；APK `10,867,196` 字节，SHA256 `EC890B407B07544CD848D1946D1EFB976D9E6B755FEC2F1BE371826D2A16BD9E`，`versionCode=64`、`versionName=0.7.0`，官方 v2/v3 签名 `CN=Deepal Toolbox`（SHA-256 `361c01c0b0899958b81aaea42ee2c69aa165d5355638a28d195bad71ba350aa0`）。
+- **模拟器实测**：MuMu 第 2 实例（`HBN-AL00 / Android 15 API 35 / 2560×1440@1280dpi`，独立 ADB `5041`）自动验收（`.\构建.ps1 -Target Verify`）退出码 `0`（12/12 全绿，0 条 `FATAL EXCEPTION`）；人工审阅首页、关于与侧栏、媒体增强页顶、氛围灯未授权「需授权」态、氛围灯开启「预览模式」态 5 组 UI 画面及左右窗格独立滚动通过；亮度方式展开 5 选项列表与后台恢复页未单独补拍截图；测后已复位 `1080x1920@280dpi` 并关闭 `5041` 服务。
+- **L06 实车未测**：车机 C518 Binder 氛围灯真实写入、实车灯效视觉观感、QQ 音乐避让与接管、通话避让、`500ms` 淡出恢复原始颜色与车机重启后自动恢复等，均待 L06 实车补验。
+
 ## [0.6.3] - 2026-12-01
 
 按 Material Design 3（M3）规范将全部 7 个工具与设置页升级为两窗格自适应布局，消除双列不等高造成的大面积空白，并同步修复两个历史弹窗高度问题。

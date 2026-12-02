@@ -1,0 +1,108 @@
+package dev.deepal.toolbox.ambient
+
+/**
+ * 氛围灯音乐律动策略决策与状态展示（纯 Kotlin，可独立单测）。
+ */
+object AmbientRhythmPolicy {
+    const val NATIVE_QQ_MUSIC = "com.tinnove.qqmusic"
+
+    // 与 Android AudioManager 常量保持一致，避免纯 JVM 单测强依赖运行时对象
+    const val AUDIO_MODE_NORMAL = 0
+    const val AUDIO_MODE_RINGTONE = 1
+    const val AUDIO_MODE_IN_CALL = 2
+    const val AUDIO_MODE_IN_COMMUNICATION = 3
+    const val AUDIO_MODE_CALL_SCREENING = 4
+
+    enum class YieldReason(val label: String) {
+        NONE(""),
+        CALL("通话或语音占用中，已自动恢复原车灯"),
+        QQ_MUSIC("检测到车机 QQ 音乐播放，已自动避让")
+    }
+
+    enum class AmbientBadgeTone { NEUTRAL, ACTIVE, SUCCESS, WARNING, ERROR }
+
+    data class BadgeSpec(val label: String, val tone: AmbientBadgeTone)
+
+    fun isCallOrCommAudioMode(audioMode: Int): Boolean =
+        audioMode == AUDIO_MODE_RINGTONE ||
+            audioMode == AUDIO_MODE_IN_CALL ||
+            audioMode == AUDIO_MODE_IN_COMMUNICATION ||
+            audioMode == AUDIO_MODE_CALL_SCREENING
+
+    fun isQqMusicPackage(packageName: String?): Boolean =
+        packageName?.trim()?.equals(NATIVE_QQ_MUSIC, ignoreCase = true) == true
+
+    fun decideYield(
+        inCall: Boolean,
+        qqMusicPlaying: Boolean,
+        takeOverQqMusic: Boolean
+    ): YieldReason = when {
+        inCall -> YieldReason.CALL
+        qqMusicPlaying && !takeOverQqMusic -> YieldReason.QQ_MUSIC
+        else -> YieldReason.NONE
+    }
+
+    fun badgeFor(
+        state: AmbientRhythmState,
+        hasAudioPermission: Boolean,
+        serviceRunning: Boolean
+    ): BadgeSpec = when {
+        !hasAudioPermission ->
+            BadgeSpec("需授权", if (state.enabled) AmbientBadgeTone.WARNING else AmbientBadgeTone.NEUTRAL)
+        !state.enabled ->
+            BadgeSpec("已关闭", AmbientBadgeTone.NEUTRAL)
+        state.lastError.isNotBlank() && state.lastOutcome == AmbientRhythmSettings.OUTCOME_ERROR ->
+            BadgeSpec("异常", AmbientBadgeTone.ERROR)
+        !state.running && !serviceRunning ->
+            BadgeSpec("待启动", AmbientBadgeTone.WARNING)
+        state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_CALL ||
+            state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_QQ ->
+            BadgeSpec("已避让", AmbientBadgeTone.ACTIVE)
+        state.lastOutcome == AmbientRhythmSettings.OUTCOME_ACTIVE ->
+            BadgeSpec("跟拍中", AmbientBadgeTone.SUCCESS)
+        state.lastOutcome == AmbientRhythmSettings.OUTCOME_FALLBACK ->
+            BadgeSpec("兜底呼吸", AmbientBadgeTone.ACTIVE)
+        state.lastOutcome == AmbientRhythmSettings.OUTCOME_PREVIEW ->
+            BadgeSpec("预览模式", AmbientBadgeTone.ACTIVE)
+        else ->
+            BadgeSpec("运行中", AmbientBadgeTone.ACTIVE)
+    }
+
+    fun statusSummary(
+        state: AmbientRhythmState,
+        hasAudioPermission: Boolean,
+        serviceRunning: Boolean
+    ): String {
+        val styleTitle = state.style.shortTitle
+        val brightLabel = state.brightnessMode.label
+        val colorLabel = state.colorTransitionMode.label
+        return when {
+            !hasAudioPermission ->
+                "未允许音频节拍权限：请点击下方按钮授权后开启氛围灯音乐律动。"
+            !state.enabled ->
+                "已关闭（当前选择：$styleTitle · $brightLabel · $colorLabel）。开启开关或随开机自动恢复生效。"
+            state.lastError.isNotBlank() && state.lastOutcome == AmbientRhythmSettings.OUTCOME_ERROR ->
+                state.lastError
+            !state.running && !serviceRunning ->
+                "正在启动氛围灯音乐律动服务…"
+            state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_CALL ->
+                "已避让：${state.lastYieldReason.ifBlank { YieldReason.CALL.label }}。"
+            state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_QQ ->
+                "已避让：${state.lastYieldReason.ifBlank { YieldReason.QQ_MUSIC.label }}（如需统一接管，可打开下方「接管 QQ 音乐」）。"
+            state.lastOutcome == AmbientRhythmSettings.OUTCOME_PREVIEW -> {
+                val live = if (state.lastBright > 0) " · 预览 亮${state.lastBright}/色${state.lastColor}" else ""
+                "非车机硬件环境（仅预览状态：$styleTitle · $brightLabel$live）。"
+            }
+            state.lastOutcome == AmbientRhythmSettings.OUTCOME_ACTIVE -> {
+                val car = state.lastCarModel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                "真声跟拍中：$styleTitle · $brightLabel · $colorLabel（亮${state.lastBright} / 色${state.lastColor}$car）"
+            }
+            state.lastOutcome == AmbientRhythmSettings.OUTCOME_FALLBACK -> {
+                val car = state.lastCarModel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                "柔和兜底中（当前无音源或未抓到波形）：$styleTitle · 亮${state.lastBright} / 色${state.lastColor}$car"
+            }
+            else ->
+                "运行中：$styleTitle · $brightLabel · $colorLabel"
+        }
+    }
+}

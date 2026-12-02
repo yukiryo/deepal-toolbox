@@ -1,0 +1,223 @@
+package dev.deepal.toolbox.ambient
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class AmbientRhythmEngineTest {
+
+    private fun buildFft(bassMag: Int, midMag: Int, highMag: Int): ByteArray {
+        val fft = ByteArray(512)
+        fft[0] = (bassMag / 2).coerceIn(-127, 127).toByte()
+        for (k in 1..5) {
+            fft[2 * k] = bassMag.coerceIn(-127, 127).toByte()
+            fft[2 * k + 1] = 0
+        }
+        for (k in 6..64) {
+            fft[2 * k] = midMag.coerceIn(-127, 127).toByte()
+            fft[2 * k + 1] = 0
+        }
+        for (k in 65..200) {
+            fft[2 * k] = highMag.coerceIn(-127, 127).toByte()
+            fft[2 * k + 1] = 0
+        }
+        return fft
+    }
+
+    @Test
+    fun volumeFlashRespondsFastAndIsNotSlowedDownBySmoothFlow() {
+        val engine = AmbientRhythmEngine()
+        var now = 10_000L
+        engine.reset(
+            baseColorValue = 9,
+            initialBright = 20,
+            style = AmbientRhythmEngine.Style.STOCK_BALANCED,
+            brightness = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH,
+            colorTransition = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW,
+            nowMs = now
+        )
+        // 先喂静音压低起始点
+        now += 2000L
+        val lowFft = buildFft(bassMag = 3, midMag = 3, highMag = 2)
+        engine.feedFft(lowFft, now)
+        val quietStep = engine.nextStep(now + 50L)
+
+        // 突然强音量到来：即使开着 SMOOTH_FLOW 换色，也应在 2 帧(100ms)内快起冲高
+        now += 600L // 让 fadeIn 完成
+        val loudFft = buildFft(bassMag = 90, midMag = 75, highMag = 65)
+        engine.feedFft(loudFft, now)
+        val flash1 = engine.nextStep(now + 50L)
+        engine.feedFft(loudFft, now + 100L)
+        val flash2 = engine.nextStep(now + 100L)
+        assertTrue(
+            "强音下应快速亮起而非被 SMOOTH_FLOW 拖慢：quiet=${quietStep.bright}, flash2=${flash2.bright}",
+            flash2.bright >= 75 && flash2.bright > quietStep.bright + 35
+        )
+        assertTrue(flash1.bright > quietStep.bright + 20)
+
+        // 音量骤降或短暂停顿（未到 1.8s 兜底），亮度应迅速回落形成清晰闪烁反差
+        var settled = flash2
+        for (i in 1..4) {
+            settled = engine.nextStep(now + 100L + i * 120L)
+        }
+        assertTrue("拍间隙应迅速收暗：settled=${settled.bright}", settled.bright <= 35)
+    }
+
+    @Test
+    fun beatStrobePulsesBrightlyOnBeatsAndDropsBackQuickly() {
+        val engine = AmbientRhythmEngine()
+        var now = 10_000L
+        engine.reset(
+            baseColorValue = 9,
+            initialBright = 100,
+            style = AmbientRhythmEngine.Style.BASS_PUNCH,
+            brightness = AmbientRhythmEngine.BrightnessMode.BEAT_STROBE,
+            colorTransition = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW,
+            nowMs = now
+        )
+        now += 600L // 越过淡入
+        val idleFft = buildFft(bassMag = 4, midMag = 4, highMag = 4)
+        repeat(6) {
+            now += 50L
+            engine.feedFft(idleFft, now)
+            engine.nextStep(now)
+        }
+        val baseIdle = engine.nextStep(now)
+        assertTrue("平常应压在极暗底：${baseIdle.bright}", baseIdle.bright <= 15)
+
+        val punchFft = buildFft(bassMag = 110, midMag = 30, highMag = 20)
+        now += 150L
+        engine.feedFft(punchFft, now)
+        val strobeHit = engine.nextStep(now)
+        assertTrue("遇重音应猛闪冲顶：${strobeHit.bright}", strobeHit.bright >= 85)
+
+        // 随后无重音几帧快速回暗
+        var after = strobeHit
+        repeat(5) {
+            now += 50L
+            engine.feedFft(idleFft, now)
+            after = engine.nextStep(now)
+        }
+        assertTrue("爆闪后应快速收暗回底：${after.bright}", after.bright <= 15)
+    }
+
+    @Test
+    fun slowBreathAndSteadyModesNeverFlashWithMusicSpikes() {
+        val loudFft = buildFft(bassMag = 115, midMag = 90, highMag = 80)
+
+        // 1) 温和慢呼吸（不闪）严格在 45..85 区间内平缓移动
+        val slowEngine = AmbientRhythmEngine()
+        var now = 20_000L
+        slowEngine.reset(
+            baseColorValue = 12,
+            initialBright = 60,
+            style = AmbientRhythmEngine.Style.MOOD_FLOW,
+            brightness = AmbientRhythmEngine.BrightnessMode.SLOW_BREATH,
+            colorTransition = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW,
+            nowMs = now
+        )
+        var maxBright = 0
+        var minBright = 100
+        repeat(20) {
+            now += 50L
+            slowEngine.feedFft(loudFft, now)
+            val out = slowEngine.nextStep(now)
+            if (out.bright > maxBright) maxBright = out.bright
+            if (out.bright < minBright) minBright = out.bright
+        }
+        assertTrue("慢呼吸不应爆闪到90+：max=$maxBright", maxBright <= 86)
+        assertTrue("慢呼吸不应骤暗到40以下：min=$minBright", minBright >= 44)
+
+        // 2) 恒定亮度（不闪）全程锁定 72
+        val steadyEngine = AmbientRhythmEngine()
+        now = 20_000L
+        steadyEngine.reset(
+            baseColorValue = 12,
+            initialBright = 72,
+            style = AmbientRhythmEngine.Style.BASS_PUNCH,
+            brightness = AmbientRhythmEngine.BrightnessMode.STEADY,
+            colorTransition = AmbientRhythmEngine.ColorTransitionMode.VALLEY_SWAP,
+            nowMs = now
+        )
+        repeat(20) {
+            now += 150L
+            steadyEngine.feedFft(loudFft, now)
+            val out = steadyEngine.nextStep(now)
+            assertEquals("恒定亮度应锁定 72", 72, out.bright)
+        }
+    }
+
+    @Test
+    fun analogousColorConstraintHoldsAcrossAllStylesAndTransitions() {
+        val loudFft = buildFft(bassMag = 100, midMag = 70, highMag = 70)
+        for (style in AmbientRhythmEngine.Style.entries) {
+            for (transition in AmbientRhythmEngine.ColorTransitionMode.entries) {
+                val engine = AmbientRhythmEngine()
+                var now = 5_000L
+                val baseColor = 9
+                engine.reset(
+                    baseColorValue = baseColor,
+                    initialBright = 80,
+                    style = style,
+                    brightness = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH,
+                    colorTransition = transition,
+                    nowMs = now
+                )
+                repeat(80) { step ->
+                    now += 150L
+                    if (step % 3 == 0) engine.feedFft(loudFft, now)
+                    val out = engine.nextStep(now)
+                    assertTrue(
+                        "$style / $transition 出现跨色跳变 delta=${out.lastSwapDelta}",
+                        abs(out.lastSwapDelta) <= AmbientRhythmEngine.MAX_ANALOGOUS_STEP
+                    )
+                    if (style == AmbientRhythmEngine.Style.ANALOGOUS_SWAY) {
+                        val offset = abs(AmbientRhythmEngine.shortestColorDelta(baseColor, out.currentColor))
+                        assertTrue("同系邻色偏离过大 offset=$offset", offset <= AmbientRhythmEngine.ANALOGOUS_BAND_HALF)
+                    }
+                    if (style == AmbientRhythmEngine.Style.BASE_COLOR_BEAT) {
+                        assertEquals("原色纯拍不得变色", baseColor, out.currentColor)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun noAudioEntersFallbackAfterDebounceAndFadeOutRestoresBaseline() {
+        val engine = AmbientRhythmEngine()
+        var now = 1_000L
+        engine.reset(
+            baseColorValue = 9,
+            initialBright = 95,
+            style = AmbientRhythmEngine.Style.STOCK_BALANCED,
+            brightness = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH,
+            colorTransition = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW,
+            fallback = true,
+            nowMs = now
+        )
+        val initial = engine.nextStep(now)
+        assertEquals("柔和兜底", initial.modeTag)
+
+        // 有有效信号时切到真声跟拍
+        now += 500L
+        engine.feedFft(buildFft(bassMag = 50, midMag = 40, highMag = 30), now)
+        val active = engine.nextStep(now + 20L)
+        assertEquals("真声跟拍", active.modeTag)
+
+        // 超过 1800ms 无信号切回柔和兜底
+        now += 2_000L
+        val fallbackAgain = engine.nextStep(now)
+        assertEquals("柔和兜底", fallbackAgain.modeTag)
+
+        // 10 步淡出最终归位到基线亮度和基线色号
+        var fadeOut = fallbackAgain
+        for (i in 0 until 10) {
+            fadeOut = engine.computeFadeOutStep(i, 10, targetBaseBright = 95, targetBaseColor = 9)
+        }
+        assertEquals("淡出归位", fadeOut.modeTag)
+        assertEquals(9, fadeOut.currentColor)
+        assertEquals(95, fadeOut.bright)
+    }
+}

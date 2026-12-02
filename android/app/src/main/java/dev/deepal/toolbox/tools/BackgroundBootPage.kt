@@ -9,6 +9,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.background.BootRestoreService
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
@@ -56,6 +57,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     private var landscapeRestoreBadge: MaterialTextView? = null
     private var autoScaleRestoreBadge: MaterialTextView? = null
     private var hudRestoreBadge: MaterialTextView? = null
+    private var ambientRestoreBadge: MaterialTextView? = null
     private var batteryBadge: MaterialTextView? = null
     private var notifBadge: MaterialTextView? = null
     private var shizuku: MaterialTextView? = null
@@ -128,6 +130,8 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         context.addListRow(restoreCard, "应用自动缩放", trailing = autoScaleRestoreBadge)
         hudRestoreBadge = context.statusBadge("未开启")
         context.addListRow(restoreCard, "HUD 歌词桥", trailing = hudRestoreBadge)
+        ambientRestoreBadge = context.statusBadge("未开启")
+        context.addListRow(restoreCard, "氛围灯音乐律动", trailing = ambientRestoreBadge)
 
         val permissionCard = context.addPaneCard(focus, "后台权限")
         batteryBadge = context.statusBadge("检查中")
@@ -229,6 +233,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             updateFeatureBadge(landscapeRestoreBadge, bootEnabled, snapshot.landscapeEnabled, "将恢复")
             updateFeatureBadge(autoScaleRestoreBadge, bootEnabled, snapshot.autoScaleEnabled || snapshot.bootAutoScaleDesired, "将恢复并连 Shizuku")
             updateFeatureBadge(hudRestoreBadge, bootEnabled, snapshot.hudLyricsEnabled, "将恢复")
+            updateFeatureBadge(ambientRestoreBadge, bootEnabled, AmbientRhythmSettings.enabled(activity), "将恢复")
             shizuku?.text = snapshot.bootLiveStatus ?: if (snapshot.bootAutoScaleDesired) {
                 "开机后会等待 Shizuku 并自动重连。Shizuku 必须先运行。"
             } else "开启自动缩放后，这里会显示开机自动重连状态。"

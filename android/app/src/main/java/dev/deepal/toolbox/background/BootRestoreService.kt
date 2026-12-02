@@ -9,6 +9,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import dev.deepal.toolbox.ambient.AmbientRhythmService
+import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
@@ -220,6 +222,27 @@ class BootRestoreService : Service() {
                         "boot_restore",
                         if (started) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
                         "开机恢复主页媒体卡片；来源=${mediaCard.installedPackage}；已请求=$started"
+                    )
+                }
+            }
+            val ambient = AmbientRhythmSettings.state(this)
+            if (ambient.enabled) {
+                if (!AmbientRhythmSettings.hasRecordAudioPermission(this)) {
+                    results += "氛围灯律动=缺少录音权限，跳过"
+                    ToolboxDiagnostics.event(
+                        "ambient",
+                        "boot_restore",
+                        DiagnosticResult.FAILURE,
+                        "开机恢复跳过：缺少 RECORD_AUDIO 权限"
+                    )
+                } else {
+                    val started = AmbientRhythmService.start(this)
+                    results += if (started) "氛围灯律动=已请求" else "氛围灯律动=请求失败"
+                    ToolboxDiagnostics.event(
+                        "ambient",
+                        "boot_restore",
+                        if (started) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                        "开机恢复氛围灯律动；已请求=$started"
                     )
                 }
             }

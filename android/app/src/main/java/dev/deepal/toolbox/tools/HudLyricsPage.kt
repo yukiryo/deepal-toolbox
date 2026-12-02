@@ -10,6 +10,7 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.ambient.AmbientRhythmPanel
 import dev.deepal.toolbox.hud.HudDisplayOptions
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.hud.HudLyricSources
@@ -96,6 +97,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var unmatchedCustomInput: InlineInputField? = null
     private var unmatchedSaveJob: Job? = null
     private var mediaCardPanel: MediaCardPanel? = null
+    private var ambientRhythmPanel: AmbientRhythmPanel? = null
     private var lastSnapshot: PageRefreshSnapshot? = null
 
     init {
@@ -111,12 +113,14 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         lastSnapshot = null
         mediaCardPanel?.dispose()
         mediaCardPanel = null
-        // 修正版 M3 两窗格：主窗格按顺序承接 HUD 与主页媒体卡片分组，支持窗格固定 360dp 满高承接状态、歌词与说明。
+        ambientRhythmPanel?.dispose()
+        ambientRhythmPanel = null
+        // 修正版 M3 两窗格：主窗格按顺序承接 HUD、主页媒体卡片与氛围灯音乐律动分组，支持窗格固定 360dp 满高承接状态、歌词与说明。
         // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
-            title = "HUD 歌词桥",
-            subtitle = "读取系统正在播放的音乐元数据，将逐句同步歌词推送到深蓝车机 HUD。",
+            title = "媒体增强",
+            subtitle = "同步歌词到车机 HUD、主页媒体卡片与车机氛围灯音乐律动。",
             focusContent = { focus -> buildSettingsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -164,6 +168,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 pureDisplayOptionView?.collapse()
                 unmatchedDisplayOptionView?.collapse()
+                ambientRhythmPanel?.collapseOptions()
             }
         }
         renderedSourceItems = initialSourceItems
@@ -198,6 +203,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 sourceOptionView?.collapse()
                 unmatchedDisplayOptionView?.collapse()
+                ambientRhythmPanel?.collapseOptions()
             }
         }
         context.addCardInset(displayCard, pureDisplayOptionView!!)
@@ -240,6 +246,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 sourceOptionView?.collapse()
                 pureDisplayOptionView?.collapse()
+                ambientRhythmPanel?.collapseOptions()
             }
         }
         context.addCardInset(displayCard, unmatchedDisplayOptionView!!)
@@ -267,6 +274,26 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         // allow-bare-pane: MediaCardPanel.view 内部已用 CardStyle.FILLED 卡片承托
         focus.addView(
             mediaCard.view,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        val ambientPanel = AmbientRhythmPanel(context, object : AmbientRhythmPanel.Host {
+            override fun showMessage(message: String) = activity.showMessage(message)
+            override fun showError(message: String) = activity.showError(message)
+            override fun requestAudioPermission(onResult: (Boolean) -> Unit) =
+                activity.requestRecordAudioPermission(onResult)
+
+            override fun openAppSettings() = activity.openAppSettings()
+            override fun onOptionExpanded() {
+                sourceOptionView?.collapse()
+                pureDisplayOptionView?.collapse()
+                unmatchedDisplayOptionView?.collapse()
+            }
+        })
+        ambientRhythmPanel = ambientPanel
+        // allow-bare-pane: AmbientRhythmPanel.view 内部已用 CardStyle.FILLED 卡片承托
+        focus.addView(
+            ambientPanel.view,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
@@ -368,7 +395,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 "支持大多数公开系统媒体元数据的音乐播放器；可选自动并发竞速或指定网易云音乐、QQ 音乐、酷狗音乐、LRCLIB（指定来源未命中时自动回退其余来源兜底），支持各源延迟测速与本地缓存。",
                 "若遇到切歌进度滞后，或车机导航、语音短暂抢占后 HUD 歌词停滞不动，可点击「正在播放」里的「刷新」一键重连 HUD 焦点并重搜歌词（弱网时自动保留已有歌词）。",
                 "切歌或正在匹配歌词期间，HUD 不显示占位内容；匹配成功后立即同步显示。",
-                "检测到车机定制 QQ 音乐或蓝牙音乐播放时，工具箱会自动避让，避免与车机原生 HUD 显示冲突。"
+                "检测到车机定制 QQ 音乐或蓝牙音乐播放时，工具箱会自动避让，避免与车机原生 HUD 显示冲突。",
+                "开启「氛围灯音乐律动」后，默认随音量快起快收闪烁、相近色平滑流光，无音源或暂停时自动温和呼吸兜底，通话或原车 QQ 音乐（未开接管）时自动避让并恢复原车灯效。"
             )
         )
     }
@@ -394,6 +422,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         val next = HudGateway.state(activity)
         applyState(next)
         mediaCardPanel?.refresh()
+        ambientRhythmPanel?.refresh()
         val now = SystemClock.elapsedRealtime()
         if (next.enabled && next.notificationAccess && !next.running && now - lastEnsureAt >= 4000) {
             lastEnsureAt = now
@@ -785,6 +814,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         speedTestJob?.cancel()
         refreshJob?.cancel()
         mediaCardPanel?.dispose()
+        ambientRhythmPanel?.dispose()
         scope.cancel(CancellationException("页面已关闭"))
     }
 

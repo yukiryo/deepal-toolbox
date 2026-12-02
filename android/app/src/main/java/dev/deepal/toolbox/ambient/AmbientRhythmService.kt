@@ -1,0 +1,512 @@
+package dev.deepal.toolbox.ambient
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.media.audiofx.Visualizer
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.SystemClock
+import dev.deepal.toolbox.background.ServiceNotifications
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.hud.HudLyricsSettings
+import kotlin.math.min
+
+/**
+ * 氛围灯音乐律动前台服务（specialUse 类型，经 L06 实车验证后台 Visualizer(0) 持续可用且兼容开机恢复）。
+ *
+ * 职责：
+ * - 单线程 50ms 高刷调度：采集全局混音 FFT -> 运行 AmbientRhythmEngine -> 写入车机 C518 氛围灯；
+ * - 无音源或暂停连续 1.8s 自动柔和呼吸兜底；
+ * - 通话/语音焦点及（未开接管时）QQ 音乐自动避让与结束后自动恢复；
+ * - 关闭开关或进入避让时，执行 500ms 平滑淡出归位再恢复原车氛围灯状态。
+ */
+class AmbientRhythmService : Service() {
+
+    private val engine = AmbientRhythmEngine()
+
+    private var workerThread: HandlerThread? = null
+    private var workerHandler: Handler? = null
+    private var tickRunnable: Runnable? = null
+
+    private var visualizer: Visualizer? = null
+    private var visualizerDegradedLogged = false
+    private var lastVisualizerRetryMs = 0L
+
+    private var baseline: C518AmbientClient.BaselineSnapshot? = null
+    private var carHardwareReady = false
+    private var lightOpened = false
+    private var activeYield = AmbientRhythmPolicy.YieldReason.NONE
+    private var lastYieldCheckMs = 0L
+    private var lastRuntimeWriteMs = 0L
+    private var lastOutcomeLogged = ""
+    private var takeOverQqMusic = false
+    private var started = false
+    private var lastBrightSent = -1
+    private var lastColorSent = -1
+
+    override fun onCreate() {
+        super.onCreate()
+        ToolboxDiagnostics.initialize(applicationContext)
+        isRunning = true
+        ServiceNotifications.ensureChannel(
+            this,
+            ServiceNotifications.AMBIENT_CHANNEL,
+            "氛围灯音乐律动",
+            "读取车机音频节拍并驱动氛围灯同步律动"
+        )
+        runCatching {
+            ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, buildNotification())
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            AmbientRhythmSettings.writeEnabled(this, false)
+            ToolboxDiagnostics.event(MODULE, "stop", DiagnosticResult.START, "收到停止氛围灯音乐律动请求")
+            val handler = workerHandler
+            if (handler != null && started) {
+                handler.post {
+                    fadeOutAndRestore("用户关闭律动")
+                    AmbientRhythmSettings.markStopped(applicationContext)
+                    shutdownWorker()
+                    stopSelf()
+                }
+            } else {
+                AmbientRhythmSettings.markStopped(applicationContext)
+                shutdownWorker()
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
+
+        if (!AmbientRhythmSettings.enabled(this)) {
+            shutdownWorker()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (!AmbientRhythmSettings.hasRecordAudioPermission(this)) {
+            val message = "缺少音频节拍权限（录音权限），请先在「媒体增强」页允许后再开启。"
+            AmbientRhythmSettings.writeError(this, message)
+            ToolboxDiagnostics.event(MODULE, "permission", DiagnosticResult.FAILURE, message)
+            shutdownWorker()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_REFRESH_CONFIG && started) {
+            workerHandler?.post { reloadConfigOnWorker() }
+            return START_STICKY
+        }
+
+        ensureStartedOnWorker()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        val handler = workerHandler
+        if (handler != null && started) {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val posted = handler.post {
+                runCatching { fadeOutAndRestore("服务停止") }
+                runCatching { releaseVisualizer() }
+                latch.countDown()
+            }
+            if (posted) {
+                runCatching { latch.await(650L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            }
+        } else {
+            runCatching { releaseVisualizer() }
+        }
+        AmbientRhythmSettings.markStopped(applicationContext)
+        shutdownWorker()
+        ToolboxDiagnostics.event(MODULE, "service", DiagnosticResult.SUCCESS, "氛围灯音乐律动服务结束")
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun ensureStartedOnWorker() {
+        if (started && workerHandler != null) {
+            workerHandler?.post { reloadConfigOnWorker() }
+            return
+        }
+        val thread = HandlerThread("deepal-ambient-rhythm").also { it.start() }
+        val handler = Handler(thread.looper)
+        workerThread = thread
+        workerHandler = handler
+        started = true
+        handler.post { initSessionOnWorker() }
+    }
+
+    private fun initSessionOnWorker() {
+        val state = AmbientRhythmSettings.state(applicationContext)
+        takeOverQqMusic = state.takeOverQqMusic
+        val snap = C518AmbientClient.readBaseline(applicationContext)
+        baseline = snap
+        val nowMs = SystemClock.elapsedRealtime()
+        engine.reset(
+            baseColorValue = snap.baseColor,
+            initialBright = snap.baseBright,
+            style = state.style,
+            brightness = state.brightnessMode,
+            colorTransition = state.colorTransitionMode,
+            fallback = true,
+            nowMs = nowMs
+        )
+        activeYield = AmbientRhythmPolicy.YieldReason.NONE
+        lastYieldCheckMs = 0L
+        lastRuntimeWriteMs = 0L
+        lastOutcomeLogged = ""
+        lastBrightSent = -1
+        lastColorSent = -1
+        visualizerDegradedLogged = false
+        lastVisualizerRetryMs = nowMs
+
+        val initialYield = checkYieldNow()
+        if (initialYield != AmbientRhythmPolicy.YieldReason.NONE) {
+            activeYield = initialYield
+            carHardwareReady = snap.atomAlive || snap.propAlive
+            lightOpened = false
+            writeRuntimeThrottled(nowMs, null, initialYield, force = true)
+            ToolboxDiagnostics.event(
+                MODULE,
+                "yield",
+                DiagnosticResult.SUCCESS,
+                "启动时命中避让：${initialYield.label}"
+            )
+        } else {
+            carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
+            lightOpened = carHardwareReady
+            attachVisualizer()
+        }
+
+        scheduleNextTick(0L)
+    }
+
+    private fun reloadConfigOnWorker() {
+        val state = AmbientRhythmSettings.state(applicationContext)
+        val nowMs = SystemClock.elapsedRealtime()
+        takeOverQqMusic = state.takeOverQqMusic
+        engine.updateConfig(
+            style = state.style,
+            brightness = state.brightnessMode,
+            colorTransition = state.colorTransitionMode,
+            nowMs = nowMs
+        )
+        ToolboxDiagnostics.event(
+            MODULE,
+            "config_applied",
+            DiagnosticResult.SUCCESS,
+            "运行中热更新：风格=${state.style.shortTitle}；亮度=${state.brightnessMode.label}；换色=${state.colorTransitionMode.label}；接管QQ=$takeOverQqMusic"
+        )
+        // 配置变化立即刷一帧反馈
+        writeRuntimeThrottled(nowMs, null, activeYield, force = true)
+    }
+
+    private fun scheduleNextTick(delayMs: Long) {
+        val handler = workerHandler ?: return
+        tickRunnable?.let(handler::removeCallbacks)
+        val task = Runnable { tickOnWorker() }
+        tickRunnable = task
+        handler.postDelayed(task, delayMs.coerceAtLeast(16L))
+    }
+
+    private fun tickOnWorker() {
+        if (!started || !AmbientRhythmSettings.enabled(applicationContext)) {
+            fadeOutAndRestore("开关已关闭")
+            stopSelf()
+            return
+        }
+
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastYieldCheckMs >= YIELD_POLL_MS) {
+            lastYieldCheckMs = nowMs
+            val nextYield = checkYieldNow()
+            if (nextYield != activeYield) {
+                handleYieldTransition(nextYield, nowMs)
+            }
+        }
+
+        if (activeYield != AmbientRhythmPolicy.YieldReason.NONE) {
+            writeRuntimeThrottled(nowMs, null, activeYield, force = false)
+            scheduleNextTick(YIELD_IDLE_TICK_MS)
+            return
+        }
+
+        if (visualizer == null && nowMs - lastVisualizerRetryMs >= VISUALIZER_RETRY_MS) {
+            lastVisualizerRetryMs = nowMs
+            attachVisualizer()
+        }
+
+        val out = engine.nextStep(nowMs)
+        lastBrightSent = out.bright
+        lastColorSent = out.currentColor
+
+        if (lightOpened) {
+            val frameRes = C518AmbientClient.sendRhythmFrame(out.bright, out.colorToSend)
+            if (frameRes.previewOnly) {
+                carHardwareReady = false
+                lightOpened = false
+            }
+        }
+
+        writeRuntimeThrottled(nowMs, out, AmbientRhythmPolicy.YieldReason.NONE, force = false)
+        scheduleNextTick(engine.getRecommendedTickMs().toLong())
+    }
+
+    private fun handleYieldTransition(nextYield: AmbientRhythmPolicy.YieldReason, nowMs: Long) {
+        val previous = activeYield
+        activeYield = nextYield
+        if (nextYield != AmbientRhythmPolicy.YieldReason.NONE) {
+            ToolboxDiagnostics.event(
+                MODULE,
+                "yield",
+                DiagnosticResult.SUCCESS,
+                "进入避让：${nextYield.label}"
+            )
+            fadeOutAndRestore(nextYield.label, steps = 6, intervalMs = 35L)
+            releaseVisualizer()
+            writeRuntimeThrottled(nowMs, null, nextYield, force = true)
+        } else if (previous != AmbientRhythmPolicy.YieldReason.NONE) {
+            ToolboxDiagnostics.event(MODULE, "resume", DiagnosticResult.SUCCESS, "避让结束，重新开启氛围灯律动")
+            val snap = C518AmbientClient.readBaseline(applicationContext)
+            baseline = snap
+            val state = AmbientRhythmSettings.state(applicationContext)
+            engine.reset(
+                baseColorValue = snap.baseColor,
+                initialBright = snap.baseBright,
+                style = state.style,
+                brightness = state.brightnessMode,
+                colorTransition = state.colorTransitionMode,
+                fallback = true,
+                nowMs = nowMs
+            )
+            carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
+            lightOpened = carHardwareReady
+            attachVisualizer()
+            writeRuntimeThrottled(nowMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
+        }
+    }
+
+    private fun fadeOutAndRestore(
+        reason: String,
+        steps: Int = 10,
+        intervalMs: Long = 45L
+    ) {
+        val base = baseline
+        if (lightOpened && base != null) {
+            for (i in 0 until steps) {
+                val out = engine.computeFadeOutStep(i, steps, base.baseBright, base.baseColor)
+                C518AmbientClient.sendRhythmFrame(out.bright, out.colorToSend)
+                if (i < steps - 1) {
+                    runCatching { Thread.sleep(intervalMs) }
+                }
+            }
+            C518AmbientClient.restoreBaseline(base, reason)
+            lightOpened = false
+        }
+    }
+
+    private fun attachVisualizer() {
+        if (visualizer != null) return
+        if (!AmbientRhythmSettings.hasRecordAudioPermission(applicationContext)) return
+        val created = runCatching {
+            val vis = Visualizer(0)
+            vis.enabled = false
+            val sizeRange = Visualizer.getCaptureSizeRange()
+            val maxSize = if (sizeRange.size >= 2) sizeRange[1] else 1024
+            vis.captureSize = min(1024, maxSize)
+            val rate = (Visualizer.getMaxCaptureRate() / 2).coerceIn(8000, 20000)
+            vis.setDataCaptureListener(
+                object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) = Unit
+
+                    override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
+                        if (fft != null && activeYield == AmbientRhythmPolicy.YieldReason.NONE) {
+                            engine.feedFft(fft, SystemClock.elapsedRealtime())
+                        }
+                    }
+                },
+                rate,
+                false,
+                true
+            )
+            vis.enabled = true
+            vis
+        }
+        created.onSuccess { vis ->
+            visualizer = vis
+            if (visualizerDegradedLogged) {
+                visualizerDegradedLogged = false
+                ToolboxDiagnostics.event(MODULE, "visualizer", DiagnosticResult.SUCCESS, "全局混音 Visualizer(0) 重连成功")
+            } else {
+                ToolboxDiagnostics.event(MODULE, "visualizer", DiagnosticResult.SUCCESS, "全局混音 Visualizer(0) 已挂载")
+            }
+        }.onFailure { error ->
+            if (!visualizerDegradedLogged) {
+                visualizerDegradedLogged = true
+                ToolboxDiagnostics.event(
+                    MODULE,
+                    "visualizer",
+                    DiagnosticResult.FAILURE,
+                    "Visualizer(0) 暂不可用，先以柔和兜底运行：${error.javaClass.simpleName}"
+                )
+            }
+        }
+    }
+
+    private fun releaseVisualizer() {
+        val current = visualizer ?: return
+        visualizer = null
+        runCatching { current.enabled = false }
+        runCatching { current.release() }
+    }
+
+    private fun checkYieldNow(): AmbientRhythmPolicy.YieldReason {
+        val audioManager = applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val inCall = audioManager?.let {
+            runCatching { AmbientRhythmPolicy.isCallOrCommAudioMode(it.mode) }.getOrDefault(false)
+        } ?: false
+        if (inCall) return AmbientRhythmPolicy.YieldReason.CALL
+
+        val qqPlaying = if (!takeOverQqMusic && HudLyricsSettings.notificationAccess(applicationContext)) {
+            isNativeQqMusicPlaying()
+        } else {
+            false
+        }
+        return AmbientRhythmPolicy.decideYield(
+            inCall = false,
+            qqMusicPlaying = qqPlaying,
+            takeOverQqMusic = takeOverQqMusic
+        )
+    }
+
+    private fun isNativeQqMusicPlaying(): Boolean = runCatching {
+        val manager = applicationContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+            ?: return false
+        val controllers = manager.getActiveSessions(HudLyricsSettings.listenerComponent(applicationContext))
+        controllers.any { controller ->
+            val pkg = runCatching { controller.packageName }.getOrNull()
+            val state = runCatching { controller.playbackState?.state }.getOrNull()
+            AmbientRhythmPolicy.isQqMusicPackage(pkg) &&
+                (state == PlaybackState.STATE_PLAYING ||
+                    state == PlaybackState.STATE_BUFFERING ||
+                    state == PlaybackState.STATE_CONNECTING)
+        }
+    }.getOrDefault(false)
+
+    private fun writeRuntimeThrottled(
+        nowMs: Long,
+        stepOutput: AmbientRhythmEngine.StepOutput?,
+        yieldReason: AmbientRhythmPolicy.YieldReason,
+        force: Boolean
+    ) {
+        val outcome = when {
+            yieldReason == AmbientRhythmPolicy.YieldReason.CALL -> AmbientRhythmSettings.OUTCOME_YIELD_CALL
+            yieldReason == AmbientRhythmPolicy.YieldReason.QQ_MUSIC -> AmbientRhythmSettings.OUTCOME_YIELD_QQ
+            !carHardwareReady -> AmbientRhythmSettings.OUTCOME_PREVIEW
+            stepOutput?.modeTag == "真声跟拍" -> AmbientRhythmSettings.OUTCOME_ACTIVE
+            else -> AmbientRhythmSettings.OUTCOME_FALLBACK
+        }
+        val outcomeChanged = outcome != lastOutcomeLogged
+        if (!force && !outcomeChanged && nowMs - lastRuntimeWriteMs < RUNTIME_WRITE_INTERVAL_MS) return
+
+        lastRuntimeWriteMs = nowMs
+        if (outcomeChanged) {
+            lastOutcomeLogged = outcome
+            ToolboxDiagnostics.event(
+                MODULE,
+                "state",
+                DiagnosticResult.SUCCESS,
+                "律动状态=$outcome；标签=${stepOutput?.modeTag ?: yieldReason.name}；亮=${stepOutput?.bright ?: lastBrightSent}；色=${stepOutput?.currentColor ?: lastColorSent}"
+            )
+        }
+
+        AmbientRhythmSettings.writeRuntime(
+            context = applicationContext,
+            outcome = outcome,
+            signalTag = stepOutput?.modeTag.orEmpty(),
+            yieldReason = yieldReason.label,
+            error = "",
+            carModel = baseline?.carModelName.orEmpty(),
+            bright = stepOutput?.bright ?: lastBrightSent.coerceAtLeast(0),
+            color = stepOutput?.currentColor ?: lastColorSent.coerceAtLeast(0)
+        )
+    }
+
+    private fun shutdownWorker() {
+        started = false
+        val handler = workerHandler
+        workerHandler = null
+        if (handler != null) {
+            tickRunnable?.let(handler::removeCallbacks)
+        }
+        tickRunnable = null
+        runCatching { releaseVisualizer() }
+        workerThread?.quitSafely()
+        workerThread = null
+    }
+
+    private fun buildNotification() = ServiceNotifications.build(
+        context = this,
+        channel = ServiceNotifications.AMBIENT_CHANNEL,
+        title = "氛围灯音乐律动",
+        text = "正在同步音频节拍驱动氛围灯",
+        stopAction = ACTION_STOP,
+        target = AmbientRhythmService::class.java,
+        notificationId = NOTIFICATION_ID,
+        stopLabel = "停止"
+    )
+
+    companion object {
+        const val ACTION_START = "dev.deepal.toolbox.ambient.START"
+        const val ACTION_REFRESH_CONFIG = "dev.deepal.toolbox.ambient.REFRESH_CONFIG"
+        const val ACTION_STOP = "dev.deepal.toolbox.ambient.STOP"
+
+        private const val MODULE = "ambient"
+        private const val NOTIFICATION_ID = 78
+        private const val YIELD_POLL_MS = 500L
+        private const val YIELD_IDLE_TICK_MS = 500L
+        private const val VISUALIZER_RETRY_MS = 8_000L
+        private const val RUNTIME_WRITE_INTERVAL_MS = 450L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        fun start(context: Context): Boolean = sendAction(context, ACTION_START)
+
+        fun refreshConfig(context: Context): Boolean = sendAction(context, ACTION_REFRESH_CONFIG)
+
+        fun stop(context: Context) {
+            val app = context.applicationContext
+            if (isRunning) {
+                runCatching {
+                    app.startForegroundService(Intent(app, AmbientRhythmService::class.java).setAction(ACTION_STOP))
+                }.onFailure {
+                    runCatching { app.stopService(Intent(app, AmbientRhythmService::class.java)) }
+                }
+            } else {
+                AmbientRhythmSettings.markStopped(app)
+            }
+        }
+
+        private fun sendAction(context: Context, action: String): Boolean = runCatching {
+            val app = context.applicationContext
+            val intent = Intent(app, AmbientRhythmService::class.java).setAction(action)
+            app.startForegroundService(intent)
+            true
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain(MODULE, "service_request", "请求氛围灯服务失败 action=$action", error)
+        }.getOrDefault(false)
+    }
+}

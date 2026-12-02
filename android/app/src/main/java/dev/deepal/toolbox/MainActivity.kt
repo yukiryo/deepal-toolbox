@@ -124,7 +124,7 @@ private val TOOLS = listOf(
     ToolDefinition("split-apk", "修改 APK", "为应用加入分屏兼容或应用内 DPI 工具", R.drawable.ic_split, ::SplitApkPage),
     ToolDefinition("auto-scale", "应用自动缩放", "按应用设置缩放比例，打开时自动生效", R.drawable.ic_text_size, ::AutoScalePage),
     ToolDefinition("force-landscape", "强制锁定横屏", "开启后持续保持横屏，可随时停止", R.drawable.ic_landscape, ::ForceLandscapePage),
-    ToolDefinition("hud-lyrics", "HUD 歌词桥", "把正在播放的音乐同步歌词送到车机 HUD", R.drawable.ic_hud_lyrics, ::HudLyricsPage),
+    ToolDefinition("hud-lyrics", "媒体增强", "同步歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics, ::HudLyricsPage),
     ToolDefinition("adb-install", "安装 APK", "支持 Shizuku 本机安装或 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it) },
     ToolDefinition("background-boot", "后台与开机", "保持后台运行，开机或唤醒后自动恢复功能", R.drawable.ic_background, ::BackgroundBootPage)
 )
@@ -168,6 +168,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingDiagnosticFile: File? = null
     private var pendingApkSelection: DocumentCallback? = null
     private var pendingApkSave: DocumentCallback? = null
+    private var pendingRecordAudioCallback: ((Boolean) -> Unit)? = null
 
     var isExportingDiagnostics: Boolean = false
         private set
@@ -190,6 +191,17 @@ class MainActivity : AppCompatActivity() {
     private val saveApk = registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
         pendingApkSave?.complete(uri)
         pendingApkSave = null
+    }
+    private val requestRecordAudio = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val callback = pendingRecordAudioCallback
+        pendingRecordAudioCallback = null
+        ToolboxDiagnostics.event(
+            "ambient",
+            "permission_result",
+            if (granted) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "RECORD_AUDIO 系统授权回调=$granted"
+        )
+        callback?.invoke(granted)
     }
     private val saveDiagnostics = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val file = pendingDiagnosticFile
@@ -313,6 +325,7 @@ class MainActivity : AppCompatActivity() {
         pendingApkSave?.cancel("页面已关闭")
         pendingApkSelection = null
         pendingApkSave = null
+        pendingRecordAudioCallback = null
         super.onDestroy()
     }
 
@@ -1712,6 +1725,22 @@ class MainActivity : AppCompatActivity() {
         }.onFailure { error ->
             ToolboxDiagnostics.eventChain("background", "app_settings", "打开系统应用设置失败", error)
             showError("此设备没有可用的应用设置入口，请从系统设置中找到深蓝工具箱。")
+        }
+    }
+
+    fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) {
+        if (dev.deepal.toolbox.ambient.AmbientRhythmSettings.hasRecordAudioPermission(this)) {
+            onResult(true)
+            return
+        }
+        pendingRecordAudioCallback = onResult
+        runCatching {
+            ToolboxDiagnostics.event("ambient", "permission_request", DiagnosticResult.START, "拉起系统 RECORD_AUDIO 授权弹窗")
+            requestRecordAudio.launch(android.Manifest.permission.RECORD_AUDIO)
+        }.onFailure { error ->
+            pendingRecordAudioCallback = null
+            ToolboxDiagnostics.eventChain("ambient", "permission_request", "拉起录音权限弹窗失败", error)
+            onResult(false)
         }
     }
 

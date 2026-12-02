@@ -53,7 +53,7 @@ class MediaCardService : Service() {
         }
         val installed = MediaCardSettings.state(this).installedPackage
         if (installed.isBlank()) {
-            MediaCardSettings.writeError(this, "尚未安装卡片来源，请先在「HUD 歌词桥」页安装。")
+            MediaCardSettings.writeError(this, "尚未安装卡片来源，请先在「媒体增强」页安装。")
             shutdown()
             stopSelf()
             return START_NOT_STICKY

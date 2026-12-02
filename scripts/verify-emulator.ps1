@@ -282,7 +282,7 @@ try {
 
     # 7) 装包
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $installText = Invoke-Adb -Arguments @('install', '-r', $ApkPath) -AllowFail
+    $installText = Invoke-DeviceAdb -Arguments @('install', '-r', $ApkPath) -AllowFail
     $sw.Stop()
     if ($installText -notmatch '(?m)^Success' -or $installText -match 'Failure') {
         $hint = ''
