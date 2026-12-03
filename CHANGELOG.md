@@ -2,6 +2,20 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.7.3] - 2026-12-03
+
+### 新增
+- **深蓝工具箱自身新增 L06 车机分屏支持**（`android/app/src/main/AndroidManifest.xml`）：
+  - 在 `<application>` 与 `MainActivity` 中补全 `android:resizeableActivity="true"`，并在 `MainActivity` 下加入 `<meta-data android:name="META_DATA_MULTI_WINDOW_MODE" android:value="1" />`，配合现有 `PanePolicy` 响应式布局，使工具箱自身也可在深蓝 L06 上进入导航分屏。
+
+### 变更
+- 应用版本提升至 `0.7.3 / versionCode 67`。
+
+### 已验证与未验收边界
+- **宿主测试**：全工程 Kotlin JUnit `29` 套共 **210/210** 全部通过（`.\构建.ps1 -Target Tests`，`failures=0`、`errors=0`、`skipped=0`）。
+- **宿主编译与静态核对**：`.\构建.ps1 -Target Android -Configuration release`（含 `:app:lintVitalRelease`）与 `scripts\verify-android.ps1` 全绿，并通过 `aapt2 dump xmltree` 确认 `resizeableActivity=true` 与 `META_DATA_MULTI_WINDOW_MODE=1` 已编入正式包；APK `10,875,864` 字节，SHA256 `332E254BE014562DF38D643240C5AD75A70DEE11CB522495B943D9497224802B`，`versionCode=67`、`versionName=0.7.3`，官方 v2/v3 签名 `CN=Deepal Toolbox`。
+- **L06 实车界定**：工具箱自身分屏效果、`0.7.2` 改包分屏兼容效果与 `0.7.1` 状态徽标居中显示效果待 L06 实车复核。
+
 ## [0.7.2] - 2026-12-03
 
 ### 修复

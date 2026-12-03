@@ -60,14 +60,19 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="深蓝工具箱"
+        android:resizeableActivity="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Deepal">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:resizeableActivity="true"
             android:theme="@style/Theme.Deepal"
             android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|fontScale|uiMode">
+            <meta-data
+                android:name="META_DATA_MULTI_WINDOW_MODE"
+                android:value="1" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
