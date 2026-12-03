@@ -1,7 +1,6 @@
 package dev.deepal.toolbox.ambient
 
 import android.content.Context
-import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import com.google.android.material.button.MaterialButton
@@ -16,6 +15,7 @@ import dev.deepal.toolbox.ui.PageRefreshPolicy
 import dev.deepal.toolbox.ui.PageRefreshSnapshot
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
+import dev.deepal.toolbox.ui.addCardHeader
 import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addSpace
@@ -87,23 +87,8 @@ class AmbientRhythmPanel(
 
     private fun buildCard(): View {
         val content = context.column(16)
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(context.text("氛围灯音乐律动", TextStyles.TitleMedium))
         chip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
-        header.addView(
-            chip,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = context.dp(10f) }
-        )
-        content.addView(
-            header,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        context.addCardHeader(content, "氛围灯音乐律动", chip, titleAppearance = TextStyles.TitleMedium)
         context.addSpace(content, 6)
         content.addView(
             context.text(

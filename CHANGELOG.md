@@ -2,6 +2,24 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.7.1] - 2026-12-03
+
+### 修复
+- **修复全站状态胶囊（「跟拍中」等三字徽标）偶发偏左/偏右及边缘轻微裁切的问题**（`ui/ViewKit.kt`）：
+  - `statusBadge` 显式关闭 `LabelMedium` 自带拉丁字距（`letterSpacing = 0f`）与系统字体额外上下留白（`includeFontPadding = false`），锁定单行居中（`isSingleLine = true`、`maxLines = 1`、`TEXT_ALIGNMENT_CENTER`），并将水平内边距调至 `14dp`、最小高度设为 `28dp`，确保 Android 14 与车机中文字体完整居中不切边。
+  - `updateBadge` 在胶囊文字内容发生变化时主动触发 `requestLayout() / invalidate()`，并跳过抢在重新测量前沿旧中心点执行的 `0.93f` 缩放微弹，保留颜色平滑过渡同时避免换字瞬间视觉偏位。
+- **统一「媒体增强」页卡片标题栏排布**（`ambient/AmbientRhythmPanel.kt`、`mediacard/MediaCardPanel.kt`、`ui/ViewKit.kt`）：
+  - `addCardHeader` 扩展支持自定义标题字号（默认仍为 `TitleLarge`，传 `TitleMedium` 时兼容区块卡片）；「氛围灯音乐律动」与「主页媒体卡片」改为复用 `addCardHeader`，实现标题靠左弹性占宽、状态胶囊靠右留距 `12dp` 对齐，避免高缩放或窄宽下挤压胶囊。
+
+### 变更
+- 应用版本提升至 `0.7.1 / versionCode 65`。
+
+### 已验证与未验收边界
+- **宿主测试**：全工程 Kotlin JUnit `29` 套共 **209/209** 全部通过（`.\构建.ps1 -Target Tests`，`failures=0`、`errors=0`、`skipped=0`，含 `LayoutPanelGuardTest` 通过）。
+- **宿主编译与静态核对**：`.\构建.ps1 -Target Android -Configuration release`（含 `:app:lintVitalRelease`）与 `scripts\verify-android.ps1` 全绿；APK `10,867,140` 字节，SHA256 `838242F814F7AB6FCF3B504D8204E17AB044E3044690892485AFCDBBAA23063F`，`versionCode=65`、`versionName=0.7.1`，官方 v2/v3 签名 `CN=Deepal Toolbox`。
+- **模拟器实测**：MuMu 第 2 实例（`HBN-AL00 / Android 15 API 35 / 2560×1440@1280dpi`，独立 ADB `5041`）自动验收（`.\构建.ps1 -Target Verify`）`12/12` 全绿、0 致命异常；另在 `100%`、`150%`、`200%` 三档界面缩放下实测「媒体增强」页标题栏与状态胶囊（「待启动」「运行中」三字胶囊），逐帧放大审图确认水平/垂直居中、左右留白对称、无裁切且 `FATAL EXCEPTION` 0 条；测后已复位 `1080x1920@280dpi` 并关闭 `5041` 服务。
+- **L06 实车界定**：0.7.0 实车已验证氛围灯律动节奏、避让与还原表现符合预期；**`0.7.1` 修复后的徽标居中显示效果待 L06 实车复核**。
+
 ## [0.7.0] - 2026-12-02
 
 ### 新增

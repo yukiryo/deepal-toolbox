@@ -133,14 +133,22 @@ fun Context.statusBadge(
     tone: BadgeTone = BadgeTone.NEUTRAL
 ): MaterialTextView = MaterialTextView(this).apply {
     setTextAppearance(TextStyles.LabelMedium)
+    // M3 LabelMedium 自带 0.04167 拉丁字距与 explicit lineHeight，在 Android 14 中文字体下叠加 fontPadding 易偏左或右切
+    letterSpacing = 0f
+    includeFontPadding = false
+    isSingleLine = true
+    maxLines = 1
     gravity = Gravity.CENTER
-    setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+    textAlignment = View.TEXT_ALIGNMENT_CENTER
+    minHeight = dp(28f)
+    setPaddingRelative(dp(14f), dp(5f), dp(14f), dp(5f))
     updateBadge(label, tone)
 }
 
 fun MaterialTextView.updateBadge(label: String, tone: BadgeTone) {
     val previous = getTag(R.id.deepal_motion_badge_state) as? Pair<*, *>
     if (previous != null && previous.first == label && previous.second == tone) return
+    val textChanged = previous?.first != label
     setTag(R.id.deepal_motion_badge_state, label to tone)
 
     val targetBg = context.colorOf(tone.bgRes)
@@ -160,6 +168,10 @@ fun MaterialTextView.updateBadge(label: String, tone: BadgeTone) {
         (getTag(R.id.deepal_motion_badge_animator) as? ValueAnimator)?.cancel()
         setTag(R.id.deepal_motion_badge_animator, null)
         text = label
+        if (textChanged) {
+            requestLayout()
+            invalidate()
+        }
         setTextColor(targetFg)
         pill.setColor(targetBg)
         setTag(R.id.deepal_motion_badge_bg_color, targetBg)
@@ -171,6 +183,10 @@ fun MaterialTextView.updateBadge(label: String, tone: BadgeTone) {
     val startFg = (getTag(R.id.deepal_motion_badge_fg_color) as? Int) ?: targetFg
     (getTag(R.id.deepal_motion_badge_animator) as? ValueAnimator)?.cancel()
     text = label
+    if (textChanged) {
+        requestLayout()
+        invalidate()
+    }
     if (startBg != targetBg || startFg != targetFg) {
         val evaluator = ArgbEvaluator()
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -206,14 +222,22 @@ fun MaterialTextView.updateBadge(label: String, tone: BadgeTone) {
         setTag(R.id.deepal_motion_badge_fg_color, targetFg)
     }
     animate().cancel()
-    scaleX = 0.93f
-    scaleY = 0.93f
-    animate()
-        .scaleX(1f)
-        .scaleY(1f)
-        .setDuration(MotionPolicy.DURATION_PRESS_UP_MS)
-        .setInterpolator(ToolboxMotion.SPRING_RELEASE)
-        .start()
+    if (textChanged) {
+        // 文字长度改变时不抢在 measure/layout 前用旧 pivotX 缩放，避免视觉偏移与左右裁切
+        scaleX = 1f
+        scaleY = 1f
+    } else {
+        pivotX = width * 0.5f
+        pivotY = height * 0.5f
+        scaleX = 0.93f
+        scaleY = 0.93f
+        animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(MotionPolicy.DURATION_PRESS_UP_MS)
+            .setInterpolator(ToolboxMotion.SPRING_RELEASE)
+            .start()
+    }
 }
 
 fun Context.iconPlate(
@@ -505,13 +529,18 @@ private fun Context.cardItemGap(card: LinearLayout): Int =
     if (card.childCount == 0) 0 else dp(12f)
 
 /** 卡片或分区标题栏：标题弹性 + 尾部徽章/按钮（行内排布，不是双列面板）。 */
-fun Context.addCardHeader(column: LinearLayout, title: String, trailing: View? = null): LinearLayout {
+fun Context.addCardHeader(
+    column: LinearLayout,
+    title: String,
+    trailing: View? = null,
+    @StyleRes titleAppearance: Int = TextStyles.TitleLarge
+): LinearLayout {
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
     }
     row.addView(
-        text(title, TextStyles.TitleLarge, TextTone.PRIMARY),
+        text(title, titleAppearance, TextTone.PRIMARY),
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     )
     trailing?.let { view ->
@@ -520,7 +549,7 @@ fun Context.addCardHeader(column: LinearLayout, title: String, trailing: View? =
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(8f) }
+            ).apply { marginStart = dp(12f) }
         )
     }
     column.addView(
