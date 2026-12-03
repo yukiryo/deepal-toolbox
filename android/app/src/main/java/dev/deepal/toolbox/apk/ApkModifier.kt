@@ -63,7 +63,19 @@ object ApkModifier {
                     "apk", "inspect", DiagnosticResult.SUCCESS,
                     "清单数量=1 清单大小=${scan.manifestBytes} 条目=${scan.entries}"
                 )
-                val manifest = readManifest(source)
+                val originalManifest = readManifest(source)
+                val beforeInfo = BinaryManifest.read(originalManifest)
+                var manifest = originalManifest
+                var splitChangesCount = 0
+                if (options.enableSplit) {
+                    val split = BinaryManifest.enableL06Split(manifest)
+                    manifest = split.bytes
+                    splitChangesCount = split.changes.size
+                    ToolboxDiagnostics.event(
+                        "apk", "split", DiagnosticResult.SUCCESS,
+                        "分屏清单改写完成 变更项=$splitChangesCount"
+                    )
+                }
                 val payloads = runtimePayloads(appContext, scan, options)
                 ToolboxDiagnostics.event("apk", "sign", DiagnosticResult.START, "使用本机签名身份重写并重签")
                 val signed = try {
@@ -72,6 +84,16 @@ object ApkModifier {
                     ToolboxDiagnostics.eventChain("apk", "sign", "本机重签名失败", error)
                     throw error
                 }
+                val resultManifest = readManifest(staged)
+                val afterInfo = BinaryManifest.read(resultManifest)
+                if (afterInfo.packageName != beforeInfo.packageName ||
+                    afterInfo.activityCount != beforeInfo.activityCount ||
+                    afterInfo.versionCode != beforeInfo.versionCode ||
+                    (options.enableSplit && afterInfo.configuredActivityCount != afterInfo.activityCount) ||
+                    !resultManifest.contentEquals(manifest)
+                ) {
+                    throw IOException("结果检查未通过，已停止保存。原 APK 没有改变。")
+                }
                 ToolboxDiagnostics.event(
                     "apk", "sign", DiagnosticResult.SUCCESS,
                     "本机签名完成 证书=${signed.certificateSha256.take(16)}…"
@@ -79,7 +101,7 @@ object ApkModifier {
                 ToolboxDiagnostics.event(
                     "apk", "rewrite", DiagnosticResult.SUCCESS,
                     "输出条目=${signed.entries} 移除旧签名=${signed.removedSignatures} " +
-                        "分屏兼容=${options.enableSplit} 应用内DPI=${options.dpi ?: "未启用"}"
+                        "分屏兼容=${options.enableSplit}(变更=$splitChangesCount) 应用内DPI=${options.dpi ?: "未启用"}"
                 )
                 writeOutput(appContext, staged, output)
                 val digest = sha256File(staged)

@@ -2,6 +2,21 @@
 
 本文件记录用户可见变化、正式版本基线和交付指纹。正式安装包通过 GitHub Releases 分发，源码提交不保存大体积成品。
 
+## [0.7.2] - 2026-12-03
+
+### 修复
+- **修复「修改 APK → 分屏兼容」未实际写入清单声明的问题**（`apk/BinaryManifest.kt`、`apk/ApkModifier.kt`）：
+  - 对照 `CSharp` 原版补齐二进制 AXML 节点与属性编辑能力（`BinaryManifest.enableL06Split`）：开启「分屏兼容」时为 `<application>` 与所有直属 `<activity>` 写入 `android:resizeableActivity="true"`，并为每个 `<activity>` 补充 `<meta-data android:name="META_DATA_MULTI_WINDOW_MODE" android:value="1" />`（已有同名项且非资源引用时更新为 `1`）；自动拦截拆分安装包（Split APK）。
+  - `ApkModifier` 在重签后回读输出清单，校验包名、Activity 数量及已配置分屏兼容的 Activity 数量，并输出 `ToolboxDiagnostics` 脱敏日志。
+
+### 变更
+- 应用版本提升至 `0.7.2 / versionCode 66`。
+
+### 已验证与未验收边界
+- **宿主测试**：全工程 Kotlin JUnit `29` 套共 **210/210** 全部通过（`.\构建.ps1 -Target Tests`，`failures=0`、`errors=0`、`skipped=0`，含新增 `BinaryManifestTest.enableL06SplitAddsResizableAndMetadataIdempotently`）。
+- **宿主编译与静态核对**：`.\构建.ps1 -Target Android -Configuration release`（含 `:app:lintVitalRelease`）与 `scripts\verify-android.ps1` 全绿；APK `10,875,788` 字节，SHA256 `A8E77C94094244CB4991312EC5F3216F053C5DCC4A8F47D6FAD12D0A145328CB`，`versionCode=66`、`versionName=0.7.2`，官方 v2/v3 签名 `CN=Deepal Toolbox`。
+- **L06 实车界定**：本次修改后的「分屏兼容」改包效果与 `0.7.1` 状态胶囊居中显示效果均待 L06 实车复核。
+
 ## [0.7.1] - 2026-12-03
 
 ### 修复

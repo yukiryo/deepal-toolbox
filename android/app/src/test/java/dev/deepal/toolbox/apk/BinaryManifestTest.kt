@@ -81,4 +81,34 @@ class BinaryManifestTest {
             assertTrue(expected.message.orEmpty().isNotBlank())
         }
     }
+
+    @Test
+    fun enableL06SplitAddsResizableAndMetadataIdempotently() {
+        val before = BinaryManifest.read(manifest)
+        assertFalse(before.isSplitApk)
+        assertEquals(0, before.configuredActivityCount)
+
+        val first = BinaryManifest.enableL06Split(manifest)
+        assertTrue(first.changes.isNotEmpty())
+        assertEquals(first.bytes.size, ByteBuffer.wrap(first.bytes, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+        assertEquals(0x0003, ByteBuffer.wrap(first.bytes, 0, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt())
+
+        val after = BinaryManifest.read(first.bytes)
+        assertEquals(before.packageName, after.packageName)
+        assertEquals(before.versionName, after.versionName)
+        assertEquals(before.versionCode, after.versionCode)
+        assertEquals(before.activityCount, after.activityCount)
+        assertEquals(before.activityCount, after.configuredActivityCount)
+
+        // 幂等：再次执行不应产生新改动，输出字节保持一致。
+        val second = BinaryManifest.enableL06Split(first.bytes)
+        assertTrue(second.changes.isEmpty())
+        assertArrayEquals(first.bytes, second.bytes)
+
+        // 改写分屏后再改包名，分屏配置与包名应同时保留。
+        val renamed = BinaryManifest.setPackageName(first.bytes, "com.demo.split")
+        val renamedInfo = BinaryManifest.read(renamed)
+        assertEquals("com.demo.split", renamedInfo.packageName)
+        assertEquals(before.activityCount, renamedInfo.configuredActivityCount)
+    }
 }

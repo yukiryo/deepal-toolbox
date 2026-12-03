@@ -8,14 +8,22 @@ import java.nio.charset.CodingErrorAction
 /** Android 二进制清单（AXML）格式错误。 */
 class BinaryManifestException(message: String, cause: Throwable? = null) : IllegalArgumentException(message, cause)
 
-/** 与 C# 版 `ManifestInfo` 一致的只读摘要；DPI/分屏字段留到阶段 2 再加入。 */
+/** Android 二进制清单（AXML）只读摘要，含分屏兼容状态与 Split APK 判定。 */
 data class ManifestInfo(
     val packageName: String,
     val versionName: String,
     val versionCode: Long,
     val activityCount: Int,
     val providerAuthorities: List<String> = emptyList(),
-    val launcherActivityCount: Int = 0
+    val launcherActivityCount: Int = 0,
+    val isSplitApk: Boolean = false,
+    val configuredActivityCount: Int = 0
+)
+
+/** 二进制清单改写结果：输出字节与可读变更摘要。 */
+data class ManifestPatchResult(
+    val bytes: ByteArray,
+    val changes: List<String>
 )
 
 /**
@@ -24,11 +32,94 @@ data class ManifestInfo(
  */
 object BinaryManifest {
     private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+    private const val SPLIT_METADATA = "META_DATA_MULTI_WINDOW_MODE"
+    private const val NAME_ID = 0x01010003L
+    private const val VALUE_ID = 0x01010024L
+    private const val RESIZABLE_ID = 0x010104f6L
     private const val MISSING = 0xFFFF_FFFFL
     private const val MAX_MANIFEST = 32 * 1024 * 1024
     private val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
     fun read(bytes: ByteArray): ManifestInfo = describe(Document.parse(bytes))
+
+    /**
+     * 为深蓝 L06 车机导航分屏写入兼容声明：
+     * 1. 为 `application` 与所有直属 `activity` 声明 `android:resizeableActivity="true"`；
+     * 2. 为所有直属 `activity` 补充 `<meta-data android:name="META_DATA_MULTI_WINDOW_MODE" android:value="1" />`。
+     */
+    fun enableL06Split(bytes: ByteArray): ManifestPatchResult {
+        val document = Document.parse(bytes)
+        val info = describe(document)
+        if (info.isSplitApk) {
+            throw bad("这是拆分安装包（split APK），请使用包含完整程序的独立 APK。")
+        }
+        if (info.activityCount == 0) throw bad("安装包没有可配置的 Activity 页面。")
+        val changes = ArrayList<String>()
+        val app = document.nodes.singleOrNull { it.name == "application" && it.parent?.name == "manifest" }
+            ?: throw bad("安装包清单缺少 application 节点。")
+        val activities = document.nodes.filter { it.name == "activity" && it.parent === app }
+        // activity-alias 继承目标 Activity 的配置，只改写实际 activity。
+        val needsChanges = !isTrue(app.attribute("resizeableActivity", ANDROID_NS)) || activities.any { activity ->
+            !isTrue(activity.attribute("resizeableActivity", ANDROID_NS)) || !metadataConfigured(activity)
+        }
+        if (!needsChanges) return ManifestPatchResult(bytes.copyOf(), emptyList())
+
+        val android = document.findString(ANDROID_NS)
+        if (android < 0 || !document.hasAndroidNamespace) {
+            throw bad("清单缺少标准 Android 命名空间，无法安全修改。")
+        }
+        val androidIndex = android.toLong()
+        val nameIndex = document.resourceString("name", NAME_ID)
+        val valueIndex = document.resourceString("value", VALUE_ID)
+        val resizeIndex = document.resourceString("resizeableActivity", RESIZABLE_ID)
+        val metadataTag = document.string("meta-data")
+        val metadataValue = document.string(SPLIT_METADATA)
+
+        fun setResizable(node: Node, label: String) {
+            if (isTrue(node.attribute("resizeableActivity", ANDROID_NS))) return
+            node.setAttribute(androidIndex, resizeIndex, 0x12, MISSING)
+            changes.add("$label：允许调整页面大小")
+        }
+
+        setResizable(app, "application")
+        for (activity in activities) {
+            val label = activity.attribute("name", ANDROID_NS)?.text ?: "（未命名 Activity）"
+            setResizable(activity, label)
+            val metadata = activity.children.filter {
+                it.name == "meta-data" && it.attribute("name", ANDROID_NS)?.text == SPLIT_METADATA
+            }
+            if (metadata.size > 1) throw bad("页面 $label 存在重复分屏配置，无法安全修改。")
+            if (metadata.size == 1) {
+                if (metadataConfigured(activity)) continue
+                if (metadata[0].attribute("resource", ANDROID_NS) != null) {
+                    throw bad("页面 $label 的分屏配置使用资源引用，无法安全替换。")
+                }
+                metadata[0].setAttribute(androidIndex, valueIndex, 0x10, 1L)
+                changes.add("$label：分屏兼容标记设为 1")
+            } else {
+                val addition = newMetadata(
+                    ns = androidIndex,
+                    tag = metadataTag,
+                    name = nameIndex,
+                    value = valueIndex,
+                    key = metadataValue,
+                    line = activity.lineNumber
+                )
+                document.insertAfter(activity, addition)
+                changes.add("$label：添加分屏兼容标记")
+            }
+        }
+
+        val result = document.serialize()
+        val verified = describe(Document.parse(result))
+        if (verified.packageName != info.packageName ||
+            verified.activityCount != info.activityCount ||
+            verified.configuredActivityCount != verified.activityCount
+        ) {
+            throw bad("修改后的清单验证失败，已停止制作。")
+        }
+        return ManifestPatchResult(result, changes.toList())
+    }
 
     /**
      * 只改写根节点 `package` 属性指向的字符串，其他属性和节点保持原样。
@@ -92,14 +183,79 @@ object BinaryManifest {
         val low = root.attribute("versionCode", ANDROID_NS)
         val high = root.attribute("versionCodeMajor", ANDROID_NS)
         val versionCode = (low?.data ?: 0L) or ((high?.data ?: 0L) shl 32)
+        val configured = activities.count { activity ->
+            metadataConfigured(activity) && (isTrue(activity.attribute("resizeableActivity", ANDROID_NS)) ||
+                (activity.attribute("resizeableActivity", ANDROID_NS) == null &&
+                    isTrue(application.attribute("resizeableActivity", ANDROID_NS))))
+        }
+        val isSplit = root.attribute("split") != null ||
+            root.attribute("configForSplit", ANDROID_NS) != null ||
+            isTrue(root.attribute("isSplitRequired", ANDROID_NS)) ||
+            !root.attribute("requiredSplitTypes", ANDROID_NS)?.text.isNullOrBlank() ||
+            root.attribute("isFeatureSplit", ANDROID_NS)?.let { isTrue(it) } == true ||
+            root.children.any { it.name == "uses-split" } ||
+            application.children.any {
+                it.name == "meta-data" &&
+                    it.attribute("name", ANDROID_NS)?.text == "com.android.vending.splits.required" &&
+                    isTrue(it.attribute("value", ANDROID_NS))
+            }
         return ManifestInfo(
             packageName = packageName,
             versionName = root.attribute("versionName", ANDROID_NS)?.text ?: "未知",
             versionCode = versionCode,
             activityCount = activities.size,
             providerAuthorities = providerAuthorities,
-            launcherActivityCount = launcherActivities
+            launcherActivityCount = launcherActivities,
+            isSplitApk = isSplit,
+            configuredActivityCount = configured
         )
+    }
+
+    private fun isTrue(attribute: Attr?): Boolean = attribute != null &&
+        ((attribute.type == 0x12 && attribute.data != 0L) || attribute.text == "true")
+
+    private fun metadataConfigured(node: Node): Boolean {
+        val entries = node.children.filter {
+            it.name == "meta-data" && it.attribute("name", ANDROID_NS)?.text == SPLIT_METADATA
+        }
+        return entries.size == 1 && entries[0].attribute("value", ANDROID_NS)?.let {
+            (it.type == 0x10 || it.type == 0x11) && it.data == 1L
+        } == true
+    }
+
+    private fun newMetadata(ns: Long, tag: Long, name: Long, value: Long, key: Long, line: Long): List<ByteArray> {
+        val start = ByteArray(76)
+        w16(start, 0, 0x0102)
+        w16(start, 2, 16)
+        w32(start, 4, start.size.toLong())
+        w32(start, 8, line)
+        w32(start, 12, MISSING)
+        w32(start, 16, MISSING)
+        w32(start, 20, tag)
+        w16(start, 24, 20)
+        w16(start, 26, 20)
+        w16(start, 28, 2)
+        writeAttr(start, 36, ns, name, 0x03, key)
+        writeAttr(start, 56, ns, value, 0x10, 1L)
+        val end = ByteArray(24)
+        w16(end, 0, 0x0103)
+        w16(end, 2, 16)
+        w32(end, 4, 24L)
+        w32(end, 8, line)
+        w32(end, 12, MISSING)
+        w32(end, 16, MISSING)
+        w32(end, 20, tag)
+        return listOf(start, end)
+    }
+
+    private fun writeAttr(data: ByteArray, at: Int, ns: Long, name: Long, type: Int, value: Long) {
+        w32(data, at, ns)
+        w32(data, at + 4, name)
+        w32(data, at + 8, MISSING)
+        w16(data, at + 12, 8)
+        data[at + 14] = 0
+        data[at + 15] = type.toByte()
+        w32(data, at + 16, value)
     }
 
     private class Attr(
@@ -120,6 +276,8 @@ object BinaryManifest {
     ) {
         val children = ArrayList<Node>()
         val attributes = ArrayList<Attr>()
+        val lineNumber: Long
+            get() = u32(chunk, 8)
 
         fun attribute(name: String, namespace: String? = null): Attr? =
             attributes.firstOrNull { it.name == name && it.namespace == namespace }
@@ -166,16 +324,56 @@ object BinaryManifest {
             w32(chunk, attribute.offset + 16, index)
             readAttributes()
         }
+
+        fun setAttribute(ns: Long, name: Long, type: Int, value: Long) {
+            val textName = document.getString(name)
+            val existing = attribute(textName, if (ns == MISSING) null else document.getString(ns))
+            if (existing != null) {
+                writeAttr(chunk, existing.offset, ns, name, type, value)
+                readAttributes()
+                return
+            }
+            val header = u16(chunk, 2)
+            val start = header + u16(chunk, header + 8)
+            val count = u16(chunk, header + 12)
+            var insertIndex = count
+            val targetResourceId = document.resourceId(name)
+            for (index in 0 until count) {
+                val currentName = u32(chunk, start + index * 20 + 4)
+                if (document.resourceId(currentName) > targetResourceId) {
+                    insertIndex = index
+                    break
+                }
+            }
+            val at = start + insertIndex * 20
+            val changed = ByteArray(chunk.size + 20)
+            chunk.copyInto(changed, 0, 0, at)
+            chunk.copyInto(changed, at + 20, at, chunk.size)
+            writeAttr(changed, at, ns, name, type, value)
+            w32(changed, 4, changed.size.toLong())
+            w16(changed, header + 12, count + 1)
+            for (field in intArrayOf(header + 14, header + 16, header + 18)) {
+                val index = u16(changed, field)
+                if (index > insertIndex) w16(changed, field, index + 1)
+            }
+            document.replaceChunk(chunk, changed)
+            chunk = changed
+            readAttributes()
+        }
     }
 
     private class Document {
         val chunks = ArrayList<ByteArray>()
         val strings = ArrayList<String>()
+        val resourceIds = ArrayList<Long>()
         val nodes = ArrayList<Node>()
+        var hasAndroidNamespace = false
+            private set
         private var header = ByteArray(0)
         private var pool = ByteArray(0)
+        private var map: ByteArray? = null
         private var originalStringCount = 0
-        private var resourceIdCount = 0
+        private var resourceIdsDirty = false
         private var hasMap = false
 
         val root: Node
@@ -185,15 +383,54 @@ object BinaryManifest {
         fun getString(index: Long): String =
             if (index < strings.size) strings[index.toInt()] else throw bad("清单字符串引用超出范围。")
 
+        fun findString(text: String): Int = strings.indexOf(text)
+
         fun string(text: String): Long {
-            val existing = strings.indexOf(text)
+            val existing = findString(text)
             if (existing >= 0) return existing.toLong()
             strings.add(text)
             return (strings.size - 1).toLong()
         }
 
+        fun resourceId(index: Long): Long =
+            if (index in 0 until resourceIds.size) resourceIds[index.toInt()] else 0L
+
+        fun resourceString(text: String, id: Long): Long {
+            for (index in strings.indices) {
+                if (strings[index] == text && resourceId(index.toLong()) == id) return index.toLong()
+            }
+            // 同名字符串可以合法存在，保留原有索引含义，只在末尾追加新项。
+            val index = strings.size
+            strings.add(text)
+            while (resourceIds.size <= index) resourceIds.add(0L)
+            resourceIds[index] = id
+            resourceIdsDirty = true
+            return index.toLong()
+        }
+
+        fun insertAfter(parent: Node, addition: List<ByteArray>) {
+            val index = chunks.indexOfFirst { it === parent.chunk }
+            if (index < 0) throw bad("Android 清单节点位置异常。")
+            chunks.addAll(index + 1, addition)
+        }
+
         fun serialize(): ByteArray {
             if (strings.size != originalStringCount) replaceChunk(pool, buildPool())
+            if (resourceIdsDirty) {
+                val mapChunk = ByteArray(8 + resourceIds.size * 4)
+                w16(mapChunk, 0, 0x0180)
+                w16(mapChunk, 2, 8)
+                w32(mapChunk, 4, mapChunk.size.toLong())
+                for (index in resourceIds.indices) w32(mapChunk, 8 + index * 4, resourceIds[index])
+                val currentMap = map
+                if (currentMap != null) {
+                    replaceChunk(currentMap, mapChunk)
+                } else {
+                    val poolIndex = chunks.indexOfFirst { u16(it, 0) == 0x0001 }
+                    chunks.add(poolIndex + 1, mapChunk)
+                }
+                map = mapChunk
+            }
             val length = header.size + chunks.sumOf { it.size }
             val result = ByteArray(length)
             header.copyInto(result, 0)
@@ -206,7 +443,7 @@ object BinaryManifest {
             return result
         }
 
-        private fun replaceChunk(before: ByteArray, after: ByteArray) {
+        fun replaceChunk(before: ByteArray, after: ByteArray) {
             val index = chunks.indexOfFirst { it === before }
             if (index < 0) throw bad("Android 清单字符串池位置异常。")
             chunks[index] = after
@@ -331,11 +568,18 @@ object BinaryManifest {
                                 throw bad("清单资源映射格式不受支持。")
                             }
                             document.hasMap = true
-                            document.resourceIdCount = (size - header) / 4
+                            document.map = chunk
+                            var at = header
+                            while (at < size) {
+                                document.resourceIds.add(u32(chunk, at))
+                                at += 4
+                            }
                         }
                         0x0100 -> {
                             if (header < 16 || size < header + 8) throw bad("清单命名空间格式损坏。")
-                            document.getString(u32(chunk, header + 4))
+                            if (document.getString(u32(chunk, header + 4)) == ANDROID_NS) {
+                                document.hasAndroidNamespace = true
+                            }
                         }
                         0x0102 -> {
                             if (header < 16 || size < header + 20 || document.pool.isEmpty()) {
@@ -368,7 +612,7 @@ object BinaryManifest {
                     offset += size
                 }
                 if (stack.isNotEmpty() || document.pool.isEmpty() || document.nodes.isEmpty() ||
-                    document.resourceIdCount > document.strings.size
+                    document.resourceIds.size > document.strings.size
                 ) throw bad("Android 清单结构不完整。")
                 if (document.nodes.count { it.parent == null } != 1) throw bad("Android 清单根节点数量异常。")
                 return document
