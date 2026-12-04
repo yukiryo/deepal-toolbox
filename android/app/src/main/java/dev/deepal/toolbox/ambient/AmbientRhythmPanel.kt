@@ -17,6 +17,7 @@ import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.addCardHeader
 import dev.deepal.toolbox.ui.addCardInset
+import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
@@ -103,21 +104,13 @@ class AmbientRhythmPanel(
             onToggle(value)
         }.apply { contentDescription = "开启或关闭氛围灯音乐律动" }
         context.addListRow(content, "开启氛围灯音乐律动", trailing = toggle)
-
-        qqTakeOverToggle = context.materialSwitch("", state.takeOverQqMusic) { value ->
-            onToggleQqTakeOver(value)
-        }.apply { contentDescription = "切换是否接管车机 QQ 音乐氛围灯" }
-        context.addListRow(
-            content,
-            "接管 QQ 音乐",
-            subtitle = "默认避让原车 QQ 音乐；开启时建议关闭原厂律动防冲突",
-            trailing = qqTakeOverToggle
-        )
+        context.addDivider(content, verticalMarginDp = 8)
+        context.addCardInset(content, context.text("灯光效果", TextStyles.TitleSmall, TextTone.ACCENT))
 
         val styles = AmbientRhythmEngine.Style.entries
         styleOptionView = ExpandableOptionView(context).apply {
             contentDescription = "选择氛围灯律动风格"
-            setHeaderText("律动风格：${state.style.shortTitle}")
+            setHeaderText(state.style.shortTitle)
             setItems(
                 styles.map { "${it.shortTitle} · ${it.description.substringAfter("：")}" },
                 styles.indexOf(state.style)
@@ -131,12 +124,13 @@ class AmbientRhythmPanel(
                 host.onOptionExpanded()
             }
         }
+        context.addCardInset(content, context.text("律动风格", TextStyles.TitleSmall, TextTone.SECONDARY))
         context.addCardInset(content, styleOptionView!!)
 
         val brightnessModes = AmbientRhythmEngine.BrightnessMode.entries
         brightnessOptionView = ExpandableOptionView(context).apply {
             contentDescription = "选择氛围灯亮度方式"
-            setHeaderText("亮度方式：${state.brightnessMode.label}")
+            setHeaderText(state.brightnessMode.label)
             setItems(
                 brightnessModes.map { it.summaryLabel },
                 brightnessModes.indexOf(state.brightnessMode)
@@ -150,12 +144,13 @@ class AmbientRhythmPanel(
                 host.onOptionExpanded()
             }
         }
+        context.addCardInset(content, context.text("亮度方式", TextStyles.TitleSmall, TextTone.SECONDARY))
         context.addCardInset(content, brightnessOptionView!!)
 
         val colorModes = AmbientRhythmEngine.ColorTransitionMode.entries
         colorOptionView = ExpandableOptionView(context).apply {
             contentDescription = "选择氛围灯换色过渡"
-            setHeaderText("换色过渡：${state.colorTransitionMode.label}")
+            setHeaderText(state.colorTransitionMode.label)
             setItems(
                 colorModes.map { it.summaryLabel },
                 colorModes.indexOf(state.colorTransitionMode)
@@ -169,7 +164,20 @@ class AmbientRhythmPanel(
                 host.onOptionExpanded()
             }
         }
+        context.addCardInset(content, context.text("换色过渡", TextStyles.TitleSmall, TextTone.SECONDARY))
         context.addCardInset(content, colorOptionView!!)
+
+        context.addDivider(content, verticalMarginDp = 8)
+        context.addCardInset(content, context.text("播放控制", TextStyles.TitleSmall, TextTone.ACCENT))
+        qqTakeOverToggle = context.materialSwitch("", state.takeOverQqMusic) { value ->
+            onToggleQqTakeOver(value)
+        }.apply { contentDescription = "切换是否接管车机 QQ 音乐氛围灯" }
+        context.addListRow(
+            content,
+            "接管 QQ 音乐",
+            subtitle = "默认避让原车 QQ 音乐；开启时建议关闭原厂律动防冲突",
+            trailing = qqTakeOverToggle
+        )
 
         grantPermissionButton = context.button("允许音频节拍权限（录音权限）", style = ButtonStyle.FILLED) {
             requestPermissionAndStartIfNeeded(autoEnableOnGrant = false)
@@ -210,13 +218,13 @@ class AmbientRhythmPanel(
             updating = false
         }
 
-        styleOptionView?.setHeaderText("律动风格：${state.style.shortTitle}")
+        styleOptionView?.setHeaderText(state.style.shortTitle)
         styleOptionView?.setSelectedIndex(AmbientRhythmEngine.Style.entries.indexOf(state.style))
 
-        brightnessOptionView?.setHeaderText("亮度方式：${state.brightnessMode.label}")
+        brightnessOptionView?.setHeaderText(state.brightnessMode.label)
         brightnessOptionView?.setSelectedIndex(AmbientRhythmEngine.BrightnessMode.entries.indexOf(state.brightnessMode))
 
-        colorOptionView?.setHeaderText("换色过渡：${state.colorTransitionMode.label}")
+        colorOptionView?.setHeaderText(state.colorTransitionMode.label)
         colorOptionView?.setSelectedIndex(AmbientRhythmEngine.ColorTransitionMode.entries.indexOf(state.colorTransitionMode))
 
         grantPermissionButton?.setVisibilityAnimated(!hasPerm)
@@ -245,7 +253,11 @@ class AmbientRhythmPanel(
                 serviceRunning = AmbientRhythmService.isRunning
             )
             statusView?.let {
-                if (decision.animate) it.setTextAnimated(nextText) else it.setTextImmediate(nextText)
+                if (decision.animate) {
+                    it.setTextAnimated(nextText)
+                } else {
+                    it.setTextImmediate(nextText)
+                }
             }
         }
         val showErr = state.lastError.isNotBlank() && state.lastOutcome == AmbientRhythmSettings.OUTCOME_ERROR
