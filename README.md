@@ -2,7 +2,7 @@
 
 深蓝工具箱是专为深蓝 L06 车机打造的原生实用工具箱，采用 Kotlin 与原生 Android 组件开发，运行轻量、流畅。专注于解决车机大屏上第三方应用的比例适配、横竖屏兼容、HUD 抬头显示歌词联动以及本地应用安装管理等日常痛点。
 
-- **当前版本**：Android `0.8.0 / versionCode 69`（主分支 `Kotlin`，APK 内 DPI 组件 `0.3.3`）。
+- **当前版本**：Android `0.8.0 / versionCode 69`（APK 内 DPI 组件 `0.3.3`）。
 
 ---
 
@@ -88,7 +88,7 @@
 
 ## 源码与构建
 
-本项目使用原生 Android (Kotlin + Material 3) 开发，构建依赖项目外 SDK 与 Gradle 缓存。
+本项目使用原生 Android（Kotlin + Material 3）开发。构建需要 JDK 21、Android SDK 36、Gradle 8.9 和可访问 Maven Central/Google Maven 的网络环境。构建脚本默认读取源码目录同级的工具缓存；也可将 `DEEPAL_TOOLBOX_CACHE` 环境变量设为缓存目录。依赖、源码和第三方许可均随公开源码保留。正式发布包需要发行者自行提供官方签名资料，签名文件不得加入公开源码。
 
 ```powershell
 # 编译 Release 安装包
@@ -100,3 +100,5 @@
 # 清理构建缓存
 .\构建.ps1 -Target Clean
 ```
+
+第三方组件的许可和来源记录见 [`android/app/src/main/assets/licenses`](android/app/src/main/assets/licenses)。

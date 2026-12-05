@@ -41,10 +41,19 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$cacheRoot = Join-Path (Split-Path $projectRoot -Parent) 'L06-build-cache'
+$cacheRoot = if ($env:DEEPAL_TOOLBOX_CACHE) {
+    [IO.Path]::GetFullPath($env:DEEPAL_TOOLBOX_CACHE)
+} else {
+    Join-Path (Split-Path $projectRoot -Parent) 'L06-build-cache'
+}
 $script:AdbPath = Join-Path $cacheRoot 'tools\android-sdk\platform-tools\adb.exe'
-$script:MuMuPath = '<MUMU_MANAGER>'
-if ($env:MUMU_MANAGER) { $script:MuMuPath = $env:MUMU_MANAGER }
+$script:MuMuPath = if ($env:MUMU_MANAGER) {
+    $env:MUMU_MANAGER
+} elseif ($env:ProgramFiles) {
+    Join-Path $env:ProgramFiles 'Netease\MuMu\nx_main\MuMuManager.exe'
+} else {
+    Join-Path 'C:\Program Files' 'Netease\MuMu\nx_main\MuMuManager.exe'
+}
 $script:AdbServerPort = 5041
 $script:TargetSize = '1440x2560'
 $script:TargetDensity = 1280

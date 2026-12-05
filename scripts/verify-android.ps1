@@ -16,7 +16,11 @@ function Get-Sha256Hex([string]$Path) {
     finally { $stream.Dispose() }
 }
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$cacheRoot = Join-Path (Split-Path $projectRoot -Parent) 'L06-build-cache'
+$cacheRoot = if ($env:DEEPAL_TOOLBOX_CACHE) {
+    [IO.Path]::GetFullPath($env:DEEPAL_TOOLBOX_CACHE)
+} else {
+    Join-Path (Split-Path $projectRoot -Parent) 'L06-build-cache'
+}
 $javaSdk = Join-Path $cacheRoot 'tools\jdk-21'
 if ((-not $env:JAVA_HOME) -or (-not (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\java.exe')))) {
     $env:JAVA_HOME = $javaSdk

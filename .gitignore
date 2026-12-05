@@ -73,6 +73,18 @@ outputs/*.aab
 outputs/*.zip
 outputs/*.7z
 
+# Local maintenance notes are kept outside the public source package.
+/AGENTS.md
+/项目交接.md
+/docs/维护说明.md
+/docs/发布记录.md
+/docs/交接台账.md
+/docs/GitHub版本管理.md
+/docs/HUD歌词适配交接.md
+/docs/releases/v0.4.19.md
+/docs/releases/v0.4.20.md
+/docs/releases/v0.4.21.md
+
 # OS/editor files
 .DS_Store
 Thumbs.db

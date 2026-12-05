@@ -9,7 +9,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
-$cacheRoot = Join-Path (Split-Path $projectRoot -Parent) 'L06-build-cache'
+$cacheRoot = if ($env:DEEPAL_TOOLBOX_CACHE) {
+    [IO.Path]::GetFullPath($env:DEEPAL_TOOLBOX_CACHE)
+} else {
+    Join-Path (Split-Path $projectRoot -Parent) 'L06-build-cache'
+}
 $javaSdk = Join-Path $cacheRoot 'tools\jdk-21'
 $androidSdk = Join-Path $cacheRoot 'tools\android-sdk'
 $gradle = Join-Path $cacheRoot 'tools\gradle-8.9\bin\gradle.bat'
@@ -17,7 +21,7 @@ $gradleHome = Join-Path $cacheRoot 'gradle-user-home'
 $requiredTools = @($javaSdk, $androidSdk)
 if (-not ($Target -eq 'Verify' -and $VerifyApkSource -eq 'Outputs')) { $requiredTools += $gradle }
 foreach ($required in $requiredTools) {
-    if (-not (Test-Path -LiteralPath $required)) { throw ("构建工具缺失：" + $required + "。请先阅读 docs\维护说明.md。") }
+    if (-not (Test-Path -LiteralPath $required)) { throw ("构建工具缺失：" + $required + "。请先阅读 README.md 中的构建说明。") }
 }
 $env:JAVA_HOME = $javaSdk
 $env:ANDROID_HOME = $androidSdk
