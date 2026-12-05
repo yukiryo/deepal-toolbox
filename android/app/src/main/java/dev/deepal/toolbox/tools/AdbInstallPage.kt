@@ -1,17 +1,31 @@
 package dev.deepal.toolbox.tools
 
 import android.net.Uri
+import android.os.Build
 import android.text.InputType
 import android.view.View
 import android.widget.LinearLayout
+import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textview.MaterialTextView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
+import android.view.autofill.AutofillManager
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.adb.AdbGateway
+import dev.deepal.toolbox.adb.AdbEndpoint
+import dev.deepal.toolbox.adb.AdbInstaller
+import dev.deepal.toolbox.adb.AdbDiscoveryScopePolicy
+import dev.deepal.toolbox.adb.AdbMode
+import dev.deepal.toolbox.adb.AdbPairingEntryPolicy
+import dev.deepal.toolbox.adb.AdbServiceKind
+import dev.deepal.toolbox.adb.AdbUpdateCancellation
+import dev.deepal.toolbox.adb.AdbUpdateCancellationPort
+import dev.deepal.toolbox.adb.AdbVerificationRequiredException
+import dev.deepal.toolbox.adb.AdbVerificationInputPolicy
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.installer.ApkInstaller
 import dev.deepal.toolbox.shizuku.ShizukuGateway
@@ -27,12 +41,13 @@ import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.addSupportingNotice
 import dev.deepal.toolbox.ui.addSupportingSection
 import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.cappedScroll
 import dev.deepal.toolbox.ui.cardColumn
-import dev.deepal.toolbox.ui.checkBox
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.logResult
+import dev.deepal.toolbox.ui.materialSwitch
 import dev.deepal.toolbox.ui.paneCardHost
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
@@ -49,8 +64,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import rikka.shizuku.Shizuku
 
 class AdbInstallPage(
@@ -64,11 +83,16 @@ class AdbInstallPage(
     override lateinit var view: View
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val adbInstaller by lazy { AdbInstaller(activity) }
     private var installJob: Job? = null
+    private var adbJob: Job? = null
     private var disposed = false
     private var selectedApk: Uri? = null
     private var localDestination = true
     private var modeCompatible = false
+    private var allConnectedNetworks = false
+    private var selectedEndpoint: AdbEndpoint? = null
+    private var candidateEndpoints = emptyList<AdbEndpoint>()
     private var showNetworkResults = false
     private var statusText = "选择 APK，确认安装目标后开始安装。"
     private var fileText = "尚未选择 APK"
@@ -76,7 +100,6 @@ class AdbInstallPage(
     private var connectionPort = "5555"
     private var pairingHost = ""
     private var pairingPort = ""
-    private var applyFlag = true
     private var shizukuChip: MaterialTextView? = null
     private var shizukuInfo: MaterialTextView? = null
     private var shizukuSection: LinearLayout? = null
@@ -100,8 +123,9 @@ class AdbInstallPage(
     private var connectionPortInput: TextInputEditText? = null
     private var pairingHostInput: TextInputEditText? = null
     private var pairingPortInput: TextInputEditText? = null
-    private var passwordInput: TextInputEditText? = null
-    private var flag: MaterialCheckBox? = null
+    private var allNetworksSwitch: MaterialSwitch? = null
+    private var pairingDialog: AlertDialog? = null
+    private var settingSelectedCandidate = false
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         scope.launch {
             if (!disposed) updateControls()
@@ -168,18 +192,6 @@ class AdbInstallPage(
         context.addCardInset(packageCard, choose!!)
         fileInfo = context.text(fileText, TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
         context.addCardInset(packageCard, fileInfo!!)
-        l06Options = context.cardColumn()
-        l06Options?.let { options ->
-            passwordInput = context.input(options, "L06 密码（可选，仅本次使用）", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) { }
-            flag = context.checkBox("写入 L06 安装标记", applyFlag) { applyFlag = it }
-            options.addView(flag)
-            context.addCardInset(
-                options,
-                context.text("启用后会先执行 setprop vecentek.model 1，再安装应用。标准 ADB 不使用此标记。", TextStyles.BodyMedium)
-            )
-        }
-        context.addCardInset(packageCard, l06Options!!)
-
         val connectionCard = context.addPaneCard(focus, "连接设备")
         targetCard = connectionCard.paneCardHost()
         targetCard?.visibility = if (localDestination) View.GONE else View.VISIBLE
@@ -187,12 +199,15 @@ class AdbInstallPage(
         context.addCardInset(connectionCard, target)
         val searchButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val discover = context.button("无线调试", style = ButtonStyle.OUTLINED) {
+            if (allConnectedNetworks) allNetworksSwitch?.isChecked = false
+            allConnectedNetworks = false
             showNetworkResults = false
-            showMissingAdb("无线调试搜索")
+            discoverWireless()
         }
         val scan = context.button("局域网设备", style = ButtonStyle.OUTLINED) {
             showNetworkResults = true
-            showMissingAdb("局域网设备搜索")
+            if (!allConnectedNetworks) allNetworksSwitch?.isChecked = true
+            discoverWireless()
         }
         searchButtons.addView(
             discover,
@@ -207,21 +222,63 @@ class AdbInstallPage(
         context.addCardInset(target, searchButtons)
         val fields = context.cardColumn()
         context.addCardInset(target, fields)
-        hostInput = context.input(fields, "设备 IP（IPv4 / IPv6）", host, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) { host = it.trim() }
-        connectionPortInput = context.input(fields, "连接端口", connectionPort, InputType.TYPE_CLASS_NUMBER) { connectionPort = it.trim() }
+        allNetworksSwitch = context.materialSwitch("搜索所有已连接的 Wi-Fi / 以太网", allConnectedNetworks) { enabled ->
+            allConnectedNetworks = enabled
+            selectedEndpoint = null
+            candidateEndpoints = emptyList()
+            adbInstaller.select(null)
+            logAction("adb", "search_scope", "mode=${if (enabled) "all_connected" else "current_network"} count=0")
+            updateControls()
+        }
+        context.addCardInset(fields, allNetworksSwitch!!)
+        hostInput = context.input(fields, "设备 IP（IPv4 / IPv6）", host, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) {
+            host = it.trim()
+            if (!settingSelectedCandidate) clearSelectedDevice()
+        }
+        connectionPortInput = context.input(fields, "连接端口", connectionPort, InputType.TYPE_CLASS_NUMBER) {
+            connectionPort = it.trim()
+            if (!settingSelectedCandidate) clearSelectedDevice()
+        }
         addressHint = context.text("IPv6 本地地址请保留 % 后的网卡编号，例如 fe80::1%7。从列表选择会自动保留。", TextStyles.BodyMedium)
         context.addCardInset(fields, addressHint!!)
         val modeGroup = context.segmentedGroup(
             listOf("标准 ADB", "L06 兼容"),
             if (modeCompatible) 1 else 0
         ) { index ->
-            modeCompatible = index == 1
+            val selectedMode = if (index == 1) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD
+            if (modeCompatible != (index == 1)) {
+                modeCompatible = index == 1
+                selectedEndpoint = null
+                host = ""
+                connectionPort = "5555"
+                hostInput?.text?.clear()
+                connectionPortInput?.setText(connectionPort)
+                pairingHost = ""
+                pairingPort = ""
+                pairingHostInput?.text?.clear()
+                pairingPortInput?.text?.clear()
+                scope.launch {
+                    withContext(IO) {
+                        adbInstaller.select(null)
+                        adbInstaller.switchMode(selectedMode)
+                    }
+                    connectionInfo?.text = "连接模式已切换，请重新选择设备并连接。"
+                    statusText = "连接模式已切换，旧连接已断开。"
+                    updateControls()
+                }
+            }
+            l06Options?.visibility = if (modeCompatible) View.VISIBLE else View.GONE
             updateControls()
         }
         context.addCardInset(fields, modeGroup)
+        l06Options = context.cardColumn().apply {
+            visibility = if (modeCompatible) View.VISIBLE else View.GONE
+            context.addCardInset(this, context.text("若已选中的单台设备要求额外验证，会按设备提示打开一次性输入窗口。留空将停止安装且不会上传 APK。", TextStyles.BodyMedium))
+        }
+        context.addCardInset(fields, l06Options!!)
         val connectionButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val connect = context.button("连接设备", style = ButtonStyle.TONAL) { showMissingAdb("连接设备") }
-        val disconnect = context.button("断开", style = ButtonStyle.OUTLINED) { showMissingAdb("断开连接") }
+        val connect = context.button("连接设备", style = ButtonStyle.TONAL) { connectSelectedDevice() }
+        val disconnect = context.button("断开", style = ButtonStyle.OUTLINED) { disconnectDevice() }
         connectionButtons.addView(
             connect,
             // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
@@ -239,11 +296,17 @@ class AdbInstallPage(
                 TextStyles.BodyMedium
             )
         )
-        pairingHostInput = context.input(fields, "配对设备 IP（IPv4 / IPv6）", pairingHost, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) { pairingHost = it.trim() }
-        pairingPortInput = context.input(fields, "配对端口", pairingPort, InputType.TYPE_CLASS_NUMBER) { pairingPort = it.trim() }
+        pairingHostInput = context.input(fields, "配对设备 IP（IPv4 / IPv6）", pairingHost, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) {
+            pairingHost = it.trim()
+            if (!settingSelectedCandidate) clearSelectedDevice()
+        }
+        pairingPortInput = context.input(fields, "配对端口", pairingPort, InputType.TYPE_CLASS_NUMBER) {
+            pairingPort = it.trim()
+            if (!settingSelectedCandidate) clearSelectedDevice()
+        }
         context.addCardInset(
             fields,
-            context.button("输入配对码", style = ButtonStyle.OUTLINED) { showMissingAdb("无线配对") }
+            context.button(AdbPairingEntryPolicy.BUTTON_LABEL, style = ButtonStyle.OUTLINED) { showPairingDialog() }
         )
 
         val netCard = context.addPaneCard(focus, null)
@@ -260,8 +323,8 @@ class AdbInstallPage(
         context.addCardInset(netCard, subnetInfo!!)
         wirelessRows = context.cardColumn()
         networkRows = context.cardColumn()
-        wirelessRows?.addView(context.text("尚无调试服务。点击“无线调试”开始搜索。", TextStyles.BodyMedium))
-        networkRows?.addView(context.text("尚无在线设备。请选择当前网段，再搜索局域网设备。", TextStyles.BodyMedium))
+        wirelessRows?.addView(context.text("尚无无线调试服务。点击“无线调试”搜索已公布的配对与连接服务。", TextStyles.BodyMedium))
+        networkRows?.addView(context.text("搜索结果仅列出主动公布服务的设备。传统端口可手动填写，连接前需选中设备。", TextStyles.BodyMedium))
         context.addCardInset(netCard, wirelessRows!!)
         context.addCardInset(netCard, networkRows!!)
     }
@@ -329,7 +392,7 @@ class AdbInstallPage(
             return
         }
         if (!localDestination) {
-            showMissingAdb("远程安装")
+            installRemoteApk(apk)
             return
         }
         isBusy = true
@@ -362,10 +425,423 @@ class AdbInstallPage(
         }
     }
 
-    private fun showMissingAdb(action: String) {
-        logAction("adb", "capability", "$action：当前原生版尚未接入远程 ADB 能力", DiagnosticResult.FAILURE)
-        statusText = "$action 尚未接入；请使用本机安装或系统安装界面。"
+    private fun discoverWireless() {
+        if (localDestination || isBusy) return
+        showNetworkResults = true
+        candidateEndpoints = emptyList()
+        selectedEndpoint = null
+        adbInstaller.select(null)
+        statusText = "正在搜索已连接网络上主动公布的无线 ADB 服务…"
         updateControls()
+        adbJob = scope.launch {
+            isBusy = true
+            updateControls()
+            try {
+                val found = withContext(IO) { adbInstaller.discover(allConnectedNetworks) }
+                    .filter { endpoint ->
+                        AdbDiscoveryScopePolicy.contains(
+                            endpoint,
+                            adbInstaller.connectedNetworks(),
+                            allConnectedNetworks,
+                            adbInstaller.discoverUsesCurrentNetworkFallback(allConnectedNetworks)
+                        )
+                    }
+                candidateEndpoints = found
+                statusText = if (found.isEmpty()) "没有发现已公布的无线 ADB 服务。传统连接端口可手动填写。"
+                    else "发现 ${found.size} 个配对或连接服务。请选择自己的设备后再配对或连接。"
+                if (adbInstaller.discoverUsesCurrentNetworkFallback(allConnectedNetworks)) {
+                    statusText += " 此 Android 版本的系统发现接口只能搜索当前网络，跨网络搜索受限。"
+                }
+                logAction("adb", "discovery", "mode=${if (allConnectedNetworks) "all_connected" else "current_network"} count=${found.size}")
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                statusText = "无线服务搜索未完成。请检查局域网连接，或手动填写自己设备显示的 IP 和端口。"
+                logAction("adb", "discovery", "mode=${if (allConnectedNetworks) "all_connected" else "current_network"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
+            } finally {
+                isBusy = false
+                renderCandidates()
+                updateControls()
+            }
+        }
+    }
+
+    private fun clearSelectedDevice() {
+        if (selectedEndpoint == null) return
+        selectedEndpoint = null
+        adbInstaller.select(null)
+        statusText = "地址或端口已更改，请重新搜索并选中设备后连接。"
+    }
+
+    private fun renderCandidates() {
+        val rows = if (showNetworkResults) networkRows else wirelessRows
+        rows?.removeAllViews()
+        if (candidateEndpoints.isEmpty()) {
+            rows?.addView(activity.uiContext.text("没有发现已公布的无线服务。无 mDNS 的旧设备不会自动显示，请按设备信息手动填写同一已连接局域网的 IPv4 / IPv6 地址与端口。", TextStyles.BodyMedium))
+            return
+        }
+        candidateEndpoints.forEach { endpoint ->
+            val selected = selectedEndpoint == endpoint
+            val label = buildString {
+                append(if (selected) "已选中 · " else "")
+                append(endpoint.name.ifBlank { "无线调试设备" })
+                append("\n${endpoint.kind.label} · ${endpoint.address}")
+            }
+            val row = activity.uiContext.button(label, style = if (selected) ButtonStyle.TONAL else ButtonStyle.OUTLINED) {
+                selectedEndpoint = endpoint
+                host = endpoint.host
+                connectionPort = endpoint.port.toString()
+                settingSelectedCandidate = true
+                hostInput?.setText(host)
+                connectionPortInput?.setText(connectionPort)
+                settingSelectedCandidate = false
+                if (endpoint.kind == AdbServiceKind.PAIRING) {
+                    pairingHost = endpoint.host
+                    pairingPort = endpoint.port.toString()
+                    pairingHostInput?.setText(pairingHost)
+                    pairingPortInput?.setText(pairingPort)
+                }
+                settingSelectedCandidate = false
+                scope.launch {
+                    try {
+                        withContext(IO) {
+                            if (endpoint.networkId == 0L) {
+                                adbInstaller.selectManualCandidate(endpoint, allConnectedNetworks)
+                            } else {
+                                adbInstaller.selectCandidate(
+                                    endpoint,
+                                    adbInstaller.connectedNetworks().firstOrNull { it.id == endpoint.networkId }
+                                )
+                            }
+                        }
+                        connectionInfo?.text = "已选中 ${endpoint.kind.label}。继续前请确认这是自己的设备。"
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        selectedEndpoint = null
+                        statusText = error.message ?: "所选设备不属于当前搜索范围。"
+                    }
+                    updateControls()
+                }
+            }
+            rows?.addView(row)
+        }
+    }
+
+    private fun connectSelectedDevice() {
+        selectedEndpoint?.let { endpoint ->
+            if (!adbInstaller.endpointBelongsToSelectedNetwork(endpoint, allConnectedNetworks)) {
+                statusText = "所选设备不属于当前搜索范围，请按已连接网络重新搜索。"
+                updateControls()
+                return
+            }
+        }
+        if (selectedEndpoint?.kind == AdbServiceKind.PAIRING) {
+            statusText = "配对端口只能用于配对，不能用于连接或安装。"
+            updateControls()
+            return
+        }
+        scope.launch { runAdbAction("连接设备") {
+            val chosen = withContext(IO) {
+                selectedEndpoint ?: adbInstaller.resolveManualEndpoint(
+                    host, connectionPort, if (modeCompatible) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD, allConnectedNetworks
+                )
+            }
+            selectedEndpoint = chosen
+            withContext(IO) { adbInstaller.connect(chosen, if (modeCompatible) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD) }
+            statusText = "已连接所选设备。设备完成主机授权后，选择 APK 并点击安装。"
+        } }
+    }
+
+    private fun disconnectDevice() {
+        scope.launch {
+            withContext(IO) { adbInstaller.disconnect() }
+            selectedEndpoint = null
+            statusText = "已断开所选设备。"
+            updateControls()
+        }
+    }
+
+    private fun showPairingDialog() {
+        if (modeCompatible) {
+            statusText = "请切换到标准 ADB 模式后进行无线配对。"
+            updateControls()
+            return
+        }
+        val selected = selectedEndpoint
+        if (selected?.kind != AdbServiceKind.PAIRING) {
+            if (pairingHost.isBlank() || pairingPort.isBlank()) {
+                statusText = "请先搜索并选择设备的无线配对服务，或填写设备 IP 与配对端口。"
+                updateControls()
+                return
+            }
+            scope.launch {
+                val endpoint = try {
+                    withContext(IO) {
+                        adbInstaller.selectManualPairingEndpoint(pairingHost, pairingPort, allConnectedNetworks)
+                    }
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    statusText = error.message ?: "请先选中配对设备。"
+                    updateControls()
+                    return@launch
+                }
+                selectedEndpoint = endpoint
+                showPairingDialog()
+            }
+            return
+        }
+        val endpoint = selected
+        if (!AdbPairingEntryPolicy.canOpen(
+                if (modeCompatible) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD,
+                endpoint,
+                endpoint,
+                adbInstaller.connectedNetworks(),
+                allConnectedNetworks
+            )) {
+            statusText = "请先搜索并选择无线调试配对服务。"
+            updateControls()
+            return
+        }
+        selectedEndpoint = endpoint
+        val inputContainer = activity.uiContext.cardColumn()
+        val input = activity.uiContext.input(inputContainer, "设备当前显示的 6 位配对码", "", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD) { }
+        val boundedInput = activity.uiContext.cappedScroll(240f, inputContainer)
+        pairingDialog = MaterialAlertDialogBuilder(activity.uiContext)
+            .setTitle("配对所选设备")
+            .setMessage("设备地址：${endpoint.address}\n配对端口：${endpoint.port}\n请确认这是自己的设备，再输入设备屏幕当前显示的配对码。")
+            .setView(boundedInput)
+            .setNegativeButton("取消", null)
+            .setPositiveButton(AdbPairingEntryPolicy.CONFIRM_LABEL, null)
+            .create()
+        val dialog = pairingDialog ?: return
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+                input.text?.clear()
+                dialog.dismiss()
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val code = input.text?.toString().orEmpty()
+                input.text?.clear()
+                if (!code.matches(Regex("\\d{6}"))) {
+                    statusText = "请输入设备屏幕当前显示的 6 位配对码。"
+                    updateControls()
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                scope.launch { runAdbAction("无线配对") {
+                    withContext(IO) { adbInstaller.pair(endpoint, code, allConnectedNetworks) }
+                    candidateEndpoints = withContext(IO) { adbInstaller.discover(allConnectedNetworks) }
+                    selectedEndpoint = null
+                    adbInstaller.select(null)
+                    statusText = "配对已完成。已重新搜索连接服务，请选择该设备公布的连接端口并连接。"
+                } }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun installRemoteApk(uri: Uri) {
+        val endpoint = selectedEndpoint ?: run {
+            statusText = "请先选中自己的设备并完成设备端配对或主机授权。"
+            updateControls()
+            return
+        }
+        if (endpoint.kind == AdbServiceKind.PAIRING) {
+            statusText = "当前选择的是配对端口，请重新搜索并选择连接端口。"
+            updateControls()
+            return
+        }
+        if (!adbInstaller.endpointBelongsToSelectedNetwork(endpoint, allConnectedNetworks)) {
+            statusText = "所选设备不属于当前搜索范围，请重新搜索并选择。"
+            updateControls()
+            return
+        }
+        if (adbInstaller.currentEndpoint() != endpoint) {
+            statusText = "请先连接已选设备，并在设备端确认主机授权。"
+            updateControls()
+            return
+        }
+        val selectedVerification: CharArray? = null
+        isBusy = true
+        statusText = "正在准备发往所选设备的安装包…"
+        updateControls()
+        installJob = scope.launch {
+            var temporary: File? = null
+            try {
+                temporary = withContext(IO) { copyUriToPrivateFile(uri) }
+                val output = withContext(IO) { adbInstaller.install(temporary, selectedVerification, true) { stage, _ ->
+                    scope.launch {
+                        if (!disposed) {
+                            statusText = stage
+                            status?.setTextAnimated(stage)
+                        }
+                    }
+                } }
+                statusText = if (output.lineSequence().any { it.trim() == "Success" }) "Success\n设备已确认安装完成。"
+                    else "设备未返回 Success 标记。"
+                logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=1")
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (error is AdbVerificationRequiredException && modeCompatible) {
+                    val inputContainer = activity.uiContext.cardColumn()
+                    val input = activity.uiContext.input(inputContainer, "L06 设备调试密码", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) { }
+                    input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+                    input.setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+                    input.setOnFocusChangeListener { view, hasFocus ->
+                        if (hasFocus && Build.VERSION.SDK_INT >= 26) {
+                            view.post { activity.getSystemService(AutofillManager::class.java)?.requestAutofill(view) }
+                        }
+                    }
+                    val prompt = MaterialAlertDialogBuilder(activity.uiContext)
+                    prompt.setTitle("设备要求当次验证")
+                        .setMessage("请核对已选中的单台设备。留空将使用工具内置的 L06 默认值。只有密码提示出现时才会提交认证，shell 权限确认成功前不会上传 APK。")
+                        .setView(activity.uiContext.cappedScroll(240f, inputContainer))
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("继续", null)
+                    val verificationDialog = prompt.create()
+                    verificationDialog.setOnShowListener {
+                        verificationDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                            input.text?.clear()
+                            statusText = "已取消当次验证，APK 未上传。"
+                            updateControls()
+                            verificationDialog.dismiss()
+                        }
+                        verificationDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                            val once = input.text?.toString().orEmpty().toCharArray()
+                            input.text?.clear()
+                            val candidate = AdbVerificationInputPolicy.candidate(once)
+                            once.fill('\u0000')
+                            if (candidate.isNotEmpty() && Build.VERSION.SDK_INT >= 26) {
+                                val autofill = activity.getSystemService(AutofillManager::class.java)
+                                autofill?.commit()
+                            }
+                            scope.launch { retryRemoteInstall(uri, endpoint, candidate, input) }
+                            verificationDialog.dismiss()
+                        }
+                    }
+                    verificationDialog.show()
+                    return@launch
+                }
+                statusText = "远程安装未完成。请检查设备授权和网络后重试。"
+                logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
+                activity.showError("远程安装失败（${error.javaClass.simpleName}）。请检查所选设备状态后重试。")
+            } finally {
+                temporary?.delete()
+                installJob = null
+                if (!adbInstaller.isOperationInProgress()) {
+                    isBusy = false
+                    updateControls()
+                }
+            }
+        }
+    }
+
+    private suspend fun retryRemoteInstall(uri: Uri, endpoint: AdbEndpoint, verification: CharArray?, input: TextInputEditText) {
+        if (selectedEndpoint != endpoint || adbInstaller.currentEndpoint() != endpoint || disposed) {
+            verification?.fill('\u0000')
+            input.text?.clear()
+            statusText = "所选设备或连接已改变，已取消安装且未上传 APK。"
+            updateControls()
+            return
+        }
+        if (adbInstaller.canReuseVerification(endpoint)) {
+            statusText = "当前所选设备的验证仍在本次连接内有效，继续安装。"
+            updateControls()
+            input.text?.clear()
+            runRemoteInstall(endpoint, uri, null)
+            return
+        }
+        installJob = currentCoroutineContext()[Job]
+        isBusy = true
+        statusText = "正在按已选设备的当次验证继续安装…"
+        updateControls()
+        var temporary: File? = null
+        try {
+            temporary = withContext(IO) { copyUriToPrivateFile(uri) }
+            val output = withContext(IO) { adbInstaller.install(temporary, verification, true) { _, _ -> } }
+            statusText = if (output.lineSequence().any { it.trim() == "Success" }) "Success\n设备已确认安装完成。" else "设备未返回 Success 标记。"
+            logAction("adb", "install", "mode=l06_compatible count=1")
+            if (Build.VERSION.SDK_INT >= 26) activity.getSystemService(AutofillManager::class.java)?.commit()
+            input.text?.clear()
+        } catch (error: Exception) {
+                if (error is CancellationException) throw error
+            statusText = "当次验证安装未完成。请按设备提示重试。"
+            logAction("adb", "install", "mode=l06_compatible count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
+            activity.showError("当次验证安装失败（${error.javaClass.simpleName}）。")
+        } finally {
+            verification?.fill('\u0000')
+            input.text?.clear()
+            temporary?.delete()
+            installJob = null
+            if (!adbInstaller.isOperationInProgress()) {
+                isBusy = false
+                updateControls()
+            }
+        }
+    }
+
+    private suspend fun runRemoteInstall(endpoint: AdbEndpoint, uri: Uri, verification: CharArray?) {
+        if (selectedEndpoint != endpoint || adbInstaller.currentEndpoint() != endpoint || disposed) {
+            verification?.fill('\u0000')
+            statusText = "所选设备或连接已改变，已取消安装且未上传 APK。"
+            updateControls()
+            return
+        }
+        installJob = currentCoroutineContext()[Job]
+        isBusy = true
+        updateControls()
+        var temporary: File? = null
+        try {
+            temporary = withContext(IO) { copyUriToPrivateFile(uri) }
+            val output = withContext(IO) { adbInstaller.install(temporary, verification, true) { _, _ -> } }
+            statusText = if (output.lineSequence().any { it.trim() == "Success" }) "Success\n设备已确认安装完成。" else "设备未返回 Success 标记。"
+            logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=1")
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            statusText = "当次验证安装未完成。请按设备提示重试。"
+            logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
+            activity.showError("当次验证安装失败（${error.javaClass.simpleName}）。")
+        } finally {
+            verification?.fill('\u0000')
+            temporary?.delete()
+            installJob = null
+            if (!adbInstaller.isOperationInProgress()) {
+                isBusy = false
+                updateControls()
+            }
+        }
+    }
+
+    private fun copyUriToPrivateFile(uri: Uri): File {
+        val output = File.createTempFile("adb-install-", ".apk", activity.cacheDir)
+        try {
+            val input = activity.contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取所选 APK。")
+            input.use { source -> FileOutputStream(output).use { destination -> source.copyTo(destination) } }
+            return output
+        } catch (error: Throwable) {
+            output.delete()
+            throw error
+        }
+    }
+
+    private suspend fun runAdbAction(name: String, action: suspend () -> Unit) {
+        if (isBusy || disposed) return
+        adbJob = currentCoroutineContext()[Job]
+        isBusy = true
+        statusText = "${name}处理中…"
+        updateControls()
+        try {
+            action()
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            statusText = "${name}未完成。"
+            logAction("adb", name, "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
+            activity.showError("${name}失败（${error.javaClass.simpleName}）。")
+        } finally {
+            adbJob = null
+            isBusy = false
+            renderCandidates()
+            updateControls()
+        }
     }
 
     private fun updateControls() {
@@ -397,22 +873,54 @@ class AdbInstallPage(
         l06Options?.setVisibilityAnimated(!localDestination && modeCompatible)
         choose?.text = if (selectedApk == null) "选择 APK" else "更换 APK"
         fileInfo?.setTextAnimated(fileText)
-        connectionInfo?.text = adb.message
+        val connectedEndpoint = adbInstaller.currentEndpoint()
+        connectionInfo?.text = when {
+            connectedEndpoint != null -> "已连接所选设备：${connectedEndpoint.address} · ${if (adbInstaller.currentMode() == AdbMode.STANDARD) "标准 ADB" else "L06 兼容"}"
+            selectedEndpoint != null -> "已选中：${selectedEndpoint?.kind?.label} · ${selectedEndpoint?.address}"
+            else -> adb.message
+        }
         status?.setTextAnimated(statusText)
-        install?.text = if (localDestination) "安装到本机" else "连接并安装"
-        install?.isEnabled = !isBusy && selectedApk != null
+        install?.text = if (localDestination) "安装到本机" else "安装到已选设备"
+        install?.isEnabled = !isBusy && selectedApk != null &&
+            (localDestination || selectedEndpoint != null && connectedEndpoint == selectedEndpoint)
         progress?.setVisibilityAnimated(isBusy)
         cancel?.setVisibilityAnimated(isBusy)
-        resultsTitle?.setTextAnimated(if (showNetworkResults) "局域网设备（0）" else "无线调试服务（0）")
-        subnetInfo?.setVisibilityAnimated(showNetworkResults)
+        resultsTitle?.setTextAnimated("无线调试服务（${candidateEndpoints.size}）")
+        subnetInfo?.setVisibilityAnimated(false)
         wirelessRows?.setVisibilityAnimated(!showNetworkResults)
         networkRows?.setVisibilityAnimated(showNetworkResults)
     }
 
     override fun cancel() {
+        val cancelRemoteAdbOperation = !localDestination &&
+            (installJob?.isActive == true || adbJob?.isActive == true)
+        if (cancelRemoteAdbOperation) {
+            isBusy = true
+            statusText = "正在关闭 ADB 连接并等待操作停止…"
+            updateControls()
+            val installToCancel = installJob
+            val adbToCancel = adbJob
+            AdbUpdateCancellation.cancel(
+                AdbUpdateCancellationPort { adbInstaller.cancelOperationAndAwait() }
+            ) {
+                activity.runOnUiThread {
+                    if (!disposed) {
+                        installToCancel?.cancel(CancellationException("用户取消操作"))
+                        adbToCancel?.cancel(CancellationException("用户取消操作"))
+                        installJob = null
+                        adbJob = null
+                        isBusy = false
+                        statusText = "操作已取消"
+                        updateControls()
+                    }
+                }
+            }
+            return
+        }
         installJob?.cancel(CancellationException("用户取消操作"))
+        adbJob?.cancel(CancellationException("用户取消无线搜索"))
         isBusy = false
-        statusText = "正在取消等待…设备端已开始的安装可能继续。"
+        statusText = "操作已取消"
         updateControls()
     }
 
@@ -421,6 +929,8 @@ class AdbInstallPage(
         disposed = true
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         cancel()
+        pairingDialog?.dismiss()
+        runCatching { adbInstaller.close() }
         scope.cancel()
     }
 }

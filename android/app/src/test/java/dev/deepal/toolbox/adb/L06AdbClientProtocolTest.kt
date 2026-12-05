@@ -1,0 +1,555 @@
+package dev.deepal.toolbox.adb
+
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.math.BigInteger
+import java.security.KeyFactory
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import javax.crypto.Cipher
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class L06AdbClientProtocolTest {
+    @Test
+    fun authTokenRequiresRawSha1DigestSignatureAndValidAndroidPublicKeyBeforeShell() {
+        FakeDevice().use { device ->
+            withClient(device) { client, apk ->
+                client.connect(1)
+                assertTrue(device.signatureVerified)
+                assertTrue(device.publicKeyVerified)
+                assertEquals(listOf("token", "signature", "public_key", "connected"), device.authEvents.toList())
+                try {
+                    client.install(apk, null) { _, _ -> }
+                    throw AssertionError("Expected a prompt decision before shell authentication.")
+                } catch (error: AdbVerificationRequiredException) {
+                    assertTrue(error.promptObserved)
+                }
+                assertEquals("Success", client.install(apk, charArrayOf()) { _, _ -> })
+                assertTrue(device.events.contains("proof"))
+            }
+        }
+    }
+
+    @Test
+    fun fourKiBPeerReceivesNoOversizedWriteFrames() {
+        assertFrameLimit(4096, 4096)
+    }
+
+    @Test
+    fun peerLargerThanLocalProtocolLimitReceivesOnlyLocalBoundedFrames() {
+        assertFrameLimit(AdbWireCodec.MAX_PAYLOAD, AdbWireCodec.LOCAL_MAX_DATA)
+    }
+
+    @Test
+    fun cancelingInstallClosesSocketAndRejectsConcurrentInstall() {
+        FakeDevice(expectedVerification = charArrayOf('t', 'e', 's', 't'), blockOnFirstSyncWrite = true).use { device ->
+            withClient(device) { client, apk ->
+                client.connect(1)
+                val failure = AtomicReference<Throwable?>()
+                val worker = Thread {
+                    try {
+                        client.install(apk, charArrayOf('t', 'e', 's', 't')) { _, _ -> }
+                    } catch (error: Throwable) {
+                        failure.set(error)
+                    }
+                }.apply { start() }
+
+                assertTrue(device.syncWriteEntered.await(5, TimeUnit.SECONDS))
+                val cancelledSession = client.isInstallInProgress()
+                assertTrue(cancelledSession)
+                try {
+                    client.install(apk, charArrayOf()) { _, _ -> }
+                    throw AssertionError("Concurrent installation was accepted.")
+                } catch (_: IllegalStateException) { }
+
+                device.expectClientDisconnect()
+                client.cancelInstall()
+                device.releaseSyncWrite.countDown()
+                worker.join(5_000)
+
+                assertFalse(worker.isAlive)
+                assertTrue(failure.get() is java.io.IOException || failure.get() is IllegalStateException)
+                assertFalse(client.isInstallInProgress())
+                assertEquals(0, device.uploadedBytes)
+                assertFalse(device.events.contains("pm_install"))
+            }
+        }
+    }
+
+    @Test
+    fun cancellingL06InstallDoesNotReleaseGlobalOperationLockBeforeWorkerExits() {
+        FakeDevice(expectedVerification = charArrayOf('t', 'e', 's', 't'), blockOnFirstSyncWrite = true).use { device ->
+            withClient(device) { client, apk ->
+                client.connect(1)
+                val operationLock = AdbOperationLock()
+                val operationOwner = Any()
+                val worker = Thread {
+                    if (operationLock.tryBegin(operationOwner)) {
+                        try {
+                            client.install(apk, charArrayOf('t', 'e', 's', 't')) { _, _ -> }
+                        } finally {
+                            operationLock.end(operationOwner)
+                        }
+                    }
+                }.apply { start() }
+
+                assertTrue(device.syncWriteEntered.await(5, TimeUnit.SECONDS))
+                assertTrue(operationLock.isBusyFor(operationOwner))
+                assertFalse(operationLock.tryBegin(Any()))
+
+                device.expectClientDisconnect()
+                client.cancelInstall()
+                assertTrue(operationLock.isBusyFor(operationOwner))
+                assertFalse(operationLock.tryBegin(Any()))
+                device.releaseSyncWrite.countDown()
+                worker.join(5_000)
+
+                assertFalse(worker.isAlive)
+                assertFalse(operationLock.isBusyFor(operationOwner))
+                val nextOwner = Any()
+                assertTrue(operationLock.tryBegin(nextOwner))
+                operationLock.end(nextOwner)
+                assertEquals(0, device.uploadedBytes)
+                assertFalse(device.events.contains("pm_install"))
+            }
+        }
+    }
+
+    private fun assertFrameLimit(peerMaxData: Int, maximum: Int) {
+        FakeDevice(peerMaxData = peerMaxData).use { device ->
+            withClient(device) { client, apk ->
+                apk.writeBytes(ByteArray(150_000) { (it % 127).toByte() })
+                client.connect(1)
+                assertEquals("Success", client.install(apk, charArrayOf()) { _, _ -> })
+                assertEquals(apk.length().toInt(), device.uploadedBytes)
+                assertTrue(device.writeSizes.isNotEmpty())
+                assertTrue(device.writeSizes.all { it in 1..maximum })
+                if (peerMaxData == 4096) assertTrue(device.writeSizes.contains(4096))
+            }
+        }
+    }
+
+    @Test
+    fun blankInputUsesActualBuiltInValueAndShellProofBeforeAnySyncUpload() {
+        FakeDevice().use { device ->
+            withClient(device) { client, apk ->
+                client.connect(1)
+                try {
+                    client.install(apk, null) { _, _ -> }
+                    throw AssertionError("Expected a prompt choice before the default is used")
+                } catch (error: AdbVerificationRequiredException) {
+                    assertTrue(error.promptObserved)
+                }
+                assertEquals(emptyList<String>(), device.events)
+                assertEquals("Success", client.install(apk, charArrayOf()) { _, _ -> })
+
+                assertTrue(device.verificationMatched)
+                assertTrue(device.commandsHaveNewlines)
+                assertEquals(apk.length().toInt(), device.uploadedBytes)
+                assertTrue(device.events.indexOf("proof") < device.events.indexOf("sync"))
+                assertTrue(device.events.indexOf("proof") < device.events.indexOf("upload"))
+                assertEquals(listOf("verification", "proof", "sync", "sync", "upload", "install", "cleanup"), device.events)
+            }
+        }
+    }
+
+    @Test
+    fun nonemptyInputOverridesBuiltInValueOnTheRealClientPath() {
+        FakeDevice(expectedVerification = charArrayOf('m', 'a', 'n', 'u', 'a', 'l')).use { device ->
+            withClient(device) { client, apk ->
+                val supplied = charArrayOf('m', 'a', 'n', 'u', 'a', 'l')
+                client.connect(1)
+                assertEquals("Success", client.install(apk, supplied) { _, _ -> })
+
+                assertTrue(device.verificationMatched)
+                assertTrue(supplied.all { it == '\u0000' })
+            }
+        }
+    }
+
+    @Test
+    fun rejectedDefaultAuthenticationOpensNoSyncChannelAndUploadsZeroBytes() {
+        FakeDevice(rejectVerification = true).use { device ->
+            withClient(device) { client, apk ->
+                client.connect(1)
+                try {
+                    client.install(apk, null) { _, _ -> }
+                    throw AssertionError("Expected the device prompt before default authentication")
+                } catch (error: AdbVerificationRequiredException) { assertTrue(error.promptObserved) }
+                try {
+                    client.install(apk, charArrayOf()) { _, _ -> }
+                    throw AssertionError("Expected authentication to be rejected")
+                } catch (_: AdbVerificationRequiredException) { }
+
+                assertEquals(listOf("verification"), device.events)
+                assertEquals(0, device.uploadedBytes)
+            }
+        }
+    }
+
+    @Test
+    fun rejectedManualAuthenticationClearsInputAndUploadsZeroBytes() {
+        FakeDevice(rejectVerification = true).use { device ->
+            withClient(device) { client, apk ->
+                val supplied = charArrayOf('w', 'r', 'o', 'n', 'g')
+                client.connect(1)
+                try {
+                    client.install(apk, supplied) { _, _ -> }
+                    throw AssertionError("Expected authentication to be rejected")
+                } catch (_: AdbVerificationRejectedException) { }
+
+                assertEquals(0, device.uploadedBytes)
+                assertEquals(listOf("verification"), device.events)
+                assertTrue(supplied.all { it == '\u0000' })
+            }
+        }
+    }
+
+    @Test
+    fun actualPromptDuringShellProofCanBeRetriedWithoutFabricatingPromptText() {
+        FakeDevice(delayedPrompt = true).use { device ->
+            withClient(device) { client, apk ->
+                client.connect(1)
+                try {
+                    client.install(apk, null) { _, _ -> }
+                    throw AssertionError("Expected the delayed shell prompt")
+                } catch (error: AdbVerificationRequiredException) {
+                    assertTrue(error.promptObserved)
+                }
+                assertEquals(0, device.uploadedBytes)
+                assertFalse(device.events.contains("verification"))
+
+                assertEquals("Success", client.install(apk, null) { _, _ -> })
+                assertTrue(device.verificationMatched)
+                assertEquals(1, device.events.count { it == "verification" })
+            }
+        }
+    }
+
+    @Test
+    fun ordinaryPermissionErrorNeverReceivesPasswordAndNeverStartsUpload() {
+        FakeDevice(permissionDenied = true).use { device ->
+            withClient(device) { client, apk ->
+                client.connect(1)
+                try {
+                    client.install(apk, null) { _, _ -> }
+                    throw AssertionError("Expected shell proof to fail")
+                } catch (_: IllegalStateException) { }
+
+                assertFalse(device.events.contains("verification"))
+                assertFalse(device.events.contains("sync"))
+                assertEquals(0, device.uploadedBytes)
+            }
+        }
+    }
+
+    @Test
+    fun changedSessionCannotSubmitBuiltInValueOrStartUpload() {
+        FakeDevice().use { device ->
+            var currentSession = 1L
+            withClient(device, currentSession = { currentSession }) { client, apk ->
+                client.connect(1)
+                currentSession = 2L
+                try {
+                    client.install(apk, null) { _, _ -> }
+                    throw AssertionError("Expected stale session to fail")
+                } catch (_: IllegalStateException) { }
+
+                assertFalse(device.events.contains("verification"))
+                assertEquals(0, device.uploadedBytes)
+            }
+        }
+    }
+
+    @Test
+    fun asciiSyncFallbackHasNoPaddingAndPreservesSplitFrames() {
+        FakeDevice(asciiSync = true).use { device ->
+            withClient(device) { client, apk ->
+                apk.writeBytes(ByteArray(65_539) { (it % 127).toByte() })
+                client.connect(1)
+                try {
+                    client.install(apk, null) { _, _ -> }
+                    throw AssertionError("Expected the device prompt before default authentication")
+                } catch (error: AdbVerificationRequiredException) { assertTrue(error.promptObserved) }
+                assertEquals("Success", client.install(apk, null) { _, _ -> })
+
+                assertEquals(apk.length().toInt(), device.uploadedBytes)
+                assertTrue(device.syncFramesWereExact)
+                assertEquals(3, device.events.count { it == "sync" })
+            }
+        }
+    }
+
+    private fun withClient(
+        device: FakeDevice,
+        currentSession: () -> Long = { 1L },
+        action: (L06AdbClient, File) -> Unit
+    ) {
+        val directory = Files.createTempDirectory("l06-adb-protocol-").toFile()
+        val apk = File(directory, "sample.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val keys = File(directory, "keys")
+        AdbHostIdentity.load(keys)
+        device.expectedPublicKey = KeyFactory.getInstance("RSA").generatePublic(
+            X509EncodedKeySpec(File(keys, "identity.der").readBytes())
+        ) as RSAPublicKey
+        val client = L06AdbClient(
+            AdbEndpoint("127.0.0.1", device.port), null, keys,
+            selected = { true }, currentSession = currentSession
+        )
+        try {
+            action(client, apk)
+            assertFalse(device.protocolFailed.get())
+        } finally {
+            client.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    private class FakeDevice(
+        private val expectedVerification: CharArray? = null,
+        private val rejectVerification: Boolean = false,
+        private val delayedPrompt: Boolean = false,
+        private val permissionDenied: Boolean = false,
+        private val asciiSync: Boolean = false,
+        private val peerMaxData: Int = 262144,
+        private val blockOnFirstSyncWrite: Boolean = false,
+    ) : AutoCloseable {
+        private val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val port = listener.localPort
+        val events = CopyOnWriteArrayList<String>()
+        val authEvents = CopyOnWriteArrayList<String>()
+        val writeSizes = CopyOnWriteArrayList<Int>()
+        val syncWriteEntered = CountDownLatch(1)
+        val releaseSyncWrite = CountDownLatch(1)
+        val protocolFailed = AtomicBoolean(false)
+        lateinit var expectedPublicKey: RSAPublicKey
+        @Volatile var signatureVerified = false
+        @Volatile var publicKeyVerified = false
+        @Volatile var verificationMatched = false
+        @Volatile var commandsHaveNewlines = true
+        @Volatile var uploadedBytes = 0
+        @Volatile var syncFramesWereExact = true
+        @Volatile private var closed = false
+        @Volatile private var expectClientClose = false
+        @Volatile private var socket: Socket? = null
+        private val services = mutableMapOf<Int, String>()
+        private val syncBuffers = mutableMapOf<Int, ByteArray>()
+        private var authenticated = permissionDenied
+        private var promptSent = false
+        private val token = ByteArray(20) { (it * 13 + 7).toByte() }
+        private var hostAuthorized = false
+
+        private val worker = Thread({ serve() }, "l06-adb-protocol-device").apply {
+            isDaemon = true
+            start()
+        }
+
+        private fun serve() {
+            try {
+                listener.accept().use { connection ->
+                    socket = connection
+                    connection.soTimeout = 12_000
+                    val input = DataInputStream(connection.getInputStream())
+                    while (!closed) {
+                        val frame = AdbWireCodec.read(input)
+                        when (frame.command) {
+                            AdbWireCodec.CNXN -> {
+                                authEvents += "token"
+                                send(AdbWireCodec.AUTH, 1, 0, token)
+                            }
+                            AdbWireCodec.AUTH -> authenticate(frame)
+                            AdbWireCodec.OPEN -> {
+                                check(hostAuthorized)
+                                open(frame)
+                            }
+                            AdbWireCodec.WRTE -> {
+                                check(hostAuthorized)
+                                writeSizes += frame.payload.size
+                                check(frame.payload.size <= minOf(peerMaxData, AdbWireCodec.LOCAL_MAX_DATA))
+                                if (blockOnFirstSyncWrite && services[frame.arg0] == "sync:" && syncWriteEntered.count == 1L) {
+                                    syncWriteEntered.countDown()
+                                    if (!releaseSyncWrite.await(5, TimeUnit.SECONDS)) {
+                                        throw java.net.SocketTimeoutException("Test sync write was not released.")
+                                    }
+                                }
+                                send(AdbWireCodec.OKAY, frame.arg1, frame.arg0)
+                                if (services[frame.arg0] == "shell:") shell(frame.arg0, frame.payload)
+                                else sync(frame.arg0, frame.payload)
+                            }
+                            AdbWireCodec.OKAY -> Unit
+                            AdbWireCodec.CLSE -> send(AdbWireCodec.CLSE, frame.arg1, frame.arg0)
+                            else -> throw IllegalStateException("Unexpected protocol command")
+                        }
+                    }
+                }
+            } catch (_: java.io.IOException) {
+                if (!closed && !expectClientClose && socket?.isClosed != true) protocolFailed.set(true)
+            } catch (_: Throwable) {
+                protocolFailed.set(true)
+            }
+        }
+
+        private fun authenticate(frame: AdbWireFrame) {
+            when (frame.arg0) {
+                2 -> {
+                    val digestInfo = Cipher.getInstance("RSA/ECB/PKCS1Padding").run {
+                        init(Cipher.DECRYPT_MODE, expectedPublicKey)
+                        doFinal(frame.payload)
+                    }
+                    val expectedPrefix = byteArrayOf(
+                        0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
+                        0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14
+                    )
+                    check(digestInfo.contentEquals(expectedPrefix + token))
+                    signatureVerified = true
+                    authEvents += "signature"
+                    send(AdbWireCodec.AUTH, 1, 0, token)
+                }
+                3 -> {
+                    check(signatureVerified)
+                    val text = frame.payload.toString(Charsets.US_ASCII)
+                    val bytes = Base64.getDecoder().decode(text.substringBefore(' '))
+                    check(bytes.size == 524)
+                    val fields = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                    check(fields.int == 64)
+                    val n0inv = fields.int
+                    val modulusBytes = ByteArray(256).also { fields.get(it) }
+                    val rrBytes = ByteArray(256).also { fields.get(it) }
+                    val modulus = BigInteger(1, modulusBytes.reversedArray())
+                    check(modulus == expectedPublicKey.modulus)
+                    check(n0inv * ByteBuffer.wrap(modulusBytes).order(ByteOrder.LITTLE_ENDIAN).int == -1)
+                    check(BigInteger(1, rrBytes.reversedArray()) == BigInteger.ONE.shiftLeft(4096).mod(modulus))
+                    check(fields.int == expectedPublicKey.publicExponent.toInt())
+                    publicKeyVerified = true
+                    hostAuthorized = true
+                    authEvents += "public_key"
+                    send(AdbWireCodec.CNXN, 0x01000000, peerMaxData, "device::\u0000".toByteArray())
+                    authEvents += "connected"
+                }
+                else -> error("Unexpected AUTH step")
+            }
+        }
+
+        private fun open(frame: AdbWireFrame) {
+            val service = frame.payload.toString(Charsets.UTF_8).trimEnd('\u0000')
+            services[frame.arg0] = service
+            send(AdbWireCodec.OKAY, frame.arg0 + 100, frame.arg0)
+            when (service) {
+                "shell:" -> {
+                    val greeting = when {
+                        permissionDenied -> "permission denied while opening shell\n"
+                        delayedPrompt -> "welcome\n"
+                        else -> "Please input password:\n"
+                    }
+                    promptSent = !delayedPrompt && !permissionDenied
+                    write(frame.arg0, greeting.toByteArray())
+                }
+                "sync:" -> events += "sync"
+                else -> throw IllegalStateException("Unexpected service")
+            }
+        }
+
+        private fun shell(channel: Int, bytes: ByteArray) {
+            if (!authenticated && promptSent) {
+                events += "verification"
+                val supplied = bytes.toString(Charsets.UTF_8).trimEnd('\n').toCharArray()
+                val expected = expectedVerification?.copyOf() ?: L06DefaultVerification.forObservedPrompt(true)!!
+                verificationMatched = supplied.contentEquals(expected)
+                supplied.fill('\u0000')
+                expected.fill('\u0000')
+                bytes.fill(0)
+                if (rejectVerification) write(channel, "password:\n".toByteArray())
+                else {
+                    authenticated = true
+                    write(channel, "shell@device:/ $ \n".toByteArray())
+                }
+                return
+            }
+            commandsHaveNewlines = commandsHaveNewlines && bytes.lastOrNull() == 10.toByte()
+            val command = bytes.toString(Charsets.UTF_8)
+            val marker = Regex("__DEEPAL_[0-9a-f]{32}").find(command)?.value
+                ?: throw IllegalStateException("Missing shell marker")
+            if (!authenticated) {
+                promptSent = true
+                write(channel, "password:\n".toByteArray())
+                return
+            }
+            val result = when {
+                command.startsWith("pm install") -> { events += "install"; "Success\r\n" }
+                command.startsWith("rm -f") -> { events += "cleanup"; "" }
+                else -> { events += "proof"; "" }
+            }
+            val code = if (permissionDenied) 1 else 0
+            write(channel, "$result\r\n$marker:$code\r\n".toByteArray())
+        }
+
+        private fun sync(channel: Int, bytes: ByteArray) {
+            val codec = if (asciiSync) L06SyncCodecs.ascii else L06SyncCodecs.numeric
+            var buffer = (syncBuffers[channel] ?: byteArrayOf()) + bytes
+            while (buffer.size >= 8) {
+                val header = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN)
+                val id = header.int
+                val size = header.int
+                if (id == codec.done) {
+                    buffer = buffer.copyOfRange(8, buffer.size)
+                    write(channel, L06SyncPackets.encode(codec.okay, byteArrayOf()))
+                    continue
+                }
+                if (size < 0 || size > AdbWireCodec.MAX_PAYLOAD) throw IllegalStateException("Invalid SYNC length")
+                if (buffer.size < 8 + size) break
+                val payload = buffer.copyOfRange(8, 8 + size)
+                buffer = buffer.copyOfRange(8 + size, buffer.size)
+                when (id) {
+                    codec.stat -> write(channel, L06SyncWireIds.encode(codec.stat) + ByteArray(12))
+                    codec.send -> events += "upload"
+                    codec.data -> uploadedBytes += payload.size
+                    else -> {
+                        if (asciiSync && id == L06SyncCodecs.numeric.stat) {
+                            write(channel, L06SyncPackets.encode(codec.fail, byteArrayOf()))
+                        } else {
+                            syncFramesWereExact = false
+                            throw IllegalStateException("Unexpected SYNC id")
+                        }
+                    }
+                }
+            }
+            syncBuffers[channel] = buffer
+        }
+
+        private fun write(channel: Int, payload: ByteArray) = send(AdbWireCodec.WRTE, channel + 100, channel, payload)
+
+        private fun send(command: Int, arg0: Int, arg1: Int, payload: ByteArray = byteArrayOf()) {
+            socket!!.getOutputStream().apply {
+                write(AdbWireCodec.encode(command, arg0, arg1, payload))
+                flush()
+            }
+        }
+
+        override fun close() {
+            closed = true
+            socket?.close()
+            listener.close()
+            worker.join(2_000)
+        }
+
+        fun expectClientDisconnect() {
+            expectClientClose = true
+        }
+    }
+}

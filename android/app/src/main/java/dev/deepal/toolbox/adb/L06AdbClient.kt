@@ -1,0 +1,594 @@
+package dev.deepal.toolbox.adb
+
+import android.net.Network
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.CharBuffer
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import javax.crypto.Cipher
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import java.util.ArrayDeque
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+internal data class AdbWireFrame(val command: Int, val arg0: Int, val arg1: Int, val payload: ByteArray)
+
+internal class AdbFrameInbox {
+    private val byChannel = mutableMapOf<Int, ArrayDeque<AdbWireFrame>>()
+
+    fun offer(frame: AdbWireFrame) {
+        byChannel.getOrPut(frame.arg1) { ArrayDeque() }.addLast(frame)
+    }
+
+    fun poll(channelId: Int): AdbWireFrame? {
+        val queue = byChannel[channelId] ?: return null
+        if (queue.isEmpty()) return null
+        val frame = queue.removeFirst()
+        if (queue.isEmpty()) byChannel.remove(channelId)
+        return frame
+    }
+
+    fun clear() = byChannel.clear()
+}
+
+internal object AdbChannelPayloads {
+    fun consume(buffer: ByteArray, maximumBytes: Int): Pair<ByteArray, ByteArray> {
+        val count = minOf(buffer.size, maximumBytes.coerceAtLeast(0))
+        return buffer.copyOfRange(0, count) to buffer.copyOfRange(count, buffer.size)
+    }
+}
+
+internal object AdbWireCodec {
+    const val CNXN = 0x4e584e43
+    const val AUTH = 0x48545541
+    const val OPEN = 0x4e45504f
+    const val OKAY = 0x59414b4f
+    const val WRTE = 0x45545257
+    const val CLSE = 0x45534c43
+    const val STLS = 0x534c5453
+    const val MAX_PAYLOAD = 1_048_576
+    const val LOCAL_MAX_DATA = 262_144
+    fun maxFramePayload(peerMaxData: Int): Int = minOf(peerMaxData, LOCAL_MAX_DATA)
+
+    fun encode(command: Int, arg0: Int, arg1: Int, payload: ByteArray = byteArrayOf()): ByteArray {
+        require(payload.size <= MAX_PAYLOAD)
+        val header = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(command).putInt(arg0).putInt(arg1).putInt(payload.size)
+            .putInt(payload.sumOf { it.toInt() and 0xff }).putInt(command.inv()).array()
+        return header + payload
+    }
+
+    fun read(input: DataInputStream): AdbWireFrame {
+        val header = ByteArray(24)
+        input.readFully(header)
+        val fields = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        val command = fields.int
+        val arg0 = fields.int
+        val arg1 = fields.int
+        val length = fields.int
+        val checksum = fields.int
+        require(fields.int == command.inv()) { "ADB 帧标识无效。" }
+        require(length in 0..MAX_PAYLOAD) { "ADB 帧长度超出范围。" }
+        val payload = ByteArray(length)
+        input.readFully(payload)
+        require(payload.sumOf { it.toInt() and 0xff } == checksum) { "ADB 帧校验失败。" }
+        return AdbWireFrame(command, arg0, arg1, payload)
+    }
+
+}
+
+internal data class L06SyncCodec(
+    val stat: Int,
+    val send: Int,
+    val data: Int,
+    val done: Int,
+    val okay: Int,
+    val fail: Int
+)
+
+internal object L06SyncCodecs {
+    val numeric = L06SyncCodec(2, 4, 6, 7, 7, 8)
+    val ascii = L06SyncCodec(0x54415453, 0x444E4553, 0x41544144, 0x454E4F44, 0x59414B4F, 0x4C494146)
+}
+
+internal object L06SyncWireIds {
+    fun encode(id: Int): ByteArray = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(id).array()
+    fun encode(id: String): ByteArray {
+        require(id.length == 4)
+        return id.toByteArray(Charsets.US_ASCII)
+    }
+}
+
+internal object L06SyncPackets {
+    fun encode(id: Int, bytes: ByteArray): ByteArray = encode(L06SyncWireIds.encode(id), bytes)
+
+    fun encode(id: String, bytes: ByteArray): ByteArray = encode(L06SyncWireIds.encode(id), bytes)
+
+    private fun encode(id: ByteArray, bytes: ByteArray): ByteArray =
+        ByteBuffer.allocate(id.size + Int.SIZE_BYTES + bytes.size)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .put(id)
+            .putInt(bytes.size)
+            .put(bytes)
+            .array()
+}
+
+internal class AdbVerificationRequiredException(val promptObserved: Boolean = false) : IllegalStateException(
+    "所选 L06 设备要求额外验证。留空使用内置默认值，也可以输入该设备的调试密码。"
+)
+internal class AdbVerificationRejectedException : IllegalStateException(
+    "所选 L06 设备未接受当次验证，未上传 APK。"
+)
+
+internal object L06DefaultVerification {
+    private const val VALUE = "adb36987"
+    fun forObservedPrompt(promptObserved: Boolean): CharArray? = if (promptObserved) VALUE.toCharArray() else null
+}
+
+internal object AdbVerificationPolicy {
+    fun maySubmit(promptObserved: Boolean, selected: Boolean, connected: Boolean): Boolean =
+        promptObserved && selected && connected
+}
+
+internal class AdbHostIdentity(private val privateEncoded: ByteArray, private val public: RSAPublicKey) {
+    fun sign(token: ByteArray): ByteArray {
+        val privateKey = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(privateEncoded))
+        val digestInfo = SHA1_DIGEST_INFO_PREFIX + token
+        return Cipher.getInstance("RSA/ECB/PKCS1Padding").run {
+            init(Cipher.ENCRYPT_MODE, privateKey)
+            doFinal(digestInfo)
+        }
+    }
+
+    fun publicPayload(): ByteArray {
+        val modulus = public.modulus.toByteArray().let { if (it.size == 257) it.copyOfRange(1, it.size) else it }
+        require(modulus.size == 256)
+        val little = modulus.reversedArray()
+        val first = ByteBuffer.wrap(little).order(ByteOrder.LITTLE_ENDIAN).int
+        var inverse = 1
+        repeat(5) { inverse *= (2 - first * inverse) }
+        val result = ByteBuffer.allocate(524).order(ByteOrder.LITTLE_ENDIAN).putInt(64).putInt(-inverse).put(little)
+        val rr = java.math.BigInteger.ONE.shiftLeft(4096).mod(public.modulus).toByteArray()
+            .let { if (it.size == 257) it.copyOfRange(1, it.size) else it }.reversedArray()
+        result.put(rr.copyOf(256)).putInt(public.publicExponent.toInt())
+        return (Base64.getEncoder().encodeToString(result.array()) + " toolbox@local\u0000").toByteArray()
+    }
+
+    companion object {
+        private val SHA1_DIGEST_INFO_PREFIX = byteArrayOf(
+            0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
+            0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14
+        )
+
+        fun load(directory: File): AdbHostIdentity {
+            directory.mkdirs()
+            val privateFile = File(directory, "identity.pk8")
+            val publicFile = File(directory, "identity.der")
+            val factory = KeyFactory.getInstance("RSA")
+            if (!privateFile.isFile || !publicFile.isFile) {
+                val generator = KeyPairGenerator.getInstance("RSA")
+                generator.initialize(2048)
+                val pair = generator.generateKeyPair()
+                privateFile.writeBytes(pair.private.encoded)
+                publicFile.writeBytes(pair.public.encoded)
+            }
+            val privateEncoded = privateFile.readBytes()
+            return AdbHostIdentity(privateEncoded, factory.generatePublic(X509EncodedKeySpec(publicFile.readBytes())) as RSAPublicKey)
+        }
+    }
+}
+
+internal class L06AdbClient(
+    private val endpoint: AdbEndpoint,
+    private val network: Network?,
+    private val keyDirectory: File,
+    private val defaultVerification: (Boolean) -> CharArray? = L06DefaultVerification::forObservedPrompt,
+    private val selected: () -> Boolean,
+    private val currentSession: () -> Long
+) : AutoCloseable {
+    private val socket = Socket()
+    private lateinit var input: DataInputStream
+    private val remoteIds = mutableMapOf<Int, Int>()
+    private val pendingPayloads = mutableMapOf<Int, ByteArrayOutputStream>()
+    private val deferredFrames = AdbFrameInbox()
+    private val acknowledgedChannels = mutableSetOf<Int>()
+    private val closedChannels = mutableSetOf<Int>()
+    private val installInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var nextLocalId = 1
+    private var pendingVerificationChannel: Int? = null
+    private var pendingVerificationPromptObserved = false
+    private var authorizedShellChannel: Int? = null
+    @Volatile private var connected = false
+    @Volatile private var closed = false
+    private var sessionId = 0L
+    @Volatile private var peerMaxData = AdbWireCodec.LOCAL_MAX_DATA
+
+    fun isShellAuthorized(): Boolean = authorizedShellChannel != null && connected && !closed
+
+    fun invalidateAuthorization() {
+        pendingVerificationChannel = null
+        pendingVerificationPromptObserved = false
+        authorizedShellChannel = null
+    }
+
+    fun invalidatePendingVerification() {
+        pendingVerificationChannel = null
+        pendingVerificationPromptObserved = false
+        if (authorizedShellChannel == null) close()
+    }
+
+    fun connect(currentSessionId: Long) {
+        sessionId = currentSessionId
+        try {
+            connectSocket()
+        } catch (error: Throwable) {
+            close()
+            throw error
+        }
+    }
+
+    private fun connectSocket() {
+        require(endpoint.kind == AdbServiceKind.LEGACY) { "L06 兼容模式只支持传统 ADB 连接服务。" }
+        val address = AdbNetworkPolicy.numericAddress(endpoint.host, endpoint.interfaceIndex)
+        socket.tcpNoDelay = true
+        network?.bindSocket(socket)
+        socket.connect(InetSocketAddress(address, endpoint.port), 8_000)
+        input = DataInputStream(socket.getInputStream())
+        writeFrame(AdbWireCodec.CNXN, 0x01000000, AdbWireCodec.LOCAL_MAX_DATA, "host::features=cmd\u0000".toByteArray())
+        val identity by lazy { AdbHostIdentity.load(keyDirectory) }
+        socket.soTimeout = 15_000
+        var authStep = 0
+        while (authStep < 3) {
+            val frame = nextFrame()
+            when (frame.command) {
+                AdbWireCodec.CNXN -> {
+                    require(frame.arg1 > 0) { "设备公布的 ADB 帧上限无效。" }
+                    peerMaxData = AdbWireCodec.maxFramePayload(frame.arg1)
+                    check(selected() && sessionId == currentSession()) { "设备连接已过期，旧会话已关闭。" }
+                    connected = true
+                    return
+                }
+                AdbWireCodec.STLS -> throw IllegalStateException("设备要求标准 ADB 无线配对，请使用标准 ADB 模式。")
+                AdbWireCodec.AUTH -> {
+                    require(frame.arg0 == 1 && frame.payload.size == 20) { "设备 ADB 授权请求无效。" }
+                    val (type, payload) = if (authStep == 0) 2 to identity.sign(frame.payload) else 3 to identity.publicPayload()
+                    writeFrame(AdbWireCodec.AUTH, type, 0, payload)
+                    authStep++
+                }
+                AdbWireCodec.CLSE -> throw IllegalStateException("设备关闭了 ADB 连接。")
+                else -> throw IllegalStateException("设备返回了未知 ADB 授权结果。")
+            }
+        }
+        throw IllegalStateException("设备尚未确认本机生成的调试密钥，请在设备授权提示中确认后重试。")
+    }
+
+    fun install(apk: File, verification: CharArray?, progress: (String, Int) -> Unit): String {
+        check(installInProgress.compareAndSet(false, true)) { "当前设备正在执行安装操作。" }
+        try {
+            return installLocked(apk, verification, progress)
+        } finally {
+            installInProgress.set(false)
+        }
+    }
+
+    private fun installLocked(apk: File, verification: CharArray?, progress: (String, Int) -> Unit): String {
+        check(connected && !closed) { "请先连接已选中的设备。" }
+        require(apk.isFile && apk.extension.equals("apk", true) && apk.length() > 0) { "所选 APK 不可用。" }
+        var shell = pendingVerificationChannel ?: authorizedShellChannel
+        if (shell == null) shell = openChannel("shell:")
+        val temporary = "/data/local/tmp/deepal-toolbox-${UUID.randomUUID().toString().replace("-", "")}.apk"
+        var transferStarted = false
+        var success = false
+        try {
+            val promptText = readQuiet(shell, 1500)
+            if (AdbPasswordPrompt.isPrompt(promptText) && verification == null) {
+                pendingVerificationPromptObserved = true
+                pendingVerificationChannel = shell
+                throw AdbVerificationRequiredException(promptObserved = true)
+            }
+            val shellPort = object : L06ShellAuthorizationPort {
+                override fun submitVerification(value: CharArray): String {
+                    checkCurrentSession("设备选择已改变，未发送认证内容。")
+                    val encoded = Charsets.UTF_8.encode(CharBuffer.wrap(value))
+                    val payload = ByteArray(encoded.remaining() + 1)
+                    encoded.get(payload, 0, payload.size - 1)
+                    payload[payload.lastIndex] = 10
+                    try {
+                        writeChannel(shell, payload)
+                    } finally {
+                        payload.fill(0)
+                    }
+                    return readQuiet(shell, 1500)
+                }
+
+                override fun proveShellAuthorization(): Boolean {
+                    checkCurrentSession("设备选择已改变，未执行 shell 验证。")
+                    val result = command(shell, ":", 3000)
+                    return AdbShellProof.isSuccessful(result.output, result.marker)
+                }
+            }
+            try {
+                return L06AuthorizationGate(defaultVerification).authorizeThen(
+                    promptText,
+                    selectedDevice = selected(),
+                    connectedSession = connected,
+                    selectedSessionId = sessionId,
+                    currentSessionId = currentSession(),
+                    port = shellPort,
+                    previousPromptObserved = pendingVerificationPromptObserved,
+                    suppliedVerification = verification
+                ) {
+                    checkCurrentSession("设备连接已取消，未上传 APK。")
+                    checkCurrentSession("设备选择已改变，未上传 APK。")
+                    pendingVerificationPromptObserved = false
+                    pendingVerificationChannel = null
+                    authorizedShellChannel = shell
+                    progress("正在确认设备文件传输…", 0)
+                    checkCurrentSession("设备连接已取消，未上传 APK。")
+                    val syncCodec = detectSyncCodec()
+                    checkCurrentSession("设备连接已取消，未上传 APK。")
+                    checkCurrentSession("设备选择已改变，未上传 APK。")
+                    transferStarted = true
+            val sync = openChannel("sync:")
+            progress("sync_opened", 0)
+                    try {
+                        checkCurrentSession("设备连接已取消，未上传 APK。")
+                        upload(sync, apk, temporary, syncCodec) { percent -> progress("正在传送 APK…", percent) }
+                    } finally { closeChannel(sync) }
+                    progress("正在安装应用…", 100)
+                    val command = "pm install -r '" + temporary.replace("'", "'\\''") + "'"
+                    checkCurrentSession("设备连接已取消，未执行安装命令。")
+                    checkCurrentSession("设备选择已改变，未执行安装命令。")
+                    val result = command(shell, command, 180_000)
+                    if (!AdbNetworkPolicy.isExplicitSuccess(result.output, 0)) throw IllegalStateException("所选设备未返回 Success 安装标记。")
+                    success = true
+                    "Success"
+                }
+            } catch (error: AdbVerificationRequiredException) {
+                pendingVerificationPromptObserved = error.promptObserved || pendingVerificationPromptObserved
+                pendingVerificationChannel = shell
+                authorizedShellChannel = null
+                throw error
+            } catch (error: AdbVerificationRejectedException) {
+                pendingVerificationChannel = shell
+                authorizedShellChannel = null
+                throw error
+            }
+        } finally {
+            verification?.fill('\u0000')
+            if (AdbUploadCleanupPolicy.shouldRemoveTemporaryFile(transferStarted, connected, closed)) {
+                runCatching { command(shell, "rm -f -- '$temporary'", 5_000) }
+            }
+            if (authorizedShellChannel != shell && pendingVerificationChannel != shell) runCatching { closeChannel(shell) }
+            if (!success && pendingVerificationChannel == null && authorizedShellChannel == null) close()
+        }
+    }
+
+    fun cancelInstall() {
+        close()
+    }
+
+    fun isInstallInProgress(): Boolean = installInProgress.get()
+
+    private fun openChannel(service: String): Int {
+        val local = nextLocalId++
+        writeFrame(AdbWireCodec.OPEN, local, 0, (service + '\u0000').toByteArray())
+        while (true) {
+            readOneFrameIntoQueues()
+            if (local in closedChannels) throw IllegalStateException("设备拒绝打开调试通道。")
+            if (local in acknowledgedChannels) {
+                acknowledgedChannels.remove(local)
+                return local
+            }
+        }
+    }
+
+    private fun writeChannel(local: Int, bytes: ByteArray, beforeEachChunk: (() -> Unit)? = null) {
+        val chunkSize = AdbWireCodec.maxFramePayload(peerMaxData)
+        var offset = 0
+        do {
+            beforeEachChunk?.invoke()
+            val end = minOf(offset + chunkSize, bytes.size)
+            writeFrame(AdbWireCodec.WRTE, local, remoteIds[local] ?: 0, bytes.copyOfRange(offset, end))
+            awaitWriteAcknowledgement(local)
+            offset = end
+        } while (offset < bytes.size)
+    }
+
+    private fun awaitWriteAcknowledgement(local: Int) {
+        while (local !in acknowledgedChannels) {
+            if (local in closedChannels) throw IllegalStateException("设备关闭了调试通道。")
+            readOneFrameIntoQueues()
+        }
+        acknowledgedChannels.remove(local)
+    }
+
+    private fun readChannel(local: Int, timeout: Int): String {
+        val output = ByteArrayOutputStream()
+        val buffered = pendingPayloads.remove(local)
+        if (buffered != null) output.write(buffered.toByteArray())
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
+        while (output.size() == 0 && System.nanoTime() < deadline) {
+            if (local in closedChannels) throw IllegalStateException("设备关闭了调试通道。")
+            val remaining = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
+            socket.soTimeout = remaining
+            readOneFrameIntoQueues()
+            pendingPayloads.remove(local)?.let { output.write(it.toByteArray()) }
+        }
+        if (output.size() == 0) throw java.net.SocketTimeoutException("设备没有返回 shell 内容。")
+        return output.toByteArray().toString(Charsets.UTF_8)
+    }
+
+    private fun readQuiet(local: Int, timeout: Int): String {
+        val output = StringBuilder()
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
+        while (System.nanoTime() < deadline) {
+            val remaining = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
+            try { output.append(readChannel(local, remaining)) }
+            catch (_: java.net.SocketTimeoutException) { break }
+        }
+        return output.toString()
+    }
+
+    private fun command(local: Int, shellCommand: String, timeout: Int): AdbShellCommandResult {
+        val marker = "__DEEPAL_${UUID.randomUUID().toString().replace("-", "")}"
+        val wrapped = "$shellCommand; __dt_rc=\$?; printf '\\n%s:%d\\n' '$marker' \"\$__dt_rc\"\n"
+        writeChannel(local, wrapped.toByteArray())
+        val output = StringBuilder()
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
+        while (System.nanoTime() < deadline) {
+            val remaining = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
+            val chunk = readChannel(local, remaining)
+            output.append(chunk)
+            if (Regex("(?m)^${Regex.escape(marker)}:[0-9]+\\r?$").containsMatchIn(output)) {
+                return AdbShellCommandResult(marker, output.toString())
+            }
+            if (AdbPasswordPrompt.isPrompt(output.toString())) throw AdbVerificationRequiredException(promptObserved = true)
+        }
+        throw java.util.concurrent.TimeoutException("等待设备确认调试命令超时。")
+    }
+
+    private fun detectSyncCodec(): L06SyncCodec {
+        val failures = mutableListOf<Throwable>()
+        for (codec in listOf(L06SyncCodecs.numeric, L06SyncCodecs.ascii)) {
+            val channel = openChannel("sync:")
+            try {
+                writeChannel(channel, syncPacket(codec.stat, "/data/local/tmp".toByteArray()))
+                val responseId = readChannelUInt32(channel, 3000)
+                if (responseId == codec.fail) throw IllegalStateException("sync stat returned failure")
+                if (responseId == codec.stat) {
+                    readChannelBytes(channel, 12, 3000)
+                    return codec
+                }
+                throw IllegalStateException("sync stat response did not match")
+            } catch (error: Exception) {
+                failures += error
+            } finally {
+                runCatching { closeChannel(channel) }
+            }
+        }
+        throw IllegalStateException("设备文件传输协议未能确认，未上传 APK。", failures.lastOrNull())
+    }
+
+    private fun upload(channel: Int, apk: File, remote: String, codec: L06SyncCodec, progress: (Int) -> Unit) {
+        checkCurrentSession("设备选择已改变，未上传 APK。")
+        writeChannel(channel, syncPacket(codec.send, "$remote,33206".toByteArray()))
+        apk.inputStream().buffered().use { input ->
+            val bytes = ByteArray(65536)
+            var sent = 0L
+            while (true) {
+                val size = input.read(bytes)
+                if (size < 0) break
+                checkCurrentSession("设备选择已改变，已停止 APK 上传。")
+                val frame = syncPacket(codec.data, bytes.copyOf(size))
+                writeChannel(channel, frame) {
+                    checkCurrentSession("设备连接已取消，已停止 APK 上传。")
+                    checkCurrentSession("设备选择已改变，已停止 APK 上传。")
+                }
+                frame.fill(0)
+                sent += size
+                progress((sent * 100 / apk.length()).toInt().coerceIn(0, 99))
+            }
+        }
+        checkCurrentSession("设备选择已改变，已停止 APK 上传。")
+        writeChannel(channel, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(codec.done)
+            .putInt((System.currentTimeMillis() / 1000).toInt()).array())
+        val replyId = readChannelUInt32(channel, 15_000)
+        val replySize = readChannelUInt32(channel, 15_000)
+        if (replyId == codec.fail) {
+            val errorSize = replySize.coerceAtMost(64 * 1024)
+            readChannelBytes(channel, errorSize, 15_000)
+            throw IllegalStateException("设备拒绝接收 APK 文件。")
+        }
+        if (replyId != codec.okay || replySize != 0) {
+            throw IllegalStateException("设备未确认 APK 传送完成。")
+        }
+    }
+
+    private fun syncPacket(id: Int, bytes: ByteArray) = L06SyncPackets.encode(id, bytes)
+
+    private fun syncPacket(id: String, bytes: ByteArray) = L06SyncPackets.encode(id, bytes)
+
+    private fun checkCurrentSession(message: String) {
+        check(selected() && connected && !closed && sessionId == currentSession()) { message }
+    }
+
+    private fun readChannelBytes(local: Int, expectedBytes: Int, timeout: Int): ByteArray {
+        require(expectedBytes in 0..AdbWireCodec.MAX_PAYLOAD)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
+        val buffer = ByteArrayOutputStream(expectedBytes.coerceAtMost(1024))
+        while (buffer.size() < expectedBytes) {
+            val pending = pendingPayloads[local]
+            if (pending != null && pending.size() > 0) {
+                val bytes = pending.toByteArray()
+                val consumed = minOf(expectedBytes - buffer.size(), bytes.size)
+                buffer.write(bytes, 0, consumed)
+                val remaining = if (consumed >= bytes.size) byteArrayOf() else bytes.copyOfRange(consumed, bytes.size)
+                if (remaining.isEmpty()) pendingPayloads.remove(local)
+                else pendingPayloads[local] = ByteArrayOutputStream().apply { write(remaining) }
+                continue
+            }
+            if (local in closedChannels) throw IllegalStateException("设备关闭了调试通道。")
+            socket.soTimeout = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
+            readOneFrameIntoQueues()
+        }
+        val received = buffer.toByteArray()
+        if (received.size > expectedBytes) {
+            val remaining = received.copyOfRange(expectedBytes, received.size)
+            pendingPayloads[local] = ByteArrayOutputStream().apply { write(remaining) }
+        }
+        return received.copyOf(expectedBytes)
+    }
+
+    private fun readOneFrameIntoQueues() {
+        val frame = nextFrame()
+        when (frame.command) {
+            AdbWireCodec.OKAY -> {
+                remoteIds[frame.arg1] = frame.arg0
+                acknowledgedChannels += frame.arg1
+            }
+            AdbWireCodec.WRTE -> {
+                writeFrame(AdbWireCodec.OKAY, frame.arg1, frame.arg0)
+                pendingPayloads.getOrPut(frame.arg1) { ByteArrayOutputStream() }.write(frame.payload)
+            }
+            AdbWireCodec.CLSE -> closedChannels += frame.arg1
+            else -> throw IllegalStateException("设备返回无效的通道帧。")
+        }
+    }
+
+    private fun readChannelUInt32(local: Int, timeout: Int): Int =
+        ByteBuffer.wrap(readChannelBytes(local, 4, timeout)).order(ByteOrder.LITTLE_ENDIAN).int
+
+    private fun closeChannel(local: Int) {
+        if (!socket.isClosed) writeFrame(AdbWireCodec.CLSE, local, remoteIds[local] ?: 0)
+    }
+
+    private fun nextFrame() = AdbWireCodec.read(input)
+    private fun writeFrame(command: Int, arg0: Int, arg1: Int, payload: ByteArray = byteArrayOf()) {
+        require(payload.size <= AdbWireCodec.maxFramePayload(peerMaxData)) { "ADB 帧超过本地或设备公布的上限。" }
+        socket.getOutputStream().apply { write(AdbWireCodec.encode(command, arg0, arg1, payload)); flush() }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        connected = false
+        pendingVerificationChannel = null
+        pendingVerificationPromptObserved = false
+        authorizedShellChannel = null
+        pendingPayloads.clear()
+        acknowledgedChannels.clear()
+        closedChannels.clear()
+        runCatching { socket.close() }
+    }
+}

@@ -15,29 +15,24 @@ data class AdbState(
 
 object AdbGateway {
     private const val LIBRARY = "libadb.so"
-    @Volatile
-    private var lastSignature = ""
+    @Volatile private var lastSignature = ""
 
     fun state(context: Context): AdbState {
         ToolboxDiagnostics.initialize(context.applicationContext)
         val abis = Build.SUPPORTED_ABIS.toList()
         val active = abis.firstOrNull { it == "arm64-v8a" || it == "x86_64" }.orEmpty()
-        val directory = File(context.applicationInfo.nativeLibraryDir)
-        val binary = File(directory, LIBRARY)
+        val binary = File(context.applicationInfo.nativeLibraryDir, LIBRARY)
         val available = binary.isFile && binary.length() > 0
-        val message = when {
+        val state = AdbState(available, listOf("arm64-v8a", "x86_64"), active, when {
             !available -> "内置 ADB 原生程序未解压到当前 ABI 目录"
             active.isEmpty() -> "当前设备 ABI 不在支持的双 ABI 范围内"
-            else -> "内置 ADB 原生程序已就绪；未连接默认 5037 或真实设备"
-        }
-        val state = AdbState(available, listOf("arm64-v8a", "x86_64"), active, message)
+            else -> "标准无线 ADB 可用；服务仅使用应用私有回环端口"
+        })
         val signature = "$active|$available"
         if (signature != lastSignature) {
             lastSignature = signature
-            ToolboxDiagnostics.event(
-                "adb", "state", DiagnosticResult.SUCCESS,
-                "ABI=$active 原生程序可用=$available；仅做静态检查，不启动设备命令"
-            )
+            ToolboxDiagnostics.event("adb", "state", if (available) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                "mode=availability count=${if (available) 1 else 0} elapsed_ms=0 error_type=")
         }
         return state
     }

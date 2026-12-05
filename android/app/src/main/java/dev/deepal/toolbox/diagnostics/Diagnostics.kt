@@ -38,6 +38,7 @@ data class DiagnosticEvent(
 
 object DiagnosticRedactor {
     private val credential = Regex("(?i)(password|passwd|token|secret|api[_-]?key|authorization|bearer)\\s*[=:]\\s*\\S+")
+    private val verificationValue = Regex("(?i)(verification|pairing[_ -]?code|shell[_ -]?password|adb[_ -]?password)\\s*[=:]\\s*\\S+")
     private val githubPat = Regex("(?i)\\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{30,})\\b")
     private val bearerHeader = Regex("(?i)\\bbearer\\s+[A-Za-z0-9._~+/-]+\\b")
     private val longSecret = Regex("\\b[A-Za-z0-9+/=_-]{40,}\\b")
@@ -54,6 +55,7 @@ object DiagnosticRedactor {
         .let { serial.replace(it, "$1=[已隐藏]") }
         .let { privatePath.replace(it, "[私有路径]") }
         .let { uriValue.replace(it, "[地址]") }
+        .let { verificationValue.replace(it, "$1=[已隐藏]") }
         .let { packageFile.replace(it, "[文件名]") }
         .lineSequence()
         .map { if (it.length > 512) it.take(512) + "…" else it }

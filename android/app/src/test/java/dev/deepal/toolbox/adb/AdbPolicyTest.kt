@@ -1,0 +1,737 @@
+package dev.deepal.toolbox.adb
+
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.File
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.InetAddress
+import java.net.Inet6Address
+import java.util.ArrayDeque
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AdbPolicyTest {
+    @Test
+    fun adbWireFramesAreReadBackToBackWithoutAlignmentPadding() {
+        val first = AdbWireCodec.encode(AdbWireCodec.WRTE, 1, 2, byteArrayOf(0x41))
+        val second = AdbWireCodec.encode(AdbWireCodec.CLSE, 3, 4, byteArrayOf(0x42, 0x43))
+        val input = DataInputStream(ByteArrayInputStream(first + second))
+        assertEquals(25, first.size)
+        assertEquals(listOf<Byte>(0x41), AdbWireCodec.read(input).payload.toList())
+        assertEquals(listOf<Byte>(0x42, 0x43), AdbWireCodec.read(input).payload.toList())
+        assertEquals(0, input.available())
+    }
+
+    @Test
+    fun adbFramesWaitingOnOtherChannelsDoNotBlockSelectedChannelReads() {
+        val inbox = AdbFrameInbox()
+        val other = AdbWireFrame(AdbWireCodec.WRTE, 7, 2, byteArrayOf(9))
+        val selected = AdbWireFrame(AdbWireCodec.WRTE, 8, 1, byteArrayOf(4))
+        inbox.offer(other)
+        inbox.offer(selected)
+        assertEquals(selected, inbox.poll(1))
+        assertEquals(other, inbox.poll(2))
+        assertNull(inbox.poll(1))
+    }
+
+    @Test
+    fun shellProofRequiresZeroExitStatusFromGeneratedMarker() {
+        val marker = "__DEEPAL_0123456789abcdef0123456789abcdef"
+        assertTrue(AdbShellProof.isSuccessful("\n$marker:0\n", marker))
+        assertFalse(AdbShellProof.isSuccessful("\n$marker:1\n", marker))
+        assertFalse(AdbShellProof.isSuccessful("\n__DEEPAL_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:0\n", marker))
+        assertFalse(AdbShellProof.isSuccessful("verification accepted", marker))
+    }
+
+    @Test
+    fun selectedDeviceRelayForwardsBytesAndClosesWithItsSession() {
+        val device = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val deviceReply = byteArrayOf(8, 6, 7, 5)
+        val deviceWorker = Thread {
+            device.accept().use { socket ->
+                val request = ByteArray(4)
+                socket.getInputStream().read(request)
+                socket.getOutputStream().write(deviceReply)
+            }
+        }.apply { isDaemon = true; start() }
+        val relay = AdbNetworkRelay("127.0.0.1", device.localPort) { }
+        try {
+            val (relayHost, relayPort) = relay.localAddress.split(':')
+            Socket(relayHost, relayPort.toInt()).use { socket ->
+                socket.soTimeout = 2_000
+                socket.getOutputStream().write(byteArrayOf(1, 3, 3, 7))
+                val response = ByteArray(deviceReply.size)
+                socket.getInputStream().read(response)
+                assertEquals(deviceReply.toList(), response.toList())
+            }
+            deviceWorker.join(2_000)
+            assertFalse(deviceWorker.isAlive)
+        } finally {
+            relay.close()
+            device.close()
+        }
+    }
+
+    @Test
+    fun networkRelayRequiresSelectedNetworkBinderForDeviceSocket() {
+        val device = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val deviceWorker = Thread {
+            device.accept().use { socket ->
+                socket.soTimeout = 2_000
+                val request = ByteArray(3)
+                socket.getInputStream().read(request)
+                socket.getOutputStream().write(byteArrayOf(9))
+            }
+        }.apply { isDaemon = true; start() }
+        val relay = AdbNetworkRelay("127.0.0.1", device.localPort) { socket -> seen += "bound" }
+        try {
+            val (host, port) = relay.localAddress.split(':')
+            Socket(host, port.toInt()).use { client ->
+                client.soTimeout = 2_000
+                client.getOutputStream().write(byteArrayOf(1, 2, 3))
+                assertEquals(9, client.getInputStream().read())
+            }
+            deviceWorker.join(2_000)
+            assertEquals(listOf("bound"), seen)
+            assertFalse(deviceWorker.isAlive)
+        } finally {
+            relay.close()
+            device.close()
+        }
+    }
+
+    @Test
+    fun syncCodecsUseLittleEndianNumericIdsOrAsciiIds() {
+        assertEquals(2, L06SyncCodecs.numeric.stat)
+        assertEquals(4, L06SyncCodecs.numeric.send)
+        assertEquals(0x54415453, L06SyncCodecs.ascii.stat)
+        assertEquals(0x444E4553, L06SyncCodecs.ascii.send)
+        assertEquals(listOf<Byte>(2, 0, 0, 0), L06SyncWireIds.encode(L06SyncCodecs.numeric.stat).toList())
+        assertEquals("STAT", L06SyncWireIds.encode(L06SyncCodecs.ascii.stat).toString(Charsets.US_ASCII))
+    }
+
+    @Test
+    fun syncPacketsHaveExactLengthAndNoAlignmentPadding() {
+        val payload = byteArrayOf(0x31, 0x32, 0x33)
+        val numeric = L06SyncPackets.encode(L06SyncCodecs.numeric.data, payload)
+        val ascii = L06SyncPackets.encode("DATA", payload)
+
+        assertEquals(8 + payload.size, numeric.size)
+        assertEquals(8 + payload.size, ascii.size)
+        assertEquals(listOf<Byte>(6, 0, 0, 0, 3, 0, 0, 0, 0x31, 0x32, 0x33), numeric.toList())
+        assertEquals("DATA", ascii.copyOfRange(0, 4).toString(Charsets.US_ASCII))
+        assertEquals(listOf<Byte>(3, 0, 0, 0), ascii.copyOfRange(4, 8).toList())
+        assertEquals(payload.toList(), ascii.copyOfRange(8, ascii.size).toList())
+    }
+
+    @Test
+    fun partiallyStartedUploadIsEligibleForRemoteTemporaryCleanup() {
+        assertTrue(AdbUploadCleanupPolicy.shouldRemoveTemporaryFile(true, true, false))
+        assertFalse(AdbUploadCleanupPolicy.shouldRemoveTemporaryFile(false, true, false))
+        assertFalse(AdbUploadCleanupPolicy.shouldRemoveTemporaryFile(true, false, false))
+        assertFalse(AdbUploadCleanupPolicy.shouldRemoveTemporaryFile(true, true, true))
+    }
+
+    @Test
+    fun searchRangeSelectsCurrentNetworkByDefaultAndAllWhenEnabled() {
+        val current = network(1, true)
+        val other = network(2, false)
+        val secondSubnet = other.copy(addresses = listOf(AdbLocalAddress("10.0.0.2", 24)))
+        assertEquals(listOf(current), AdbNetworkPolicy.searchNetworks(listOf(current, other), false))
+        assertEquals(listOf(current, other), AdbNetworkPolicy.searchNetworks(listOf(current, other), true))
+        assertEquals(listOf(2L), AdbNetworkPolicy.searchNetworks(listOf(current.copy(isCurrent = false), secondSubnet.copy(isCurrent = true)), false).map { it.id })
+    }
+
+    @Test
+    fun manualDeviceSelectionMustBelongToAnExplicitlySearchedNetwork() {
+        val current = network(1, true, "192.0.2.3/24")
+        val other = network(2, false, "198.51.100.5/24")
+
+        val selectedOnCurrent = AdbNetworkPolicy.manualEndpoint("192.0.2.8", 5555, AdbServiceKind.LEGACY, listOf(current))
+        assertEquals(1L, selectedOnCurrent.networkId)
+        try {
+            AdbNetworkPolicy.manualEndpoint("192.0.2.8", 5555, AdbServiceKind.LEGACY, listOf(other))
+            throw AssertionError("Expected an address outside the selected network to be rejected")
+        } catch (_: IllegalArgumentException) { }
+
+        try {
+            AdbNetworkPolicy.manualEndpoint("192.0.2.8", 5555, AdbServiceKind.LEGACY, listOf(current, current.copy(id = 3)))
+            throw AssertionError("Expected overlapping network ownership to be rejected")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test
+    fun serviceKindsSeparatePairingAndConnectPorts() {
+        assertEquals(AdbServiceKind.LEGACY, AdbNetworkPolicy.SERVICE_TYPES["_adb._tcp."])
+        assertEquals(AdbServiceKind.TLS_CONNECT, AdbNetworkPolicy.SERVICE_TYPES["_adb-tls-connect._tcp."])
+        assertEquals(AdbServiceKind.PAIRING, AdbNetworkPolicy.SERVICE_TYPES["_adb-tls-pairing._tcp."])
+        assertFalse(AdbServiceKind.PAIRING == AdbServiceKind.TLS_CONNECT)
+    }
+
+    @Test
+    fun ipv6LinkLocalRetainsScopeAndRejectsWrongNetwork() {
+        val owner = network(1, true, "fe80::1234%1/64")
+        val endpoint = AdbNetworkPolicy.resolvedEndpoint("fe80::5678", 5555, AdbServiceKind.LEGACY, "device", 1, listOf(owner))
+        assertTrue(endpoint!!.host.endsWith("%1"))
+        assertNull(AdbNetworkPolicy.resolvedEndpoint("fe80::5678%2", 5555, AdbServiceKind.LEGACY, "device", 1, listOf(owner)))
+    }
+
+    @Test
+    fun userCanOnlyConnectAfterExplicitlySelectingMatchingCandidate() {
+        val selected = AdbEndpoint("192.0.2.8", 5555, AdbServiceKind.LEGACY)
+        val other = AdbEndpoint("192.0.2.9", 5555, AdbServiceKind.LEGACY)
+        assertEquals(selected, AdbNetworkPolicy.connectTarget(selected, selected))
+        assertNull(AdbNetworkPolicy.connectTarget(null, selected))
+        assertNull(AdbNetworkPolicy.connectTarget(selected, other))
+        assertNull(AdbNetworkPolicy.connectTarget(selected.copy(kind = AdbServiceKind.PAIRING), selected.copy(kind = AdbServiceKind.PAIRING)))
+    }
+
+    @Test
+    fun deviceVerificationPromptIsDetectedOnlyWhenPresented() {
+        assertTrue(AdbPasswordPrompt.isPrompt("Please input password:"))
+        assertTrue(AdbPasswordPrompt.isPrompt("请输入车机密码："))
+        assertTrue(AdbPasswordPrompt.isPrompt("验证shell密码："))
+        assertFalse(AdbPasswordPrompt.isPrompt("pm install -r app.apk"))
+    }
+
+    @Test
+    fun genericAuthorizationMessagesDoNotTriggerL06ShellPassword() {
+        assertFalse(AdbPasswordPrompt.isPrompt("device offline: unauthorized"))
+        assertFalse(AdbPasswordPrompt.isPrompt("error: failed to authenticate to device"))
+        assertFalse(AdbPasswordPrompt.isPrompt("authorization failed"))
+        assertFalse(AdbPasswordPrompt.isPrompt("verification required"))
+        assertFalse(AdbPasswordPrompt.isPrompt("verification code:"))
+        assertFalse(AdbPasswordPrompt.isPrompt("permission denied while opening shell"))
+        assertFalse(AdbPasswordPrompt.isPrompt("command output says please input password for another service"))
+        assertFalse(AdbPasswordPrompt.isPrompt("warning\nPlease input password for another service"))
+    }
+
+    @Test
+    fun blankVerificationUsesBuiltInCandidateOnlyForAnObservedSelectedSessionPrompt() {
+        val defaultCandidate = L06DefaultVerification.forObservedPrompt(true)
+        val emptyInputCandidate = AdbVerificationInputPolicy.candidate(charArrayOf())
+        val inputOverride = AdbVerificationInputPolicy.candidate(charArrayOf('u', 's', 'e', 'r'))
+        assertTrue(defaultCandidate != null)
+        assertEquals(null, L06DefaultVerification.forObservedPrompt(false))
+        assertTrue(emptyInputCandidate.isEmpty())
+        assertEquals(listOf('u', 's', 'e', 'r'), inputOverride!!.toList())
+        defaultCandidate?.fill('\u0000')
+        inputOverride.fill('\u0000')
+
+        val events = mutableListOf<String>()
+        val completed = L06AuthorizationGate(L06DefaultVerification::forObservedPrompt).authorizeThen(
+            "password:", true, true, 7L, 7L, FakeShellPort(events, listOf("accepted"))
+        ) { events += "upload" }
+
+        assertEquals(Unit, completed)
+        assertEquals(listOf("verification", "proof", "upload"), events)
+    }
+
+    @Test
+    fun changingAdbModeRequiresDroppingThePriorConnection() {
+        assertFalse(AdbConnectionPolicy.requiresDisconnect(AdbMode.STANDARD, AdbMode.STANDARD))
+        assertTrue(AdbConnectionPolicy.requiresDisconnect(AdbMode.STANDARD, AdbMode.L06_COMPATIBLE))
+        assertTrue(AdbConnectionPolicy.requiresDisconnect(AdbMode.L06_COMPATIBLE, AdbMode.STANDARD))
+    }
+
+    @Test
+    fun cancelledOldConnectionCannotPublishAfterSelectionChanges() {
+        val oldEndpoint = AdbEndpoint("192.0.2.8", 5555)
+        val newEndpoint = AdbEndpoint("192.0.2.9", 5555)
+        val oldSelectionIsCurrent = java.util.concurrent.atomic.AtomicBoolean(true)
+        val oldClosed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val published = java.util.concurrent.CopyOnWriteArrayList<AdbEndpoint>()
+        val blocked = java.util.concurrent.CountDownLatch(1)
+        val continueHandshake = java.util.concurrent.CountDownLatch(1)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val oldRelay = object : AdbConnectionRelay {
+            override val localAddress: String = "127.0.0.1:12345"
+            override fun close() { oldClosed.set(true) }
+        }
+        val worker = Thread {
+            try {
+                AdbConnectionTransaction.connect(
+                    endpoint = oldEndpoint,
+                    requestedMode = AdbMode.STANDARD,
+                    isCurrent = { oldSelectionIsCurrent.get() },
+                    connectStandard = { oldRelay },
+                    connectL06 = { error("unused") },
+                    publication = AdbConnectionPublication(oldEndpoint, AdbMode.STANDARD, 1),
+                    publish = { expected, _, _ ->
+                        check(oldSelectionIsCurrent.get())
+                        published += expected.endpoint
+                    },
+                    runCommand = AdbConnectionCommandPort { arguments, _ ->
+                        if (arguments.first() == "connect") AdbCommandResult(0, "connected")
+                        else {
+                            blocked.countDown()
+                            continueHandshake.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                            AdbCommandResult(0, "device")
+                        }
+                    }
+                )
+            } catch (error: Throwable) {
+                failure.set(error)
+            }
+        }.apply { start() }
+
+        assertTrue(blocked.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        oldSelectionIsCurrent.set(false)
+        continueHandshake.countDown()
+        worker.join(2_000)
+
+        assertFalse(worker.isAlive)
+        assertTrue(failure.get() is IllegalStateException)
+        assertTrue(oldClosed.get())
+        assertTrue(published.isEmpty())
+    }
+
+    @Test
+    fun cancellingBusyAdbOperationKeepsInstallMutexUntilWorkerExits() {
+        val operation = AdbOperationLock()
+        val owner = Any()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val worker = Thread {
+            if (operation.tryBegin(owner)) {
+                entered.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                operation.end(owner)
+            }
+        }.apply { start() }
+
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(operation.isBusyFor(owner))
+        assertFalse(operation.tryBegin(Any()))
+        assertTrue(operation.isBusyFor(owner))
+
+        release.countDown()
+        worker.join(2_000)
+
+        assertFalse(worker.isAlive)
+        assertFalse(operation.isBusyFor(owner))
+        val nextOwner = Any()
+        assertTrue(operation.tryBegin(nextOwner))
+        operation.end(nextOwner)
+    }
+
+    @Test
+    fun standardAdbCancellationDestroysTheActiveInstallProcess() {
+        val cancellation = AdbCommandCancellation()
+        val generation = cancellation.begin()
+        val destroyCalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val releaseWait = java.util.concurrent.CountDownLatch(1)
+        val process = object : Process() {
+            @Volatile private var alive = true
+            override fun getOutputStream() = java.io.ByteArrayOutputStream()
+            override fun getInputStream() = java.io.ByteArrayInputStream(byteArrayOf())
+            override fun getErrorStream() = java.io.ByteArrayInputStream(byteArrayOf())
+            override fun waitFor(): Int { releaseWait.await(2, java.util.concurrent.TimeUnit.SECONDS); alive = false; return 137 }
+            override fun waitFor(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean =
+                releaseWait.await(timeout, unit).also { if (it) alive = false }
+            override fun exitValue(): Int = if (alive) throw IllegalThreadStateException() else 137
+            override fun destroy() { alive = false; releaseWait.countDown() }
+            override fun destroyForcibly(): Process { destroyCalled.set(true); alive = false; releaseWait.countDown(); return this }
+            override fun isAlive(): Boolean = alive
+        }
+
+        assertTrue(cancellation.attach(generation, process))
+        cancellation.cancel()
+
+        assertTrue(destroyCalled.get())
+        assertFalse(process.isAlive)
+        assertFalse(cancellation.canContinue(generation))
+    }
+
+    @Test
+    fun updateCancellationCompletesUiOnlyAfterAdbOperationHasStopped() {
+        val operationStopped = java.util.concurrent.CountDownLatch(1)
+        val uiCompleted = java.util.concurrent.CountDownLatch(1)
+        val eventOrder = java.util.concurrent.CopyOnWriteArrayList<String>()
+        AdbUpdateCancellation.cancel(
+            AdbUpdateCancellationPort {
+                eventOrder += "cancel_started"
+                operationStopped.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                eventOrder += "operation_stopped"
+            }
+        ) {
+            eventOrder += "ui_unlocked"
+            uiCompleted.countDown()
+        }
+
+        assertEquals(1, uiCompleted.count)
+        operationStopped.countDown()
+        assertTrue(uiCompleted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(listOf("cancel_started", "operation_stopped", "ui_unlocked"), eventOrder.toList())
+    }
+
+    @Test
+    fun connectionCommitRejectsChangedSessionModeOrDevice() {
+        val oldEndpoint = AdbEndpoint("192.0.2.8", 5555)
+        assertTrue(AdbSessionCommitPolicy.mayPublishConnection(4, 4, oldEndpoint, oldEndpoint, AdbMode.STANDARD, AdbMode.STANDARD))
+        assertFalse(AdbSessionCommitPolicy.mayPublishConnection(4, 5, oldEndpoint, oldEndpoint, AdbMode.STANDARD, AdbMode.STANDARD))
+        assertFalse(AdbSessionCommitPolicy.mayPublishConnection(4, 4, oldEndpoint, AdbEndpoint("192.0.2.9", 5555), AdbMode.STANDARD, AdbMode.STANDARD))
+        assertFalse(AdbSessionCommitPolicy.mayPublishConnection(4, 4, oldEndpoint, oldEndpoint, AdbMode.L06_COMPATIBLE, AdbMode.STANDARD))
+    }
+
+    @Test
+    fun rejectedAuthenticationUploadsNoBytesAndDisconnects() {
+        val fixture = FakeInstallOperations(verificationAccepted = false, proofAccepted = false)
+        val apk = temporaryApk()
+        try {
+            AdbInstallTransaction(fixture).run(apk, null)
+            throw AssertionError("Expected authorization failure")
+        } catch (_: IllegalStateException) {
+            assertEquals(0, fixture.uploadCount)
+            assertEquals(1, fixture.disconnectCount)
+        } finally { apk.delete() }
+    }
+
+    @Test
+    fun wrongManualVerificationUploadNoBytesAndClearInput() {
+        val apk = temporaryApk()
+        val verification = charArrayOf('x')
+        val fixture = FakeInstallOperations(verificationAccepted = false, proofAccepted = true)
+        try {
+            AdbInstallTransaction(fixture).run(apk, verification)
+            throw AssertionError("Expected verification failure")
+        } catch (_: IllegalStateException) {
+            assertEquals(0, fixture.uploadCount)
+            assertEquals(1, fixture.disconnectCount)
+            assertTrue(verification.all { it == '\u0000' })
+        } finally { apk.delete() }
+    }
+
+    @Test
+    fun goodVerificationIsClearedAndShellProofPrecedesTransfer() {
+        val apk = temporaryApk()
+        val fixture = FakeInstallOperations(verificationAccepted = true, proofAccepted = true)
+        val verification = charArrayOf('s', 'a', 'f', 'e')
+        try {
+            assertEquals("Success", AdbInstallTransaction(fixture).run(apk, verification))
+            assertTrue(verification.all { it == '\u0000' })
+            assertEquals(1, fixture.uploadCount)
+            assertEquals(1, fixture.installCount)
+            assertTrue(fixture.events.indexOf("proof") < fixture.events.indexOf("upload"))
+        } finally { apk.delete() }
+    }
+
+    @Test
+    fun installFailureCleansUploadedFileAndDisconnects() {
+        val fixture = FakeInstallOperations(verificationAccepted = true, proofAccepted = true, installOutput = "Failure [INSTALL_FAILED]")
+        val apk = temporaryApk()
+        try {
+            AdbInstallTransaction(fixture).run(apk, null)
+            throw AssertionError("Expected install failure")
+        } catch (_: IllegalStateException) {
+            assertEquals(1, fixture.uploadCount)
+            assertEquals(1, fixture.cleanupCount)
+            assertEquals(0, fixture.disconnectCount)
+        } finally { apk.delete() }
+    }
+
+    @Test
+    fun onlyExplicitSuccessLineCountsAsInstalled() {
+        assertTrue(AdbNetworkPolicy.isExplicitSuccess("Success\n", 0))
+        assertFalse(AdbNetworkPolicy.isExplicitSuccess("Installation succeeded", 0))
+        assertFalse(AdbNetworkPolicy.isExplicitSuccess("Success", 1))
+    }
+
+    @Test
+    fun diagnosticsContainOnlyStageModeCountTimingAndErrorType() {
+        val output = AdbDiagnosticRecord("install", "failure", "selected_device", 0, 42, "IOException").format()
+        assertTrue(output.contains("mode=selected_device"))
+        assertTrue(output.contains("count=0"))
+        assertFalse(output.contains("192.0.2.8"))
+        assertFalse(output.contains("device-name"))
+        assertFalse(output.contains("host-key"))
+    }
+
+    @Test
+    fun explicitNetworkSelectionFiltersMdnCandidateToThatConnectedNetwork() {
+        val first = network(1, true, "192.0.2.3/24")
+        val second = network(2, false, "198.51.100.5/24")
+        val candidate = AdbEndpoint("192.0.2.8", 5555, AdbServiceKind.TLS_CONNECT, networkId = 1)
+        assertTrue(AdbNetworkPolicy.candidateBelongsTo(candidate, listOf(first), allConnected = true))
+        assertFalse(AdbNetworkPolicy.candidateBelongsTo(candidate, listOf(second), allConnected = true))
+        assertTrue(AdbNetworkPolicy.candidateBelongsTo(candidate, listOf(first, second), allConnected = true))
+    }
+
+    @Test
+    fun relayRouteIsPinnedToItsSingleDiscoveredNetwork() {
+        val currentNetworkDevice = AdbEndpoint("192.0.2.8", 5555, networkId = 1)
+        val otherNetworkDevice = AdbEndpoint("198.51.100.8", 5555, networkId = 2)
+
+        assertEquals(1L, AdbNetworkRoutePolicy.selectedNetworkId(currentNetworkDevice, listOf(1L, 2L)))
+        assertEquals(2L, AdbNetworkRoutePolicy.selectedNetworkId(otherNetworkDevice, listOf(1L, 2L)))
+        assertNull(AdbNetworkRoutePolicy.selectedNetworkId(currentNetworkDevice.copy(networkId = 0), listOf(1L, 2L)))
+        assertEquals(1L, AdbNetworkRoutePolicy.selectedNetworkId(currentNetworkDevice.copy(networkId = 0), listOf(1L, 1L)))
+    }
+
+    @Test
+    fun legacyDeviceWithoutMdnsRequiresManualAddressAndPort() {
+        val local = network(1, true, "192.0.2.3/24")
+        val noDiscoveredServices = emptyList<AdbEndpoint>()
+
+        assertTrue(noDiscoveredServices.isEmpty())
+        assertEquals(
+            AdbEndpoint("192.0.2.8", 5555, AdbServiceKind.LEGACY, interfaceIndex = 1, networkId = 1),
+            AdbNetworkPolicy.manualEndpoint("192.0.2.8", 5555, AdbServiceKind.LEGACY, listOf(local))
+        )
+    }
+
+    @Test
+    fun discoveryScopeHonorsPreAndroid13CurrentNetworkFallback() {
+        val current = network(1, true)
+        val other = network(2, false, "198.51.100.5/24")
+        val otherCandidate = AdbEndpoint("198.51.100.8", 5555, networkId = 2)
+
+        assertFalse(AdbDiscoveryScopePolicy.contains(otherCandidate, listOf(current, other), true, true))
+        assertTrue(AdbDiscoveryScopePolicy.contains(otherCandidate, listOf(current, other), true, false))
+    }
+
+    @Test
+    fun diagnosticsNeverSerializeDeviceAddressOrName() {
+        val record = AdbDiagnosticRecord("discovery", "success", "current_network", 2)
+        val report = record.format()
+        assertFalse(report.contains("192."))
+        assertFalse(report.contains("deepal-head-unit"))
+    }
+
+    @Test
+    fun boundedAdbFrameRejectsOversizedPayload() {
+        try {
+            AdbWireCodec.encode(AdbWireCodec.WRTE, 1, 1, ByteArray(AdbWireCodec.MAX_PAYLOAD + 1))
+            throw AssertionError("Expected oversized frame rejection")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test
+    fun ipv6ManualAddressMustKeepAValidScope() {
+        val address = AdbNetworkPolicy.numericAddress("fe80::1234%1") as Inet6Address
+        assertEquals(1, address.scopeId)
+        try {
+            AdbNetworkPolicy.numericAddress("fe80::1234")
+            throw AssertionError("Expected missing IPv6 scope rejection")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test
+    fun l06VerificationIsLimitedToOneSelectedLiveConnection() {
+        val scope = AdbVerificationScope()
+        val first = AdbEndpoint("192.0.2.11", 5555)
+        val second = AdbEndpoint("192.0.2.12", 5555)
+        scope.connect(first, AdbMode.L06_COMPATIBLE)
+        scope.requireVerification(first, AdbMode.L06_COMPATIBLE)
+        assertFalse(scope.canReuse(first, AdbMode.L06_COMPATIBLE))
+        scope.authorize(first, AdbMode.L06_COMPATIBLE)
+        assertTrue(scope.canReuse(first, AdbMode.L06_COMPATIBLE))
+        assertFalse(scope.canReuse(second, AdbMode.L06_COMPATIBLE))
+        assertFalse(scope.canReuse(first, AdbMode.STANDARD))
+        scope.invalidate()
+        assertFalse(scope.canReuse(first, AdbMode.L06_COMPATIBLE))
+    }
+
+    @Test
+    fun shellAuthorizationHasPromptGateAndMustPrecedeUpload() {
+        val events = mutableListOf<String>()
+        val port = FakeShellPort(events, listOf("", "marker:0"))
+        L06AuthorizationGate { null }.authorize("welcome", true, true, 1L, 1L, port)
+        events += "push"
+        events += "install"
+        assertEquals(listOf("proof", "push", "install"), events)
+    }
+
+    @Test
+    fun shellPromptUsesCandidateAndSuccessProofBeforeTransfer() {
+        val events = mutableListOf<String>()
+        L06AuthorizationGate { prompt -> if (prompt) charArrayOf('s', 'a', 'm', 'p', 'l', 'e') else null }
+            .authorize("input password:", true, true, 1L, 1L, FakeShellPort(events, listOf("accepted", "marker:0")))
+        events += "push"
+        assertEquals(listOf("verification", "proof", "push"), events)
+    }
+
+    @Test
+    fun emptyAndRepeatedShellPromptsNeverReachTransfer() {
+        val empty = mutableListOf<String>()
+        try {
+            L06AuthorizationGate { null }.authorize("password:", true, true, 1L, 1L, FakeShellPort(empty, listOf("marker:0")))
+            throw AssertionError("Expected empty verification prompt")
+        } catch (_: AdbVerificationRequiredException) { }
+        assertTrue(empty.isEmpty())
+
+        val rejected = mutableListOf<String>()
+        try {
+            L06AuthorizationGate { charArrayOf('w', 'r', 'o', 'n', 'g') }.authorize(
+                "password:", true, true, 1L, 1L, FakeShellPort(rejected, listOf("password:"))
+            )
+            throw AssertionError("Expected rejected verification")
+        } catch (_: AdbVerificationRequiredException) { }
+        assertEquals(listOf("verification"), rejected)
+        assertFalse(rejected.contains("push"))
+    }
+
+    @Test
+    fun failedDefaultAndManualAuthenticationNeverRunUploadCallback() {
+        var uploadCount = 0
+        val defaultEvents = mutableListOf<String>()
+        try {
+            L06AuthorizationGate(L06DefaultVerification::forObservedPrompt).authorizeThen(
+                "password:", true, true, 1L, 1L, FakeShellPort(defaultEvents, listOf("password:"))
+            ) { uploadCount++ }
+            throw AssertionError("Expected rejected built-in verification")
+        } catch (_: AdbVerificationRequiredException) { }
+        assertEquals(listOf("verification"), defaultEvents)
+        assertEquals(0, uploadCount)
+
+        val manualEvents = mutableListOf<String>()
+        try {
+            L06AuthorizationGate(L06DefaultVerification::forObservedPrompt).authorizeThen(
+                "password:", true, true, 2L, 2L,
+                FakeShellPort(manualEvents, listOf("password:")),
+                suppliedVerification = charArrayOf('b', 'a', 'd')
+            ) { uploadCount++ }
+            throw AssertionError("Expected rejected manual verification")
+        } catch (_: AdbVerificationRejectedException) { }
+        assertEquals(listOf("verification"), manualEvents)
+        assertEquals(0, uploadCount)
+    }
+
+    @Test
+    fun verificationInputOverridesBuiltInCandidateWithoutCallingDefaultProvider() {
+        var defaultWasRequested = false
+        val events = mutableListOf<String>()
+        L06AuthorizationGate {
+            defaultWasRequested = true
+            L06DefaultVerification.forObservedPrompt(it)
+        }.authorize(
+            "password:", true, true, 1L, 1L,
+            FakeShellPort(events, listOf("accepted", "marker:0")),
+            suppliedVerification = charArrayOf('u', 's', 'e', 'r')
+        )
+
+        assertFalse(defaultWasRequested)
+        assertEquals(listOf("verification", "proof"), events)
+    }
+
+    @Test
+    fun badManualVerificationFailsBeforeUploadAndDoesNotLeak() {
+        val events = mutableListOf<String>()
+        val verification = charArrayOf('s', 'a', 'f', 'e')
+        val port = FakeShellPort(events, listOf("password:"))
+        try {
+            L06AuthorizationGate { charArrayOf('d', 'e', 'f', 'a', 'u', 'l', 't') }
+                .authorize("password:", true, true, 1L, 1L, port, suppliedVerification = verification)
+            throw AssertionError("Expected rejected verification")
+        } catch (_: AdbVerificationRejectedException) { }
+        assertEquals(listOf("verification"), events)
+        assertFalse(events.contains("push"))
+        assertTrue(verification.all { it == '\u0000' })
+    }
+
+    @Test
+    fun disconnectedOrUnselectedSessionCannotUseVerificationCandidate() {
+        listOf(false to true, true to false).forEach { (selected, connected) ->
+            val events = mutableListOf<String>()
+            try {
+                L06AuthorizationGate { null }.authorize("password:", selected, connected, 1L, 1L, FakeShellPort(events, emptyList()))
+                throw AssertionError("Expected session rejection")
+            } catch (_: IllegalStateException) { }
+            assertTrue(events.isEmpty())
+        }
+    }
+
+    @Test
+    fun pairingServiceCannotBeUsedForConnectOrInstall() {
+        val pairing = AdbEndpoint("192.0.2.8", 37123, AdbServiceKind.PAIRING)
+        assertNull(AdbNetworkPolicy.connectTarget(pairing, pairing))
+        try {
+            pairing.validateConnectTarget()
+            throw AssertionError("Expected pairing port rejection")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test
+    fun pairingEntryRequiresStandardModeSelectedPairingServiceAndMatchingNetwork() {
+        val current = network(1, true, "192.0.2.3/24")
+        val other = network(2, false, "198.51.100.5/24")
+        val pairing = AdbEndpoint("192.0.2.8", 37123, AdbServiceKind.PAIRING, networkId = current.id)
+
+        assertEquals("输入配对码", AdbPairingEntryPolicy.BUTTON_LABEL)
+        assertEquals("配对", AdbPairingEntryPolicy.CONFIRM_LABEL)
+        assertTrue(AdbPairingEntryPolicy.canOpen(AdbMode.STANDARD, pairing, pairing, listOf(current), false))
+        assertFalse(AdbPairingEntryPolicy.canOpen(AdbMode.STANDARD, pairing, null, listOf(current), false))
+        assertFalse(AdbPairingEntryPolicy.canOpen(AdbMode.STANDARD, pairing, pairing, listOf(other), true))
+        assertFalse(AdbPairingEntryPolicy.canOpen(AdbMode.L06_COMPATIBLE, pairing, pairing, listOf(current), false))
+        assertFalse(AdbPairingEntryPolicy.canOpen(AdbMode.STANDARD, pairing.copy(kind = AdbServiceKind.TLS_CONNECT), pairing, listOf(current), false))
+    }
+
+    @Test
+    fun pairingButtonAndPositiveActionRemainConnectedToTheDialogFlow() {
+        val source = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
+
+        assertTrue(source.contains("context.button(AdbPairingEntryPolicy.BUTTON_LABEL, style = ButtonStyle.OUTLINED) { showPairingDialog() }"))
+        assertTrue(source.contains(".setPositiveButton(AdbPairingEntryPolicy.CONFIRM_LABEL, null)"))
+        assertTrue(source.contains("dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener"))
+        assertTrue(source.contains("adbInstaller.pair(endpoint, code, allConnectedNetworks)"))
+    }
+
+    @Test
+    fun oldAndroidDiscoveryScopeIsExplicitlyLimitedToCurrentNetwork() {
+        val current = network(1, true)
+        val other = network(2, false, "198.51.100.5/24")
+        assertEquals(listOf(current), AdbNetworkPolicy.discoverableNetworks(listOf(current, other), true, false))
+        assertEquals(listOf(current, other), AdbNetworkPolicy.discoverableNetworks(listOf(current, other), true, true))
+    }
+
+    private fun network(id: Long, current: Boolean, address: String = "192.0.2.3/24"): AdbLanNetwork {
+        val pieces = address.split('/')
+        val interfaceIndex = pieces[0].substringAfter('%', "").toIntOrNull() ?: 1
+        return AdbLanNetwork(id, interfaceIndex, "network", listOf(AdbLocalAddress(pieces[0], pieces[1].toInt())), current)
+    }
+
+    private fun temporaryApk(): File = File.createTempFile("adb-test", ".apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+
+    private class FakeInstallOperations(
+        private val verificationAccepted: Boolean,
+        private val proofAccepted: Boolean,
+        private val installOutput: String = "Success"
+    ) : AdbInstallOperations {
+        var uploadCount = 0
+        var cleanupCount = 0
+        var disconnectCount = 0
+        var installCount = 0
+        val events = mutableListOf<String>()
+        override fun submitShellVerification(verification: CharArray): Boolean {
+            events += "verification"
+            verification.fill('\u0000')
+            return verificationAccepted
+        }
+        override fun proveShellAuthorization(): Boolean { events += "proof"; return proofAccepted }
+        override fun upload(apk: File) { uploadCount++; events += "upload" }
+        override fun install(): String { installCount++; events += "install"; return installOutput }
+        override fun removeTemporaryFile() { cleanupCount++ }
+        override fun disconnect() { disconnectCount++ }
+    }
+
+    private class FakeShellPort(
+        private val events: MutableList<String>,
+        responses: List<String>
+    ) : L06ShellAuthorizationPort {
+        private val replies = ArrayDeque(responses)
+        override fun submitVerification(value: CharArray): String {
+            events += "verification"
+            value.fill('\u0000')
+            return if (replies.isEmpty()) "" else replies.removeFirst()
+        }
+        override fun proveShellAuthorization(): Boolean {
+            events += "proof"
+            return true
+        }
+    }
+}
