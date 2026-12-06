@@ -2,9 +2,11 @@ package dev.deepal.toolbox.update
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.text.Editable
 import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -30,6 +32,7 @@ import dev.deepal.toolbox.shizuku.ShizukuGateway
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
+import dev.deepal.toolbox.ui.MarkdownRenderer
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.button
@@ -125,11 +128,13 @@ object UpdateDialog {
         )
 
         val bodyView = context.text(
-            release.body.ifBlank { "暂无更新说明" },
+            "暂无更新说明",
             TextStyles.BodyMedium,
             TextTone.PRIMARY
         ).apply {
-            setTextIsSelectable(true)
+            movementMethod = LinkMovementMethod.getInstance()
+            linksClickable = true
+            highlightColor = Color.TRANSPARENT
         }
         val notesContent = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -161,6 +166,49 @@ object UpdateDialog {
             isIndeterminate = true
         }
         val progressText = context.text("准备连接下载节点…", TextStyles.BodySmall, TextTone.SECONDARY)
+        val rawBody = release.body.trim()
+        if (rawBody.isNotEmpty()) {
+            val renderedBody = runCatching {
+                MarkdownRenderer.render(context, rawBody) { url ->
+                    val parsed = Uri.parse(url)
+                    val host = parsed.host.orEmpty().ifBlank { "unknown" }
+                    runCatching {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, parsed))
+                        ToolboxDiagnostics.event(
+                            "update",
+                            "open_release_link",
+                            DiagnosticResult.SUCCESS,
+                            "更新弹窗点击链接；目标域名=$host"
+                        )
+                    }.onFailure { err ->
+                        ToolboxDiagnostics.eventChain(
+                            "update",
+                            "open_release_link",
+                            "更新弹窗打开链接失败；目标域名=$host",
+                            err
+                        )
+                        progressLayout.setVisibilityAnimated(true, root)
+                        progressBar.visibility = View.GONE
+                        progressText.setTextAnimated("此设备未安装可用浏览器")
+                    }
+                }
+            }.onSuccess {
+                ToolboxDiagnostics.event(
+                    "update",
+                    "render_release_notes",
+                    DiagnosticResult.SUCCESS,
+                    "更新说明 Markdown 渲染完成；长度=${rawBody.length}"
+                )
+            }.onFailure { err ->
+                ToolboxDiagnostics.eventChain(
+                    "update",
+                    "render_release_notes",
+                    "更新说明 Markdown 渲染失败，已回退纯文本",
+                    err
+                )
+            }.getOrElse { rawBody }
+            bodyView.text = renderedBody
+        }
         val openInstallerButton = context.button("前往「安装 APK」页", style = ButtonStyle.TONAL) {
             val cachedFile = downloadedApkFile
             val main = activity as? MainActivity
