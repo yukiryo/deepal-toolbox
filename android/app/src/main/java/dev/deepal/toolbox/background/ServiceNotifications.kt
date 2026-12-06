@@ -15,7 +15,6 @@ import dev.deepal.toolbox.R
 internal object ServiceNotifications {
     const val BACKGROUND_CHANNEL = "background-protection"
     const val BOOT_CHANNEL = "boot-start"
-    const val LANDSCAPE_CHANNEL = "force-landscape"
     const val HUD_CHANNEL = "hud-lyrics-bridge"
     const val AMBIENT_CHANNEL = "ambient-rhythm"
 

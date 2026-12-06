@@ -6,9 +6,22 @@
 
 ## [未发布]
 
+## [0.9.0] - 2026-12-06
+
+### 新增
+
+- **强制锁定横屏升级为 Shizuku 系统级兼容**：针对 Android 14 及以上系统，按所选应用逐包写入 5 项系统方向与窗口兼容规则，不修改系统全局方向或显示设置。
+- **精准台账与开机自动校对**：保留总开关并在启用状态下增删应用即时同步；支持一键精准还原全部台账及开机等待 Shizuku 后自动补写或补还原未完成项。
+- **一键回读真实系统状态**：页面内可随时回读并展示每个已选应用在系统侧 5 项兼容规则的生效情况。
+
 ### 变更
 
 - 应用与文档正式更名为「深蓝L06工具箱」（包名与发行签名不变，老版本可直接覆盖升级并保留原有设置）。
+- **取消全局悬浮覆盖与前台常驻服务**：规则由系统持久化生效，零后台常驻也不强杀目标应用；已选应用列表从旧版平滑保留。
+
+### 移除
+
+- 移除悬浮窗权限（`SYSTEM_ALERT_WINDOW`）、使用情况访问权限（`PACKAGE_USAGE_STATS`）及旧版全局悬浮横屏模式；若此前使用全局模式，升级后请在页面中选择目标应用后重新启用。
 
 ## [0.8.0] - 2026-12-05
 
@@ -237,7 +250,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v0.8.0...HEAD
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/yukiryo/deepal-toolbox/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.4...v0.8.0
 [0.7.4]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.2...v0.7.3

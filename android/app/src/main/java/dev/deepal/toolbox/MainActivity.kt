@@ -54,7 +54,6 @@ import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
-import dev.deepal.toolbox.landscape.ForceLandscapeService
 import dev.deepal.toolbox.prefs.NightModePolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.prefs.ToolboxSettingsSnapshot
@@ -123,7 +122,7 @@ private data class ToolDefinition(
 private val TOOLS = listOf(
     ToolDefinition("split-apk", "修改 APK", "为应用加入分屏兼容或应用内 DPI 工具", R.drawable.ic_split, ::SplitApkPage),
     ToolDefinition("auto-scale", "应用自动缩放", "按应用设置缩放比例，打开时自动生效", R.drawable.ic_text_size, ::AutoScalePage),
-    ToolDefinition("force-landscape", "强制锁定横屏", "开启后持续保持横屏，可随时停止", R.drawable.ic_landscape, ::ForceLandscapePage),
+    ToolDefinition("force-landscape", "强制锁定横屏", "通过 Shizuku 为指定应用启用系统级横屏兼容，零后台常驻", R.drawable.ic_landscape, ::ForceLandscapePage),
     ToolDefinition("hud-lyrics", "媒体增强", "同步歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics, ::HudLyricsPage),
     ToolDefinition("adb-install", "安装 APK", "支持 Shizuku 本机安装或 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it) },
     ToolDefinition("background-boot", "后台与开机", "保持后台运行，开机或唤醒后自动恢复功能", R.drawable.ic_background, ::BackgroundBootPage)
@@ -1465,8 +1464,9 @@ class MainActivity : AppCompatActivity() {
                 else -> null
             }
             "force-landscape" -> when {
-                ForceLandscapeService.running -> "运行中" to BadgeTone.SUCCESS
-                snapshot.landscapeEnabled -> "已开启" to BadgeTone.ACTIVE
+                snapshot.landscapePendingResetCount > 0 -> "待还原" to BadgeTone.WARNING
+                snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty() ->
+                    "已启用 · ${snapshot.landscapeApps.size}应用" to BadgeTone.SUCCESS
                 else -> null
             }
             "hud-lyrics" -> if (snapshot.hudLyricsEnabled) "已开启" to BadgeTone.SUCCESS else null

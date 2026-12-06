@@ -2,6 +2,7 @@ package dev.deepal.toolbox
 
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.landscape.LandscapeApp
+import dev.deepal.toolbox.landscape.LandscapeSyncPolicy
 import dev.deepal.toolbox.prefs.BootPolicy
 import dev.deepal.toolbox.prefs.NightModePolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
@@ -82,6 +83,30 @@ class PreferencesRuleTest {
             ),
             roundTrip
         )
+    }
+
+    @Test
+    fun landscapeLedgerSerializationFiltersAndRoundTrips() {
+        val json = LandscapeSyncPolicy.ledgerToJson(
+            listOf(
+                LandscapeSyncPolicy.LandscapeLedgerEntry(
+                    packageName = " com.example.media ",
+                    label = "媒体",
+                    status = LandscapeSyncPolicy.LedgerStatus.APPLIED,
+                    updatedAtMs = 1700000000000L
+                ),
+                LandscapeSyncPolicy.LandscapeLedgerEntry(
+                    packageName = "dev.deepal.toolbox",
+                    label = "自身",
+                    status = LandscapeSyncPolicy.LedgerStatus.APPLIED,
+                    updatedAtMs = 1L
+                )
+            )
+        )
+        val parsed = LandscapeSyncPolicy.parseLedgerJson(json)
+        assertEquals(1, parsed.size)
+        assertEquals("com.example.media", parsed[0].packageName)
+        assertEquals(LandscapeSyncPolicy.LedgerStatus.APPLIED, parsed[0].status)
     }
 
     @Test

@@ -13,7 +13,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.hud.HudLyricsBridge
-import dev.deepal.toolbox.landscape.ForceLandscapeService
+import dev.deepal.toolbox.landscape.LandscapeCompatController
 import dev.deepal.toolbox.ui.AppEntry
 import dev.deepal.toolbox.ui.AppPickerDialog
 import dev.deepal.toolbox.ui.BadgeTone
@@ -558,7 +558,7 @@ class MediaCardPanel(
     private fun chooseJumpTarget() {
         if (disposed || busy) return
         scope.launch {
-            val apps = withContext(Dispatchers.IO) { ForceLandscapeService.launchableApps(appContext) }
+            val apps = withContext(Dispatchers.IO) { LandscapeCompatController.launchableApps(appContext) }
             if (disposed) return@launch
             val entries = ArrayList<AppEntry>(apps.size + 1)
             entries.add(AppEntry("", JUMP_FOLLOW_PLAYING))

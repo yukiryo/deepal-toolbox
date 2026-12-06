@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.UserManager
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.landscape.LandscapeApp
+import dev.deepal.toolbox.landscape.LandscapeSyncPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -23,8 +24,9 @@ data class ToolboxSettingsSnapshot(
     val bootLastStage: String?,
     val bootAutoScaleDesired: Boolean,
     val landscapeEnabled: Boolean,
-    val landscapeScope: Int,
     val landscapeApps: List<LandscapeApp>,
+    val landscapeLedger: List<LandscapeSyncPolicy.LandscapeLedgerEntry> = emptyList(),
+    val landscapePendingResetCount: Int = 0,
     val autoScaleEnabled: Boolean,
     val autoScaleRules: List<AutoScaleRule>,
     val hudLyricsEnabled: Boolean,
@@ -146,29 +148,35 @@ object ToolboxPreferences {
         val signal = devicePrefs.getString("lastSignalAction", null)
         val stage = devicePrefs.getString("lastStage", null)
         val signalAt = devicePrefs.getLong("lastSignalAt", 0)
-        ToolboxSettingsSnapshot(
-            displayScalePercent = displayPrefs.getInt("scalePercent", 0),
-            backgroundEnabled = backgroundPrefs.getBoolean("enabled", false),
-            bootStartEnabled = bootPrefs.getBoolean("enabled", devicePrefs.getBoolean("enabled", false)),
-            bootLastReport = bootPrefs.getString("lastReport", null),
-            bootLiveStatus = bootPrefs.getString("liveStatus", null),
-            bootLastSignal = BootPolicy.formatSignal(signal, signalAt),
-            bootLastStage = stage,
-            bootAutoScaleDesired = if (bootPrefs.contains("autoScaleDesired")) {
-                bootPrefs.getBoolean("autoScaleDesired", false)
-            } else {
-                autoPrefs.getBoolean("enabled", false)
-            },
-            landscapeEnabled = landscapePrefs.getBoolean("desiredEnabled", false),
-            landscapeScope = landscapePrefs.getInt("scope", 0),
-            landscapeApps = readLandscapeApps(landscapePrefs),
-            autoScaleEnabled = autoPrefs.getBoolean("enabled", false),
-            autoScaleRules = readAutoScaleRules(autoPrefs),
-            hudLyricsEnabled = hudPrefs.getBoolean("enabled", false),
-            nightMode = NightModePolicy.normalize(
-                displayPrefs.getInt("nightMode", NightModePolicy.MODE_SYSTEM)
+            val parsedLedger = readLandscapeLedger(landscapePrefs)
+            val pendingResets = parsedLedger.count {
+                it.status == LandscapeSyncPolicy.LedgerStatus.PENDING_RESET ||
+                    it.status == LandscapeSyncPolicy.LedgerStatus.PARTIAL
+            }
+            ToolboxSettingsSnapshot(
+                displayScalePercent = displayPrefs.getInt("scalePercent", 0),
+                backgroundEnabled = backgroundPrefs.getBoolean("enabled", false),
+                bootStartEnabled = bootPrefs.getBoolean("enabled", devicePrefs.getBoolean("enabled", false)),
+                bootLastReport = bootPrefs.getString("lastReport", null),
+                bootLiveStatus = bootPrefs.getString("liveStatus", null),
+                bootLastSignal = BootPolicy.formatSignal(signal, signalAt),
+                bootLastStage = stage,
+                bootAutoScaleDesired = if (bootPrefs.contains("autoScaleDesired")) {
+                    bootPrefs.getBoolean("autoScaleDesired", false)
+                } else {
+                    autoPrefs.getBoolean("enabled", false)
+                },
+                landscapeEnabled = landscapePrefs.getBoolean("desiredEnabled", false),
+                landscapeApps = readLandscapeApps(landscapePrefs),
+                landscapeLedger = parsedLedger,
+                landscapePendingResetCount = pendingResets,
+                autoScaleEnabled = autoPrefs.getBoolean("enabled", false),
+                autoScaleRules = readAutoScaleRules(autoPrefs),
+                hudLyricsEnabled = hudPrefs.getBoolean("enabled", false),
+                nightMode = NightModePolicy.normalize(
+                    displayPrefs.getInt("nightMode", NightModePolicy.MODE_SYSTEM)
+                )
             )
-        )
     }.getOrElse {
         ToolboxSettingsSnapshot(
             displayScalePercent = 0,
@@ -180,8 +188,9 @@ object ToolboxPreferences {
             bootLastStage = null,
             bootAutoScaleDesired = false,
             landscapeEnabled = false,
-            landscapeScope = 0,
             landscapeApps = emptyList(),
+            landscapeLedger = emptyList(),
+            landscapePendingResetCount = 0,
             autoScaleEnabled = false,
             autoScaleRules = emptyList(),
             hudLyricsEnabled = false,
@@ -282,12 +291,22 @@ object ToolboxPreferences {
         if (raw.isNullOrBlank()) emptyList() else parseLandscapeAppsJson(raw)
     }.getOrDefault(emptyList())
 
-    fun setLandscapeSelection(context: Context, scope: Int, apps: List<LandscapeApp>): Boolean =
+    fun setLandscapeApps(context: Context, apps: List<LandscapeApp>): Boolean =
         landscape(context).edit()
-            .putInt("scope", scope)
             .putString("appsJson", landscapeAppsToJson(apps))
+            .remove("scope")
             .remove("package")
             .remove("label")
+            .commit()
+
+    fun readLandscapeLedger(prefs: SharedPreferences): List<LandscapeSyncPolicy.LandscapeLedgerEntry> = runCatching {
+        val raw = prefs.getString("ledgerJson", null)
+        if (raw.isNullOrBlank()) emptyList() else LandscapeSyncPolicy.parseLedgerJson(raw)
+    }.getOrDefault(emptyList())
+
+    fun writeLandscapeLedger(context: Context, entries: List<LandscapeSyncPolicy.LandscapeLedgerEntry>): Boolean =
+        landscape(context).edit()
+            .putString("ledgerJson", LandscapeSyncPolicy.ledgerToJson(entries))
             .commit()
 
     fun setHudLyricsEnabled(context: Context, enabled: Boolean): Boolean =

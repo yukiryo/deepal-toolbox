@@ -230,14 +230,27 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
                     "已开启保持后台，正在等待系统启动前台会话。"
             })
             updateFeatureBadge(bgRestoreBadge, bootEnabled, backgroundEnabled, "将恢复")
-            updateFeatureBadge(landscapeRestoreBadge, bootEnabled, snapshot.landscapeEnabled, "将恢复")
+            when {
+                snapshot.landscapePendingResetCount > 0 ->
+                    landscapeRestoreBadge?.updateBadge(
+                        if (bootEnabled) "将自动还原" else "待自动还原",
+                        if (bootEnabled) BadgeTone.SUCCESS else BadgeTone.WARNING
+                    )
+                snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty() ->
+                    updateFeatureBadge(landscapeRestoreBadge, bootEnabled, true, "将校对并连 Shizuku")
+                else ->
+                    updateFeatureBadge(landscapeRestoreBadge, bootEnabled, false, "将校对并连 Shizuku")
+            }
+            val landscapeNeedsShizuku = (snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty()) ||
+                snapshot.landscapePendingResetCount > 0
+            val anyNeedsShizuku = snapshot.bootAutoScaleDesired || landscapeNeedsShizuku
             updateFeatureBadge(autoScaleRestoreBadge, bootEnabled, snapshot.autoScaleEnabled || snapshot.bootAutoScaleDesired, "将恢复并连 Shizuku")
             updateFeatureBadge(hudRestoreBadge, bootEnabled, snapshot.hudLyricsEnabled, "将恢复")
             updateFeatureBadge(ambientRestoreBadge, bootEnabled, AmbientRhythmSettings.enabled(activity), "将恢复")
-            shizuku?.text = snapshot.bootLiveStatus ?: if (snapshot.bootAutoScaleDesired) {
-                "开机后会等待 Shizuku 并自动重连。Shizuku 必须先运行。"
-            } else "开启自动缩放后，这里会显示开机自动重连状态。"
-            openShizuku?.setVisibilityAnimated(snapshot.bootAutoScaleDesired)
+            shizuku?.text = snapshot.bootLiveStatus ?: if (anyNeedsShizuku) {
+                "开机后会等待 Shizuku 并自动同步（自动缩放 / 强制横屏）。Shizuku 必须先运行。"
+            } else "开启自动缩放或强制横屏后，这里会显示开机自动重连与校对状态。"
+            openShizuku?.setVisibilityAnimated(anyNeedsShizuku)
             stopHost?.setVisibilityAnimated(BootRestoreService.isRunning)
             val batteryExempt = isIgnoringBatteryOptimizations(activity)
             val notificationsGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()

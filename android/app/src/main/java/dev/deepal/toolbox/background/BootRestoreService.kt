@@ -16,10 +16,17 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.hud.HudLyricsBridge
-import dev.deepal.toolbox.landscape.ForceLandscapeService
+import dev.deepal.toolbox.landscape.BootReconcileOutcome
+import dev.deepal.toolbox.landscape.LandscapeCompatController
 import dev.deepal.toolbox.mediacard.MediaCardService
 import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class BootRestoreService : Service() {
     companion object {
@@ -28,8 +35,8 @@ class BootRestoreService : Service() {
         private const val NOTIFICATION_ID = 4301
         private const val RESTORE_DELAY_MS = 1_500L
         private const val UNLOCK_POLL_MS = 1_500L
-        private const val AUTOSCALE_RETRY_MS = 3_000L
-        private const val AUTOSCALE_WAIT_LIMIT_MS = 5 * 60_000L
+        private const val SHIZUKU_RETRY_MS = 3_000L
+        private const val SHIZUKU_WAIT_LIMIT_MS = 5 * 60_000L
 
         @Volatile
         var isRunning: Boolean = false
@@ -58,11 +65,17 @@ class BootRestoreService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var restoreRunnable: Runnable? = null
-    private var autoScaleWaitRunnable: Runnable? = null
-    private var autoScaleWaitStarted = 0L
+    private var shizukuWaitRunnable: Runnable? = null
+    private var landscapeReconcileJob: Job? = null
+    private var shizukuWaitStarted = 0L
     private var autoScaleWaitSignature = ""
     private var autoScaleReapplyAttempts = 0
+    private var autoScaleDone = false
+    private var landscapeDone = false
+    private var landscapeInFlight = false
+    private var landscapeLastMessage = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -142,9 +155,10 @@ class BootRestoreService : Service() {
     }
 
     private fun restore(signal: String, startId: Int) {
-        cancelAutoScaleWait()
+        cancelShizukuWait()
         val results = mutableListOf<String>()
-        var waitForAutoScale = false
+        var needAutoScaleWait = false
+        var needLandscapeWait = false
         try {
             val snapshot = ToolboxPreferences.readSnapshot(this)
             if (!ToolboxPreferences.shouldStartThisBoot(this)) {
@@ -158,30 +172,22 @@ class BootRestoreService : Service() {
                 BackgroundProtectionService.start(this)
                 results += "保持后台=已请求"
             }
-            if (snapshot.landscapeEnabled) {
-                val targetPackages = snapshot.landscapeApps.map { it.packageName }.filter { it.isNotBlank() }
-                if (snapshot.landscapeScope == 1 && targetPackages.isEmpty()) {
-                    results += "横屏=无已选应用，跳过"
-                    ToolboxDiagnostics.event(
-                        "boot-start",
-                        "landscape_restore_skipped",
-                        DiagnosticResult.FAILURE,
-                        "分应用横屏无已选应用，跳过恢复"
-                    )
+            val landscapeNeedsWork = (snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty()) ||
+                snapshot.landscapePendingResetCount > 0
+            if (snapshot.landscapeEnabled && snapshot.landscapeApps.isEmpty() && snapshot.landscapePendingResetCount == 0) {
+                results += "强制横屏=无已选应用，跳过"
+                ToolboxDiagnostics.event(
+                    "boot-start",
+                    "landscape_restore_skipped",
+                    DiagnosticResult.FAILURE,
+                    "按应用横屏无已选应用且无待还原台账，跳过开机校对"
+                )
+            } else if (landscapeNeedsWork) {
+                needLandscapeWait = true
+                results += if (snapshot.landscapePendingResetCount > 0 && !snapshot.landscapeEnabled) {
+                    "强制横屏=待精准还原，等待 Shizuku"
                 } else {
-                    val started = ForceLandscapeService.start(
-                        context = this,
-                        scope = snapshot.landscapeScope,
-                        targetPackages = targetPackages,
-                        persist = false
-                    )
-                    results += if (started) "横屏=已请求" else "横屏=请求失败"
-                    ToolboxDiagnostics.event(
-                        "boot-start",
-                        "landscape_restore",
-                        if (started) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-                        "范围=${if (snapshot.landscapeScope == 1) "指定应用" else "全局"}；目标应用计数=${targetPackages.size}；已请求=$started"
-                    )
+                    "强制横屏=等待 Shizuku 校对"
                 }
             }
             if (snapshot.bootAutoScaleDesired) {
@@ -194,7 +200,7 @@ class BootRestoreService : Service() {
                     if (saved) {
                         AutoScaleController.bootRetry(this)
                         results += "自动缩放=已写入启用意图，等待 Shizuku"
-                        waitForAutoScale = true
+                        needAutoScaleWait = true
                     } else {
                         results += "自动缩放=启用意图写入失败"
                     }
@@ -246,16 +252,17 @@ class BootRestoreService : Service() {
                     )
                 }
             }
+            val waitingShizuku = needAutoScaleWait || needLandscapeWait
             val summary = results.joinToString("；").ifEmpty { "无已开启功能" }
             ToolboxPreferences.recordLiveStatus(
                 this,
-                if (waitForAutoScale) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
+                if (waitingShizuku) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
             )
             ToolboxPreferences.boot(this).edit().putString("lastReport", summary).apply()
-            ToolboxPreferences.recordBootStage(this, if (waitForAutoScale) "autoscale_waiting" else "restore_completed")
+            ToolboxPreferences.recordBootStage(this, if (waitingShizuku) "shizuku_waiting" else "restore_completed")
             ToolboxDiagnostics.event(
                 "boot-start",
-                if (waitForAutoScale) "restore_waiting_autoscale" else "restore_completed",
+                if (waitingShizuku) "restore_waiting_shizuku" else "restore_completed",
                 DiagnosticResult.SUCCESS,
                 "信号=$signal；未启动界面；$summary"
             )
@@ -265,110 +272,168 @@ class BootRestoreService : Service() {
             finish(startId)
             return
         }
-        if (waitForAutoScale) {
-            startAutoScaleWait(signal, startId)
+        if (needAutoScaleWait || needLandscapeWait) {
+            startShizukuWait(signal, startId, needAutoScaleWait, needLandscapeWait)
         } else {
             finish(startId)
         }
     }
 
-    private fun startAutoScaleWait(signal: String, startId: Int) {
-        cancelAutoScaleWait()
-        autoScaleWaitStarted = SystemClock.elapsedRealtime()
+    private fun startShizukuWait(
+        signal: String,
+        startId: Int,
+        needAutoScale: Boolean,
+        needLandscape: Boolean
+    ) {
+        cancelShizukuWait()
+        shizukuWaitStarted = SystemClock.elapsedRealtime()
         autoScaleWaitSignature = ""
         autoScaleReapplyAttempts = 0
+        autoScaleDone = !needAutoScale
+        landscapeDone = !needLandscape
+        landscapeInFlight = false
+        landscapeLastMessage = ""
         val runnable = object : Runnable {
             override fun run() {
                 if (!ToolboxPreferences.shouldStartThisBoot(this@BootRestoreService)) {
-                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机自动缩放等待已停止。")
+                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机 Shizuku 等待已停止。")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "autoscale_wait_cancelled",
+                        "shizuku_wait_cancelled",
                         DiagnosticResult.SUCCESS,
                         "用户关闭开机自启或停止本次等待"
                     )
                     finish(startId)
                     return
                 }
-                if (!ToolboxPreferences.autoScaleBootDesired(this@BootRestoreService)) {
-                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "自动缩放开机恢复已关闭。")
-                    ToolboxDiagnostics.event(
-                        "boot-start",
-                        "autoscale_wait_cancelled",
-                        DiagnosticResult.SUCCESS,
-                        "用户已关闭自动缩放或开机恢复"
-                    )
-                    finish(startId)
-                    return
+                val elapsed = SystemClock.elapsedRealtime() - shizukuWaitStarted
+                var autoStatusText = ""
+
+                if (!autoScaleDone) {
+                    if (!ToolboxPreferences.autoScaleBootDesired(this@BootRestoreService)) {
+                        autoScaleDone = true
+                    } else {
+                        val state = AutoScaleController.state(this@BootRestoreService)
+                        autoStatusText = state.status
+                        val signature = "连接=${state.capabilityAvailable} 启用=${state.enabled} " +
+                            "确认=${state.acknowledged} 状态=${state.status} 错误=${state.error}"
+                        if (signature != autoScaleWaitSignature) {
+                            autoScaleWaitSignature = signature
+                            ToolboxDiagnostics.event(
+                                "boot-start",
+                                "autoscale_wait_state",
+                                DiagnosticResult.START,
+                                "已等待=${elapsed}ms；$signature"
+                            )
+                        }
+                        if (state.capabilityAvailable && state.enabled && state.acknowledged) {
+                            autoScaleDone = true
+                            ToolboxDiagnostics.event(
+                                "boot-start",
+                                "autoscale_ready",
+                                DiagnosticResult.SUCCESS,
+                                "耗时=${elapsed}ms；信号=$signal；状态=${state.status}"
+                            )
+                        } else if (state.capabilityAvailable && !state.enabled && autoScaleReapplyAttempts < 3) {
+                            val rules = ToolboxPreferences.readAutoScaleRules(
+                                ToolboxPreferences.autoScale(this@BootRestoreService)
+                            )
+                            if (rules.isNotEmpty() && ToolboxPreferences.writeAutoScaleRules(this@BootRestoreService, rules, true)) {
+                                autoScaleReapplyAttempts++
+                                ToolboxDiagnostics.event(
+                                    "boot-start",
+                                    "autoscale_reapply",
+                                    DiagnosticResult.START,
+                                    "服务已连接但启用状态被清除，重新写入启用意图 attempt=$autoScaleReapplyAttempts"
+                                )
+                                AutoScaleController.bootRetry(this@BootRestoreService)
+                            }
+                        } else {
+                            AutoScaleController.bootRetry(this@BootRestoreService)
+                        }
+                    }
                 }
-                val state = AutoScaleController.state(this@BootRestoreService)
-                val elapsed = SystemClock.elapsedRealtime() - autoScaleWaitStarted
-                val signature = "连接=${state.capabilityAvailable} 启用=${state.enabled} " +
-                    "确认=${state.acknowledged} 状态=${state.status} 错误=${state.error}"
-                if (signature != autoScaleWaitSignature) {
-                    autoScaleWaitSignature = signature
-                    ToolboxDiagnostics.event(
-                        "boot-start",
-                        "autoscale_wait_state",
-                        DiagnosticResult.START,
-                        "已等待=${elapsed}ms；$signature"
-                    )
+
+                if (!landscapeDone && !landscapeInFlight) {
+                    landscapeInFlight = true
+                    landscapeReconcileJob = serviceScope.launch {
+                        val res = runCatching { LandscapeCompatController.bootReconcile(this@BootRestoreService) }
+                            .getOrElse { err ->
+                                ToolboxDiagnostics.eventChain("boot-start", "landscape_reconcile", "开机横屏校对异常", err)
+                                dev.deepal.toolbox.landscape.BootReconcileResult(BootReconcileOutcome.FAILED, "校对异常")
+                            }
+                        landscapeInFlight = false
+                        landscapeLastMessage = res.message
+                        when (res.outcome) {
+                            BootReconcileOutcome.COMPLETED,
+                            BootReconcileOutcome.NOT_NEEDED,
+                            BootReconcileOutcome.UNSUPPORTED,
+                            BootReconcileOutcome.FAILED -> {
+                                landscapeDone = true
+                                ToolboxDiagnostics.event(
+                                    "boot-start",
+                                    "landscape_boot_done",
+                                    if (res.outcome == BootReconcileOutcome.FAILED) DiagnosticResult.FAILURE else DiagnosticResult.SUCCESS,
+                                    "outcome=${res.outcome.name}；${res.message}"
+                                )
+                            }
+                            BootReconcileOutcome.WAITING_SHIZUKU -> Unit
+                        }
+                    }
                 }
-                if (state.capabilityAvailable && state.enabled && state.acknowledged) {
-                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机恢复完成：自动缩放已连接并启用。")
+
+                if (autoScaleDone && landscapeDone) {
+                    val doneMsg = buildList {
+                        if (needAutoScale) add("自动缩放已连接并启用")
+                        if (needLandscape && landscapeLastMessage.isNotBlank()) add(landscapeLastMessage)
+                    }.joinToString("；").ifBlank { "开机 Shizuku 功能已恢复" }
+                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机恢复完成：$doneMsg。")
                     ToolboxPreferences.recordBootStage(this@BootRestoreService, "restore_completed")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "autoscale_ready",
+                        "shizuku_restore_ready",
                         DiagnosticResult.SUCCESS,
-                        "耗时=${elapsed}ms；信号=$signal；状态=${state.status}"
+                        "耗时=${elapsed}ms；信号=$signal；$doneMsg"
                     )
                     finish(startId)
                     return
                 }
-                if (state.capabilityAvailable && !state.enabled && autoScaleReapplyAttempts < 3) {
-                    val rules = ToolboxPreferences.readAutoScaleRules(
-                        ToolboxPreferences.autoScale(this@BootRestoreService)
-                    )
-                    if (rules.isNotEmpty() && ToolboxPreferences.writeAutoScaleRules(this@BootRestoreService, rules, true)) {
-                        autoScaleReapplyAttempts++
-                        ToolboxDiagnostics.event(
-                            "boot-start",
-                            "autoscale_reapply",
-                            DiagnosticResult.START,
-                            "服务已连接但启用状态被清除，重新写入启用意图 attempt=$autoScaleReapplyAttempts"
-                        )
-                        AutoScaleController.bootRetry(this@BootRestoreService)
-                        handler.postDelayed(this, AUTOSCALE_RETRY_MS)
-                        return
-                    }
-                }
-                if (elapsed >= AUTOSCALE_WAIT_LIMIT_MS) {
-                    ToolboxPreferences.recordLiveStatus(
-                        this@BootRestoreService,
-                        "开机自动缩放等待 Shizuku 超时；启动 Shizuku 后打开工具箱会自动重新应用。"
-                    )
+
+                if (elapsed >= SHIZUKU_WAIT_LIMIT_MS) {
+                    val timeoutText = "开机等待 Shizuku 超时；启动并授权 Shizuku 后打开工具箱会自动完成同步/还原。"
+                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, timeoutText)
                     ToolboxPreferences.recordBootStage(this@BootRestoreService, "restore_wait_timeout")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "autoscale_wait_timeout",
+                        "shizuku_wait_timeout",
                         DiagnosticResult.FAILURE,
-                        "已等待=${elapsed}ms；状态=${state.status}；错误=${state.error.ifBlank { "无" }}"
+                        "已等待=${elapsed}ms；autoDone=$autoScaleDone；landscapeDone=$landscapeDone；status=$autoStatusText"
                     )
                     finish(startId)
                     return
                 }
-                AutoScaleController.bootRetry(this@BootRestoreService)
-                updateWaitNotification(elapsed, state.status)
-                handler.postDelayed(this, AUTOSCALE_RETRY_MS)
+
+                val hint = autoStatusText.ifBlank { landscapeLastMessage }
+                updateWaitNotification(elapsed, hint, needAutoScale && !autoScaleDone, needLandscape && !landscapeDone)
+                handler.postDelayed(this, SHIZUKU_RETRY_MS)
             }
         }
-        autoScaleWaitRunnable = runnable
+        shizukuWaitRunnable = runnable
         handler.post(runnable)
     }
 
-    private fun updateWaitNotification(elapsedMs: Long, status: String) {
-        val text = "正在等待 Shizuku 并自动启用自动缩放（已等待 ${elapsedMs / 1000} 秒）" +
+    private fun updateWaitNotification(
+        elapsedMs: Long,
+        status: String,
+        waitingAutoScale: Boolean,
+        waitingLandscape: Boolean
+    ) {
+        val targetText = when {
+            waitingAutoScale && waitingLandscape -> "自动缩放与强制横屏"
+            waitingLandscape -> "强制横屏"
+            else -> "自动缩放"
+        }
+        val text = "正在等待 Shizuku 并恢复$targetText（已等待 ${elapsedMs / 1000} 秒）" +
             if (status.isBlank()) "" else "：${status.take(80)}"
         val notification = ServiceNotifications.build(
             context = this,
@@ -399,15 +464,19 @@ class BootRestoreService : Service() {
         "打开 Shizuku" to pending
     }.getOrNull()
 
-    private fun cancelAutoScaleWait() {
-        autoScaleWaitRunnable?.let(handler::removeCallbacks)
-        autoScaleWaitRunnable = null
+    private fun cancelShizukuWait() {
+        shizukuWaitRunnable?.let(handler::removeCallbacks)
+        shizukuWaitRunnable = null
+        landscapeReconcileJob?.cancel()
+        landscapeReconcileJob = null
+        landscapeInFlight = false
     }
 
     override fun onDestroy() {
         isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
-        cancelAutoScaleWait()
+        cancelShizukuWait()
+        serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (ToolboxPreferences.isUserUnlocked(this)) {
             ToolboxDiagnostics.event("boot-start", "service_stopped", DiagnosticResult.SUCCESS, "开机恢复服务结束")
@@ -421,7 +490,7 @@ class BootRestoreService : Service() {
         isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
         restoreRunnable = null
-        cancelAutoScaleWait()
+        cancelShizukuWait()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
     }
