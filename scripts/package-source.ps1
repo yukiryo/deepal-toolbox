@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$Output = "outputs\深蓝工具箱-Android-对应源码.zip")
+param([string]$Output = "outputs\深蓝L06工具箱-Android-对应源码.zip")
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $stagingRoot = Join-Path ([IO.Path]::GetTempPath()) 'DeepalToolboxSource'
@@ -25,7 +25,7 @@ foreach ($relativePath in $trackedPaths) {
     Copy-Item -LiteralPath $sourcePath -Destination $destinationPath -Force
 }
 New-Item -ItemType Directory -Force (Join-Path $stagingFull 'outputs') | Out-Null
-Copy-Item -LiteralPath (Join-Path $projectRoot 'outputs\深蓝工具箱-使用说明.md') `
+Copy-Item -LiteralPath (Join-Path $projectRoot 'outputs\深蓝L06工具箱-使用说明.md') `
     -Destination (Join-Path $stagingFull 'outputs') -Force
 foreach ($name in @('README.md', 'CHANGELOG.md', '构建.ps1', '.gitignore', '.gitattributes')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $stagingFull -Force

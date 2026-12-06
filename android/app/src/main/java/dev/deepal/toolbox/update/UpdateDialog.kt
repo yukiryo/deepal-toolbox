@@ -94,7 +94,7 @@ object UpdateDialog {
 
         val sizeSuffix = if (release.assetSize > 0L) " · ${formatSize(release.assetSize)}" else ""
         val releaseSubtitle = context.text(
-            "${release.title.ifEmpty { "深蓝工具箱新版本发布" }}$sizeSuffix",
+            "${release.title.ifEmpty { "深蓝L06工具箱新版本发布" }}$sizeSuffix",
             TextStyles.BodyMedium,
             TextTone.SECONDARY
         )

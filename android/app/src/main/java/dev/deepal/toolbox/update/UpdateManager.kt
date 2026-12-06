@@ -410,6 +410,17 @@ object UpdateManager {
         )
     }
 
+    internal fun isPreferredApkAsset(assetName: String): Boolean =
+        assetName.endsWith(".apk", ignoreCase = true) && (
+            assetName.contains("深蓝L06工具箱") ||
+                assetName.contains("深蓝工具箱") ||
+                assetName.contains("toolbox", ignoreCase = true)
+            )
+
+    internal fun isManagedUpdateCacheFile(fileName: String): Boolean =
+        (fileName.startsWith("深蓝L06工具箱-") || fileName.startsWith("深蓝工具箱-")) &&
+            (fileName.endsWith(".apk") || fileName.endsWith(".tmp"))
+
     private fun parseReleaseAttempt(
         context: Context,
         responseBody: String,
@@ -436,12 +447,13 @@ object UpdateManager {
                     val id = asset.optLong("id", 0L)
                     val size = asset.optLong("size", 0L)
                     val url = asset.optString("browser_download_url", "")
-                    if (chosenAssetName.isEmpty() || assetName.contains("深蓝工具箱") || assetName.contains("toolbox")) {
+                    val preferred = isPreferredApkAsset(assetName)
+                    if (chosenAssetName.isEmpty() || preferred) {
                         chosenAssetId = id
                         chosenAssetName = assetName
                         chosenAssetSize = size
                         chosenAssetUrl = url
-                        if (assetName.contains("深蓝工具箱") || assetName.contains("toolbox")) break
+                        if (preferred) break
                     }
                 }
             }
@@ -514,13 +526,13 @@ object UpdateManager {
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         updatesDir.listFiles()?.forEach { file ->
-            if (file.name.startsWith("深蓝工具箱-") && (file.name.endsWith(".apk") || file.name.endsWith(".tmp"))) {
+            if (isManagedUpdateCacheFile(file.name)) {
                 file.delete()
             }
         }
 
-        val targetFile = File(updatesDir, "深蓝工具箱-v${release.versionName}.apk")
-        val tempFile = File(updatesDir, "深蓝工具箱-v${release.versionName}.apk.tmp")
+        val targetFile = File(updatesDir, "深蓝L06工具箱-v${release.versionName}.apk")
+        val tempFile = File(updatesDir, "深蓝L06工具箱-v${release.versionName}.apk.tmp")
 
         for (node in candidateNodes) {
             currentCoroutineContext().ensureActive()

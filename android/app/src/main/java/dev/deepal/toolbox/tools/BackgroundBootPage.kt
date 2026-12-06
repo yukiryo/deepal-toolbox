@@ -155,7 +155,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         context.addCardInset(permissionCard, appSettings)
         context.addCardInset(
             permissionCard,
-            context.text("请允许通知和电池优化；车机另有“自启动/后台运行”开关时，也请允许深蓝工具箱。", TextStyles.BodyMedium)
+            context.text("请允许通知和电池优化；车机另有“自启动/后台运行”开关时，也请允许深蓝L06工具箱。", TextStyles.BodyMedium)
         )
     }
 

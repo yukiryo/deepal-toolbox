@@ -329,4 +329,24 @@ class UpdateManagerTest {
         }
         assertTrue(cancelled)
     }
+
+    @Test
+    fun testAssetAndUpdateCacheMatchingAndRepoIdentity() {
+        assertEquals("yukiryo", UpdateManager.GITHUB_REPO_OWNER)
+        assertEquals("deepal-toolbox", UpdateManager.GITHUB_REPO_NAME)
+
+        assertTrue(UpdateManager.isPreferredApkAsset("deepal-l06-toolbox-0.9.0.apk"))
+        assertTrue(UpdateManager.isPreferredApkAsset("deepal-toolbox-0.8.0.apk"))
+        assertTrue(UpdateManager.isPreferredApkAsset("深蓝L06工具箱-Android.apk"))
+        assertTrue(UpdateManager.isPreferredApkAsset("深蓝工具箱-Android.apk"))
+        assertFalse(UpdateManager.isPreferredApkAsset("deepal-l06-toolbox-0.9.0-source.zip"))
+        assertFalse(UpdateManager.isPreferredApkAsset("other-helper-app.apk"))
+
+        assertTrue(UpdateManager.isManagedUpdateCacheFile("深蓝L06工具箱-v0.9.0.apk"))
+        assertTrue(UpdateManager.isManagedUpdateCacheFile("深蓝L06工具箱-v0.9.0.apk.tmp"))
+        assertTrue(UpdateManager.isManagedUpdateCacheFile("深蓝工具箱-v0.8.0.apk"))
+        assertTrue(UpdateManager.isManagedUpdateCacheFile("深蓝工具箱-v0.8.0.apk.tmp"))
+        assertFalse(UpdateManager.isManagedUpdateCacheFile("unrelated.apk"))
+        assertFalse(UpdateManager.isManagedUpdateCacheFile("深蓝L06工具箱-v0.9.0.zip"))
+    }
 }

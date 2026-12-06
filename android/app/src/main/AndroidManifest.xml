@@ -59,7 +59,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="深蓝工具箱"
+        android:label="深蓝L06工具箱"
         android:resizeableActivity="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Deepal">

@@ -15,7 +15,7 @@
 .PARAMETER MuMuIndex
     实例编号，从 0 开始。默认 1 = 第 2 个实例（127.0.0.1:16416）。
 .PARAMETER ApkPath
-    待装 APK。默认 outputs\深蓝工具箱-Android.apk。
+    待装 APK。默认 outputs\深蓝L06工具箱-Android.apk。
 .PARAMETER ReportDir
     Markdown 报告目录。默认系统临时目录。
 .PARAMETER KeepInstalled
@@ -68,7 +68,7 @@ $script:LogScan = $null
 $script:DeviceInfo = $null
 $script:Screenshot = ''
 
-if (-not $ApkPath) { $ApkPath = Join-Path $projectRoot 'outputs\深蓝工具箱-Android.apk' }
+if (-not $ApkPath) { $ApkPath = Join-Path $projectRoot 'outputs\深蓝L06工具箱-Android.apk' }
 if (-not $ReportDir) { $ReportDir = $env:TEMP }
 $ApkPath = [IO.Path]::GetFullPath($ApkPath)
 $ReportDir = [IO.Path]::GetFullPath($ReportDir)

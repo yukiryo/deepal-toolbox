@@ -15,7 +15,7 @@ class AppPickerTest {
         AppEntry("com.netease.cloudmusic", "网易云音乐"),
         AppEntry("com.kugou.android", "酷狗音乐"),
         AppEntry("com.autonavi.amapauto", "高德地图车机版"),
-        AppEntry("dev.deepal.toolbox", "深蓝工具箱")
+        AppEntry("dev.deepal.toolbox", "深蓝L06工具箱")
     )
 
     @Test
@@ -80,7 +80,7 @@ class AppPickerTest {
         assertEquals(
             listOf(
                 AppEntry("com.netease.cloudmusic", "网易云音乐"),
-                AppEntry("dev.deepal.toolbox", "深蓝工具箱")
+                AppEntry("dev.deepal.toolbox", "深蓝L06工具箱")
             ),
             state.selectedApps()
         )

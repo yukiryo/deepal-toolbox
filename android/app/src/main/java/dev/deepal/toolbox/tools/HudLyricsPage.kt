@@ -311,7 +311,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         context.addCardInset(
             permissionCard,
             context.text(
-                "在系统列表中找到“深蓝工具箱”，打开通知使用权。工具箱只读取媒体标题、歌手、专辑、播放状态和进度，不读取通知正文。",
+                "在系统列表中找到“深蓝L06工具箱”，打开通知使用权。工具箱只读取媒体标题、歌手、专辑、播放状态和进度，不读取通知正文。",
                 TextStyles.BodyMedium
             )
         )

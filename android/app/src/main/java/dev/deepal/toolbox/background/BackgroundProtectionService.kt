@@ -177,7 +177,7 @@ class BackgroundProtectionService : Service() {
             val notification = ServiceNotifications.build(
                 context = this,
                 channel = ServiceNotifications.BACKGROUND_CHANNEL,
-                title = "深蓝工具箱正在保持后台",
+                title = "深蓝L06工具箱正在保持后台",
                 text = "保护工具箱正在运行的功能；点击打开",
                 stopAction = ACTION_STOP,
                 target = BackgroundProtectionService::class.java,

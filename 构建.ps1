@@ -47,7 +47,14 @@ if ($Target -eq 'Verify') {
         if (-not $built) { throw 'Debug 构建完成但找不到 APK 产物。' }
         $verifyApk = $built.FullName
     } else {
-        $verifyApk = Join-Path $projectRoot 'outputs\深蓝工具箱-Android.apk'
+        $verifyApk = Join-Path $projectRoot 'outputs\深蓝L06工具箱-Android.apk'
+        if (-not (Test-Path -LiteralPath $verifyApk)) {
+            $legacyApk = Join-Path $projectRoot 'outputs\深蓝工具箱-Android.apk'
+            if (Test-Path -LiteralPath $legacyApk) {
+                throw "尚未产出新版正式成品（缺少 $verifyApk，outputs 内当前仍为旧版深蓝工具箱-Android.apk）。验收当前构建请改用 -VerifyApkSource Debug 或直接运行 scripts\verify-emulator.ps1 -ApkPath <路径>。"
+            }
+            throw "找不到待验收的正式安装包：$verifyApk"
+        }
     }
     & $verifyScript -ApkPath $verifyApk
     exit $LASTEXITCODE

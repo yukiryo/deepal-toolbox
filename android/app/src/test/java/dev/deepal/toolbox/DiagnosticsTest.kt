@@ -1,6 +1,8 @@
 package dev.deepal.toolbox
 
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,5 +48,25 @@ class DiagnosticsTest {
         assertFalse(output.contains(fineGrainedPat))
         assertFalse(output.contains("ghp_sampletokenvalue1234567890"))
         assertTrue(output.contains("[已隐藏]"))
+    }
+
+    @Test
+    fun formatsReportHeaderAndMatchesLegacyOrNewReportNames() {
+        val header = ToolboxDiagnostics.formatReportHeader(
+            versionName = "0.9.0",
+            versionCode = 70,
+            release = "14",
+            sdkInt = 34,
+            manufacturer = "Deepal",
+            model = "L06"
+        )
+        assertTrue(header.startsWith("深蓝L06工具箱诊断日志"))
+        assertTrue(header.contains("版本：0.9.0 (70)"))
+        assertEquals(header, DiagnosticRedactor.redact(header))
+
+        assertTrue(ToolboxDiagnostics.isReportFileName("深蓝L06工具箱-诊断-1700000000000.txt"))
+        assertTrue(ToolboxDiagnostics.isReportFileName("深蓝工具箱-诊断-1700000000000.txt"))
+        assertFalse(ToolboxDiagnostics.isReportFileName("events.current.txt"))
+        assertFalse(ToolboxDiagnostics.isReportFileName("other-诊断-123.txt"))
     }
 }

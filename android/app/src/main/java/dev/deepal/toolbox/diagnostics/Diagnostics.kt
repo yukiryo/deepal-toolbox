@@ -64,6 +64,10 @@ object DiagnosticRedactor {
 }
 
 object ToolboxDiagnostics {
+    internal const val REPORT_TITLE = "深蓝L06工具箱诊断日志"
+    internal const val REPORT_FILE_PREFIX = "深蓝L06工具箱-诊断-"
+    internal const val LEGACY_REPORT_FILE_PREFIX = "深蓝工具箱-诊断-"
+
     private const val MAX_EVENT_BYTES = 128 * 1024
     private const val MAX_REPORT_BYTES = 192 * 1024
     private const val MAX_EVENTS = 600
@@ -93,7 +97,7 @@ object ToolboxDiagnostics {
             directory = File(context.applicationContext.cacheDir, "diagnostics").apply { mkdirs() }
             initialized = true
         }
-        event("app", "start", DiagnosticResult.START, "深蓝工具箱启动")
+        event("app", "start", DiagnosticResult.START, "深蓝L06工具箱启动")
     }
 
     fun event(
@@ -210,7 +214,7 @@ object ToolboxDiagnostics {
                 val appContext = context.applicationContext
                 if (!initialized) initialize(appContext)
                 flush()
-                val output = File(directory, "深蓝工具箱-诊断-${System.currentTimeMillis()}.txt")
+                val output = File(directory, "${REPORT_FILE_PREFIX}${System.currentTimeMillis()}.txt")
                 val report = buildReportContent(appContext)
                 synchronized(ioLock) {
                     output.writeText(report, Charsets.UTF_8)
@@ -227,7 +231,7 @@ object ToolboxDiagnostics {
         return Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "深蓝工具箱诊断日志")
+            putExtra(Intent.EXTRA_SUBJECT, REPORT_TITLE)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             clipData = android.content.ClipData.newUri(context.contentResolver, "诊断日志", uri)
         }
@@ -236,7 +240,7 @@ object ToolboxDiagnostics {
     fun createDocumentIntent(): Intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = "text/plain"
-        putExtra(Intent.EXTRA_TITLE, "深蓝工具箱-诊断-${System.currentTimeMillis()}.txt")
+        putExtra(Intent.EXTRA_TITLE, "${REPORT_FILE_PREFIX}${System.currentTimeMillis()}.txt")
     }
 
     suspend fun writeTo(context: Context, destination: Uri, sourceFile: File? = null): Result<Unit> =
@@ -257,8 +261,11 @@ object ToolboxDiagnostics {
             }.onFailure { error -> eventChain("diagnostics", "save", "保存诊断日志失败", error) }
         }
 
+    internal fun isReportFileName(name: String): Boolean =
+        name.startsWith(REPORT_FILE_PREFIX) || name.startsWith(LEGACY_REPORT_FILE_PREFIX)
+
     private fun enforceReportLimit() {
-        val reports = directory.listFiles()?.filter { it.name.startsWith("深蓝工具箱-诊断-") }?.sortedBy(File::lastModified) ?: return
+        val reports = directory.listFiles()?.filter { isReportFileName(it.name) }?.sortedBy(File::lastModified) ?: return
         val totalSize = reports.sumOf(File::length)
         if (reports.size > 5 || totalSize > MAX_REPORT_BYTES * 3) {
             reports.take((reports.size - 3).coerceAtLeast(1)).forEach(File::delete)
@@ -283,10 +290,26 @@ object ToolboxDiagnostics {
         }
     }
 
-    private fun reportHeader(context: Context): String = buildString {
-        appendLine("深蓝工具箱诊断日志")
-        appendLine("版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-        appendLine("环境：Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT} / ${Build.MANUFACTURER} ${Build.MODEL}")
+    private fun reportHeader(context: Context): String = formatReportHeader(
+        versionName = BuildConfig.VERSION_NAME,
+        versionCode = BuildConfig.VERSION_CODE,
+        release = Build.VERSION.RELEASE,
+        sdkInt = Build.VERSION.SDK_INT,
+        manufacturer = Build.MANUFACTURER,
+        model = Build.MODEL
+    )
+
+    internal fun formatReportHeader(
+        versionName: String,
+        versionCode: Int,
+        release: String,
+        sdkInt: Int,
+        manufacturer: String,
+        model: String
+    ): String = buildString {
+        appendLine(REPORT_TITLE)
+        appendLine("版本：$versionName ($versionCode)")
+        appendLine("环境：Android $release / API $sdkInt / $manufacturer $model")
         appendLine("界面：Material 3 原生布局")
         appendLine("说明：事件按时间顺序记录，敏感字段已脱敏。")
         appendLine("────────────────────────────────")

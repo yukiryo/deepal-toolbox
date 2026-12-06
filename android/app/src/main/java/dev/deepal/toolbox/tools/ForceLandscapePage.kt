@@ -155,7 +155,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         authorizeUsage = context.button("前往允许使用情况访问", style = ButtonStyle.OUTLINED) {
             openSettings(
                 Settings.ACTION_USAGE_ACCESS_SETTINGS,
-                "无法打开使用情况访问页面，请在系统设置中允许深蓝工具箱使用情况访问权限。"
+                "无法打开使用情况访问页面，请在系统设置中允许深蓝L06工具箱使用情况访问权限。"
             )
         }
         context.addCardInset(selection, authorizeUsage!!)
@@ -168,7 +168,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         authorize = context.button("前往允许悬浮窗权限", style = ButtonStyle.TONAL) {
             openSettings(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                "无法打开悬浮窗授权页面，请在系统设置中允许深蓝工具箱显示在其他应用上层。"
+                "无法打开悬浮窗授权页面，请在系统设置中允许深蓝L06工具箱显示在其他应用上层。"
             )
         }
         context.addCardInset(permissionCard, authorize!!)

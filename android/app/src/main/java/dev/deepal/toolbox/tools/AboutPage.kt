@@ -301,21 +301,13 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             }
         )
         val heroTexts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val titleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleRow.addView(
-            context.text("深蓝工具箱", TextStyles.TitleLarge, TextTone.PRIMARY),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = context.dp(8f)
-            }
-        )
-        titleRow.addView(
-            context.statusBadge("v$versionName · Build ${BuildConfig.VERSION_CODE}", BadgeTone.ACTIVE)
-        )
-        heroTexts.addView(titleRow)
+        heroTexts.addView(context.text("深蓝L06工具箱", TextStyles.TitleLarge, TextTone.PRIMARY))
         context.addSpace(heroTexts, 6)
+        heroTexts.addView(
+            context.statusBadge("v$versionName · Build ${BuildConfig.VERSION_CODE}", BadgeTone.ACTIVE),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(heroTexts, 8)
         heroTexts.addView(
             context.text(
                 "专为深蓝 L06 车机打造的原生实用工具箱，本地离线运行，无需注册账号，不收集个人隐私。",

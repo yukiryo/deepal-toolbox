@@ -392,7 +392,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(uiContext.getColor(R.color.deepal_surface))
         }
         toolbar = MaterialToolbar(uiContext).apply {
-            title = "深蓝工具箱"
+            title = "深蓝L06工具箱"
             minimumHeight = uiContext.dp(64f)
             setPadding(uiContext.dp(8f), 0, uiContext.dp(12f), 0)
             setBackgroundColor(uiContext.colorOf(R.color.deepal_surface))
@@ -607,7 +607,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(uiContext.dp(12f), uiContext.dp(10f), uiContext.dp(12f), uiContext.dp(10f))
             isClickable = true
             isFocusable = true
-            contentDescription = "深蓝工具箱，工具箱首页，v${BuildConfig.VERSION_NAME}"
+            contentDescription = "深蓝L06工具箱，工具箱首页，v${BuildConfig.VERSION_NAME}"
             attachPressFeedback(0.975f)
             setOnClickListener { navigateTo(HOME_DESTINATION) }
         }
@@ -628,7 +628,7 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(badgeSize, badgeSize).apply { marginEnd = uiContext.dp(12f) }
         )
         val textCol = LinearLayout(uiContext).apply { orientation = LinearLayout.VERTICAL }
-        val titleView = uiContext.text("深蓝工具箱", TextStyles.TitleMedium, TextTone.PRIMARY).apply {
+        val titleView = uiContext.text("深蓝L06工具箱", TextStyles.TitleMedium, TextTone.PRIMARY).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -1379,7 +1379,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHome(animate: Boolean = true) {
-        if (animate) toolbar.setTitleAnimated("深蓝工具箱") else toolbar.title = "深蓝工具箱"
+        if (animate) toolbar.setTitleAnimated("深蓝L06工具箱") else toolbar.title = "深蓝L06工具箱"
         updateNavigationSelection()
         val column = uiContext.column().apply {
             setPadding(uiContext.dp(24f), uiContext.dp(18f), uiContext.dp(24f), uiContext.dp(20f))
@@ -1638,7 +1638,7 @@ class MainActivity : AppCompatActivity() {
             val exported = ToolboxDiagnostics.export(this@MainActivity)
             exported.fold(
                 onSuccess = { file ->
-                    val fileName = "深蓝工具箱-诊断-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT))}.txt"
+                    val fileName = "深蓝L06工具箱-诊断-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT))}.txt"
                     val intent = ToolboxDiagnostics.createDocumentIntent().apply { putExtra(Intent.EXTRA_TITLE, fileName) }
                     runCatching {
                         pendingDiagnosticFile = file
@@ -1674,7 +1674,7 @@ class MainActivity : AppCompatActivity() {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(
                 android.content.ClipData.newPlainText(
-                    "深蓝工具箱诊断日志",
+                    "深蓝L06工具箱诊断日志",
                     if (text.length == 65536) "$text\n[日志已截断]" else text
                 )
             )
@@ -1724,7 +1724,7 @@ class MainActivity : AppCompatActivity() {
             )
         }.onFailure { error ->
             ToolboxDiagnostics.eventChain("background", "app_settings", "打开系统应用设置失败", error)
-            showError("此设备没有可用的应用设置入口，请从系统设置中找到深蓝工具箱。")
+            showError("此设备没有可用的应用设置入口，请从系统设置中找到深蓝L06工具箱。")
         }
     }
 

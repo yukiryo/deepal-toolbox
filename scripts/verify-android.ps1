@@ -15,6 +15,34 @@ function Get-Sha256Hex([string]$Path) {
     }
     finally { $stream.Dispose() }
 }
+function Invoke-Utf8Tool {
+    param([string]$Exe, [string[]]$Arguments)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = (($Arguments | ForEach-Object {
+        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $stderr = $errTask.Result
+    $proc.WaitForExit()
+    $code = $proc.ExitCode
+    $proc.Dispose()
+    return [pscustomobject]@{
+        ExitCode = $code
+        Output = (@($stdout, $stderr) -join "`n").Trim()
+    }
+}
+
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $cacheRoot = if ($env:DEEPAL_TOOLBOX_CACHE) {
     [IO.Path]::GetFullPath($env:DEEPAL_TOOLBOX_CACHE)
@@ -29,15 +57,16 @@ $aapt2 = Join-Path $cacheRoot 'tools\android-sdk\build-tools\36.0.0\aapt2.exe'
 $apksigner = Join-Path $cacheRoot 'tools\android-sdk\build-tools\36.0.0\apksigner.bat'
 if (-not (Test-Path -LiteralPath $aapt2)) { throw "缺少 aapt2：$aapt2" }
 if (-not (Test-Path -LiteralPath $ApkPath)) { throw "找不到 APK：$ApkPath" }
-$badging = & $aapt2 dump badging $ApkPath 2>&1
-if ($LASTEXITCODE -ne 0) { throw "aapt2 读取 APK 失败：$badging" }
-$text = $badging -join "`n"
+$badgingResult = Invoke-Utf8Tool -Exe $aapt2 -Arguments @('dump', 'badging', $ApkPath)
+if ($badgingResult.ExitCode -ne 0) { throw "aapt2 读取 APK 失败：$($badgingResult.Output)" }
+$text = $badgingResult.Output
 $gradleText = Get-Content -Raw -Encoding UTF8 (Join-Path $projectRoot 'android\app\build.gradle.kts')
 $expectedCode = [regex]::Match($gradleText, 'versionCode\s*=\s*(\d+)').Groups[1].Value
 $expectedName = [regex]::Match($gradleText, 'versionName\s*=\s*"([^"]+)"').Groups[1].Value
 if (-not $expectedCode -or -not $expectedName) { throw '无法从 android\app\build.gradle.kts 读取预期版本' }
 $checks = [ordered]@{
     '包名' = $text -match "package: name='dev\.deepal\.toolbox'"
+    '应用名称 深蓝L06工具箱' = $text -match "application-label:'深蓝L06工具箱'"
     "versionCode $expectedCode" = $text -match "versionCode='$expectedCode'"
     "versionName $expectedName" = $text -match "versionName='$([regex]::Escape($expectedName))'"
     'minSdk 26' = $text -match "sdkVersion:'26'"
