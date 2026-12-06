@@ -49,6 +49,14 @@ class HudLyricsService : Service() {
                     ?: HudLyricsSettings.preferredSource(this)
                 active.onPreferredSourceChanged(source)
             }
+            ACTION_ICON_CHANGED -> {
+                val showIcon = if (intent.hasExtra(EXTRA_SHOW_ICON)) {
+                    intent.getBooleanExtra(EXTRA_SHOW_ICON, true)
+                } else {
+                    HudLyricsSettings.showIcon(this)
+                }
+                active.onShowIconChanged(showIcon)
+            }
         }
         return START_STICKY
     }
@@ -135,7 +143,9 @@ class HudLyricsService : Service() {
         const val ACTION_STOP = "dev.deepal.toolbox.hud.action.STOP"
         const val ACTION_REFRESH = "dev.deepal.toolbox.hud.action.REFRESH"
         const val ACTION_SOURCE_CHANGED = "dev.deepal.toolbox.hud.action.SOURCE_CHANGED"
+        const val ACTION_ICON_CHANGED = "dev.deepal.toolbox.hud.action.ICON_CHANGED"
         const val EXTRA_SOURCE = "dev.deepal.toolbox.hud.extra.SOURCE"
+        const val EXTRA_SHOW_ICON = "dev.deepal.toolbox.hud.extra.SHOW_ICON"
         private const val CHANNEL_ID = "hud-lyrics-bridge"
         private const val NOTIFICATION_ID = 73
 
@@ -151,6 +161,12 @@ class HudLyricsService : Service() {
         internal fun notifySourceChanged(source: String): Boolean {
             val current = activeEngine ?: return false
             current.onPreferredSourceChanged(source)
+            return true
+        }
+
+        internal fun notifyShowIconChanged(showIcon: Boolean): Boolean {
+            val current = activeEngine ?: return false
+            current.onShowIconChanged(showIcon)
             return true
         }
     }

@@ -1,5 +1,6 @@
 package dev.deepal.toolbox.hud
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -187,6 +188,31 @@ class HudLyricsBridgeTest {
             lrclib?.url
         )
         assertNull(LyricProvider.probeSpec("auto"))
+    }
+
+    @Test
+    fun dsiMediaPayloadSwitchesChannelByShowIconSetting() {
+        assertEquals(35, DsiMediaPayload.sourceType(true))
+        assertEquals(36, DsiMediaPayload.sourceType(false))
+
+        val track = HudTrack("com.example.music", "音乐", "晴天", "周杰伦", "叶惠美", 269000L)
+        val window = LrcLyrics.Window(0, "第一句", "第二句", "第三句", true)
+
+        val defaultPayload = JSONObject(DsiMediaPayload.song(100001, track, window, 2))
+        assertEquals(35, defaultPayload.getInt("sourceType"))
+
+        val iconOnPayload = JSONObject(
+            DsiMediaPayload.song(100002, track, window, 2, showIcon = true)
+        )
+        assertEquals(35, iconOnPayload.getInt("sourceType"))
+
+        val iconOffPayload = JSONObject(
+            DsiMediaPayload.song(100003, track, window, 2, showIcon = false)
+        )
+        assertEquals(36, iconOffPayload.getInt("sourceType"))
+
+        val clearPayload = JSONObject(DsiMediaPayload.clear())
+        assertEquals(0, clearPayload.getInt("sourceType"))
     }
 
     @Test

@@ -17,6 +17,7 @@ internal object HudLyricsSettings {
     private const val UNMATCHED_CUSTOM = "unmatchedCustom"
     private const val PREFERRED_SOURCE = "preferredSource"
     private const val SOURCE_LATENCIES = "sourceLatencies"
+    private const val SHOW_ICON = "showIcon"
 
     fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -26,6 +27,12 @@ internal object HudLyricsSettings {
 
     fun writeEnabled(context: Context, enabled: Boolean): Boolean =
         preferences(context).edit().putBoolean("enabled", enabled).commit()
+
+    fun showIcon(context: Context): Boolean =
+        preferences(context).getBoolean(SHOW_ICON, true)
+
+    fun writeShowIcon(context: Context, showIcon: Boolean): Boolean =
+        preferences(context).edit().putBoolean(SHOW_ICON, showIcon).commit()
 
     fun preferredSource(context: Context): String = HudLyricSources.normalize(
         preferences(context).getString(PREFERRED_SOURCE, HudLyricSources.SOURCE_AUTO)
@@ -222,6 +229,7 @@ internal object HudLyricsSettings {
                 .put("unmatchedCustom", unmatchedCustom(context))
                 .put("preferredSource", preferredSource(context))
                 .put("sourceLatencies", encodeSourceLatencies(sourceLatencies(context)))
+                .put("showIcon", showIcon(context))
                 .put("updatedAt", heartbeat)
             if (!access) {
                 state.put("lastError", "需要允许工具箱读取正在播放的音乐。")

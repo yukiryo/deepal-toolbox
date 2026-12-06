@@ -133,6 +133,13 @@ class HudDisplayOptionsTest {
     }
 
     @Test
+    fun parseStateReadsShowIconWithDefaultTrue() {
+        assertTrue(HudGateway.parseState("{}").showIcon)
+        assertFalse(HudGateway.parseState("""{"showIcon":false}""").showIcon)
+        assertTrue(HudGateway.parseState("""{"showIcon":true}""").showIcon)
+    }
+
+    @Test
     fun lyricSourcesNormalizeLabelAndOptionIndexCoverAllOptions() {
         assertEquals(
             listOf("auto", "netease", "qq", "kugou", "lrclib"),
@@ -316,5 +323,7 @@ class HudDisplayOptionsTest {
         assertEquals(sample, DiagnosticRedactor.redact(sample))
         val speedSample = "测速完成 可用=3/4 明细=netease:82ms,qq:115ms,kugou:超时,lrclib:380ms"
         assertEquals(speedSample, DiagnosticRedactor.redact(speedSample))
+        val iconSample = "显示图标=false 通道=36 保存=true 启用=true 运行=true"
+        assertEquals(iconSample, DiagnosticRedactor.redact(iconSample))
     }
 }

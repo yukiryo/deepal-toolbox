@@ -30,6 +30,9 @@ object HudLyricsBridge {
     fun preferredSource(context: Context): String =
         HudLyricsSettings.preferredSource(context.applicationContext)
 
+    fun showIcon(context: Context): Boolean =
+        HudLyricsSettings.showIcon(context.applicationContext)
+
     fun sourceLatencies(context: Context): Map<String, Long> =
         HudLyricsSettings.sourceLatencies(context.applicationContext)
 
@@ -65,6 +68,22 @@ object HudLyricsBridge {
         if (HudLyricsSettings.enabled(app) && HudLyricsSettings.notificationAccess(app)) {
             if (!HudLyricsService.notifySourceChanged(normalized)) {
                 startCommand(app, HudLyricsService.ACTION_SOURCE_CHANGED, normalized)
+            }
+        }
+        return HudLyricsSettings.stateJson(app)
+    }
+
+    fun setShowIcon(context: Context, showIcon: Boolean): String {
+        val app = context.applicationContext
+        if (!HudLyricsSettings.writeShowIcon(app, showIcon)) {
+            writeError(app, "图标显示设置未能保存，请重试。")
+            return HudLyricsSettings.stateJson(app)
+        }
+        if (HudLyricsSettings.enabled(app) && HudLyricsSettings.notificationAccess(app)) {
+            if (!HudLyricsService.notifyShowIconChanged(showIcon)) {
+                startCommand(app, HudLyricsService.ACTION_ICON_CHANGED) { intent ->
+                    intent.putExtra(HudLyricsService.EXTRA_SHOW_ICON, showIcon)
+                }
             }
         }
         return HudLyricsSettings.stateJson(app)
@@ -131,11 +150,17 @@ object HudLyricsBridge {
 
     private fun start(context: Context): Boolean = startCommand(context, null, null)
 
-    private fun startCommand(context: Context, action: String?, source: String?): Boolean {
+    private fun startCommand(
+        context: Context,
+        action: String?,
+        source: String? = null,
+        configure: (Intent) -> Unit = {}
+    ): Boolean {
         return try {
             val intent = Intent(context, HudLyricsService::class.java)
             if (!action.isNullOrEmpty()) intent.action = action
             if (!source.isNullOrEmpty()) intent.putExtra(HudLyricsService.EXTRA_SOURCE, source)
+            configure(intent)
             context.startForegroundService(intent)
             true
         } catch (_: Throwable) {

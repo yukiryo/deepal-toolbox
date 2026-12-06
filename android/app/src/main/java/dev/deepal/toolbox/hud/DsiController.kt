@@ -35,6 +35,7 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
     private var sourceId = 0
     private var sourceTrackKey = ""
     private var lastAlbumKey = ""
+    private var sentSourceType = -1
     private var latest: TrackState? = null
     private val requestGeneration = AtomicLong()
 
@@ -44,11 +45,12 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
         playing: Boolean,
         window: LrcLyrics.Window?,
         durationMs: Long,
+        showIcon: Boolean = true,
         forceSend: Boolean = false
     ) {
         if (closed.get()) return
         requestGeneration.incrementAndGet()
-        val state = TrackState(track, positionMs, playing, window, durationMs)
+        val state = TrackState(track, positionMs, playing, window, durationMs, showIcon)
         handler.post { applyState(state, forceSend) }
     }
 
@@ -79,6 +81,7 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
             sourceTrackKey = ""
             sourceId = 0
             lastAlbumKey = ""
+            sentSourceType = -1
             HudDiagnostics.emit("dsi_reconnect", "START", "手动刷新重置并重连仪表通道与 HUD 焦点")
             val state = latest
             if (wantActive && state != null) {
@@ -248,10 +251,13 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
         val trackChanged = state.track.key() != sourceTrackKey
         val lineChanged = !sameWindow(previous?.window, state.window)
         val playChanged = previous == null || previous.playing != state.playing
+        val targetSourceType = DsiMediaPayload.sourceType(state.showIcon)
+        val iconChanged = (sentSourceType != -1 && sentSourceType != targetSourceType) ||
+            (previous != null && previous.showIcon != state.showIcon)
         val interval = if (state.playing) 1000L else 2500L
-        if (!trackChanged && !lineChanged && !playChanged && now - lastSend < interval) return
+        if (!trackChanged && !lineChanged && !playChanged && !iconChanged && now - lastSend < interval) return
 
-        if (trackChanged) {
+        if (trackChanged || iconChanged) {
             sourceTrackKey = state.track.key()
             sourceId = nextSourceId++
             if (nextSourceId > 2000000000) nextSourceId = 100001
@@ -261,7 +267,7 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
             sourceId = nextSourceId++
         }
         val playStatus = if (state.playing) 2 else 1
-        val json = DsiMediaPayload.song(sourceId, state.track, state.window, playStatus)
+        val json = DsiMediaPayload.song(sourceId, state.track, state.window, playStatus, state.showIcon)
         val sent = current.sendMediaSource(json)
         if (!sent) {
             lastError = "歌词发送失败，正在重试"
@@ -269,6 +275,7 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
             notifyState()
             return
         }
+        sentSourceType = targetSourceType
         current.sendMediaPlayTime(
             sourceId, clampInt(state.positionMs), clampInt(state.durationMs)
         )
@@ -306,6 +313,7 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
         sourceTrackKey = ""
         sourceId = 0
         lastAlbumKey = ""
+        sentSourceType = -1
         lastSend = 0L
         latest = null
         lastConnectAttempt = 0L
@@ -333,6 +341,7 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
         sourceTrackKey = ""
         sourceId = 0
         lastAlbumKey = ""
+        sentSourceType = -1
         lastSend = 0L
         lastConnectAttempt = 0L
         reconnectIndex = minOf(reconnectIndex + 1, RECONNECT_DELAYS.size - 1)
@@ -363,7 +372,8 @@ internal class DsiController(sourceContext: Context, private val listener: Liste
         val positionMs: Long,
         val playing: Boolean,
         val window: LrcLyrics.Window?,
-        val durationMs: Long
+        val durationMs: Long,
+        val showIcon: Boolean
     )
 
     private companion object {

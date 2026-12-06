@@ -28,6 +28,7 @@ import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.addCardInset
+import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addPaneCard
 import dev.deepal.toolbox.ui.addSpace
@@ -93,6 +94,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var pureDisplayOptionView: ExpandableOptionView? = null
     private var pureCustomInput: InlineInputField? = null
     private var pureSaveJob: Job? = null
+    private var showIconToggle: MaterialSwitch? = null
     private var unmatchedDisplayOptionView: ExpandableOptionView? = null
     private var unmatchedCustomInput: InlineInputField? = null
     private var unmatchedSaveJob: Job? = null
@@ -175,6 +177,26 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         context.addCardInset(sourceCard, sourceOptionView!!)
 
         val displayCard = context.addPaneCard(focus, "歌词显示")
+        showIconToggle = context.materialSwitch("", state.showIcon) { value ->
+            if (updating || disposed) return@materialSwitch
+            logAction("hud", "hud_icon", if (value) "用户开启 HUD 歌词前图标" else "用户关闭 HUD 歌词前图标")
+            val next = HudGateway.setShowIcon(activity, value)
+            applyState(next)
+            if (!disposed) {
+                if (next.showIcon == value) {
+                    activity.showMessage(if (value) "已开启歌词前图标（通道 35）" else "已关闭歌词前图标（无图标通道）")
+                } else {
+                    activity.showError("图标显示设置未能保存，请重试。")
+                }
+            }
+        }.apply { contentDescription = "开启或关闭 HUD 歌词前图标" }
+        context.addListRow(
+            displayCard,
+            "显示歌词前图标",
+            "开启时使用通道 35（显示 QQ 音乐图标）；关闭时切换为无图标通道。",
+            trailing = showIconToggle
+        )
+        context.addDivider(displayCard, verticalMarginDp = 8)
         context.addCardInset(
             displayCard,
             context.text("设置纯音乐或未匹配歌词时 HUD 的显示内容。", TextStyles.BodyMedium)
@@ -471,6 +493,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
 
     /** 歌词显示设置不属于播放态，永远直接赋值，避免设置项每秒参与动画。 */
     private fun updateDisplaySettings(next: HudState) {
+        showIconToggle?.isChecked = next.showIcon
         if (pureCustomInput?.isFocused != true) {
             pureDisplayOptionView?.setHeaderText("纯音乐时显示：" + HudDisplayOptions.summary(
                 next.pureMusicDisplay,
@@ -538,6 +561,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             next.unmatchedCustom,
             next.preferredSource,
             next.sourceLatencies,
+            next.showIcon,
             isTestingSpeed,
             isRefreshing
         ).joinToString("|")

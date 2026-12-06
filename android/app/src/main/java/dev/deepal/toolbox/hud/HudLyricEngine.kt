@@ -71,6 +71,9 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
     @Volatile
     private var preferredSource: String = HudLyricSources.SOURCE_AUTO
 
+    @Volatile
+    private var showIcon: Boolean = true
+
     private val sessionsListener =
         MediaSessionManager.OnActiveSessionsChangedListener { _ -> scheduleImmediatePoll() }
 
@@ -119,6 +122,7 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
         handler.post {
             if (closed.get()) return@post
             preferredSource = HudLyricsSettings.preferredSource(context)
+            showIcon = HudLyricsSettings.showIcon(context)
             sessionManager =
                 context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
             provider = LyricProvider(context)
@@ -190,11 +194,28 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
         }
     }
 
+    fun onShowIconChanged(enabled: Boolean) {
+        if (closed.get()) return
+        handler.post {
+            if (closed.get()) return@post
+            val previous = showIcon
+            showIcon = enabled
+            HudDiagnostics.emit(
+                "hud_icon",
+                "SUCCESS",
+                "切换 HUD 歌词前图标 旧=$previous 新=$enabled 通道=${DsiMediaPayload.sourceType(enabled)} 当前显示=$hudVisible"
+            )
+            syncHudOutput(forceSend = true)
+            writeState(true)
+        }
+    }
+
     fun refreshNow() {
         if (closed.get()) return
         handler.post {
             if (closed.get()) return@post
             preferredSource = HudLyricsSettings.preferredSource(context)
+            showIcon = HudLyricsSettings.showIcon(context)
             HudDiagnostics.emit(
                 "refresh",
                 "START",
@@ -654,7 +675,15 @@ internal class HudLyricEngine(context: Context, private val onAccessLost: Runnab
         val track = currentTrack
         val shouldShow = track != null && shouldDisplayOnHud(lyricState, window)
         if (shouldShow) {
-            currentDsi.update(track!!, positionMs, playing, window, durationMs, forceSend)
+            currentDsi.update(
+                track!!,
+                positionMs,
+                playing,
+                window,
+                durationMs,
+                showIcon = showIcon,
+                forceSend = forceSend
+            )
             return recordHudVisibility(true, lyricState)
         }
         currentDsi.idle()

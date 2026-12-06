@@ -35,7 +35,8 @@ data class HudState(
     val matchSource: String = "",
     val matchSummary: String = "",
     val preferredSource: String = HudLyricSources.SOURCE_AUTO,
-    val sourceLatencies: Map<String, Long> = emptyMap()
+    val sourceLatencies: Map<String, Long> = emptyMap(),
+    val showIcon: Boolean = true
 )
 
 object HudGateway {
@@ -142,6 +143,24 @@ object HudGateway {
         }
     }
 
+    fun setShowIcon(context: Context, showIcon: Boolean): HudState = runCatching {
+        attachDiagnostics()
+        parseState(HudLyricsBridge.setShowIcon(context.applicationContext, showIcon))
+    }.onFailure { error ->
+        ToolboxDiagnostics.eventChain(MODULE, "hud_icon", "保存 HUD 歌词前图标设置失败", error)
+    }.getOrElse {
+        state(context)
+    }.also { next ->
+        val saved = next.showIcon == showIcon
+        ToolboxDiagnostics.event(
+            MODULE,
+            "hud_icon",
+            if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "显示图标=$showIcon 通道=${DsiMediaPayload.sourceType(showIcon)} 保存=$saved 启用=${next.enabled} 运行=${next.running}"
+        )
+        logTransition(next, force = true)
+    }
+
     fun refresh(context: Context): HudState {
         attachDiagnostics()
         ToolboxDiagnostics.event(MODULE, "refresh", DiagnosticResult.START, "收到手动刷新 HUD 歌词请求")
@@ -246,6 +265,7 @@ object HudGateway {
             append(state.pureMusicCustom.isNotBlank()).append('|')
             append(state.unmatchedDisplay).append('|')
             append(state.unmatchedCustom.isNotBlank()).append('|')
+            append(state.showIcon).append('|')
             append(state.lastError)
         }
         if (!force && signature == lastSignature) return
@@ -258,6 +278,7 @@ object HudGateway {
                 "仪表连接=${state.dsiConnected} 焦点=${state.focusGranted} HUD显示=${state.hudVisible} " +
                 "歌词状态=${state.lyricState} 已识别曲目=${state.songTitle.isNotBlank()} " +
                 "偏好来源=${state.preferredSource} 匹配来源=${state.matchSource.ifBlank { "无" }} 耗时=${state.matchElapsedMs}ms " +
+                "歌词前图标=${state.showIcon} " +
                 "歌词提示=${state.lyricsMessage.ifBlank { "无" }} " +
                 "纯音乐显示=${state.pureMusicDisplay}(自定义=${state.pureMusicCustom.isNotBlank()}) " +
                 "未匹配显示=${state.unmatchedDisplay}(自定义=${state.unmatchedCustom.isNotBlank()}) " +
@@ -323,7 +344,8 @@ object HudGateway {
             matchSource = json.optString("matchSource"),
             matchSummary = json.optString("matchSummary"),
             preferredSource = HudLyricSources.normalize(json.optString("preferredSource")),
-            sourceLatencies = HudLyricsSettings.parseSourceLatencies(json.optJSONObject("sourceLatencies"))
+            sourceLatencies = HudLyricsSettings.parseSourceLatencies(json.optJSONObject("sourceLatencies")),
+            showIcon = json.optBoolean("showIcon", true)
         )
     }
 }
