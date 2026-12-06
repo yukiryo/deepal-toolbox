@@ -3,11 +3,14 @@ package dev.deepal.toolbox.tools
 import android.net.Uri
 import android.os.Build
 import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textview.MaterialTextView
@@ -15,10 +18,10 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import android.view.autofill.AutofillManager
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.adb.AdbDiscoveryProgress
 import dev.deepal.toolbox.adb.AdbGateway
 import dev.deepal.toolbox.adb.AdbEndpoint
 import dev.deepal.toolbox.adb.AdbInstaller
-import dev.deepal.toolbox.adb.AdbDiscoveryScopePolicy
 import dev.deepal.toolbox.adb.AdbMode
 import dev.deepal.toolbox.adb.AdbPairingEntryPolicy
 import dev.deepal.toolbox.adb.AdbServiceKind
@@ -34,6 +37,7 @@ import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.addCardHeader
 import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addPaneCard
@@ -43,6 +47,7 @@ import dev.deepal.toolbox.ui.addSupportingSection
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.cappedScroll
 import dev.deepal.toolbox.ui.cardColumn
+import dev.deepal.toolbox.ui.circularProgress
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
@@ -67,6 +72,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -93,7 +99,13 @@ class AdbInstallPage(
     private var allConnectedNetworks = false
     private var selectedEndpoint: AdbEndpoint? = null
     private var candidateEndpoints = emptyList<AdbEndpoint>()
-    private var showNetworkResults = false
+    private var isSearching = false
+    private var searchGeneration = 0L
+    private var hasSearched = false
+    private var searchPhaseLabel = "点击上方按钮，自动搜索同一 Wi-Fi / 热点下的车机与无线调试设备。"
+    private var searchProgressPercent = 0
+    private var searchHasDeterminateProgress = false
+    private var subnetSummaryText = "正在检测当前网段…"
     private var statusText = "选择 APK，确认安装目标后开始安装。"
     private var fileText = "尚未选择 APK"
     private var host = ""
@@ -107,16 +119,21 @@ class AdbInstallPage(
     private var connectionInfo: MaterialTextView? = null
     private var status: MaterialTextView? = null
     private var resultsTitle: MaterialTextView? = null
+    private var searchBadge: MaterialTextView? = null
     private var addressHint: MaterialTextView? = null
     private var choose: MaterialButton? = null
     private var install: MaterialButton? = null
     private var cancel: MaterialButton? = null
     private var authorizeShizuku: MaterialButton? = null
+    private var searchButton: MaterialButton? = null
+    private var searchSpinner: CircularProgressIndicator? = null
+    private var searchStateText: MaterialTextView? = null
+    private var searchProgressBar: LinearProgressIndicator? = null
     private var progress: LinearProgressIndicator? = null
+    private var supportingInstallSection: LinearLayout? = null
     private var targetCard: MaterialCardView? = null
     private var networkSection: View? = null
-    private var wirelessRows: LinearLayout? = null
-    private var networkRows: LinearLayout? = null
+    private var candidateRows: LinearLayout? = null
     private var subnetInfo: MaterialTextView? = null
     private var l06Options: LinearLayout? = null
     private var hostInput: TextInputEditText? = null
@@ -144,6 +161,7 @@ class AdbInstallPage(
             }
         }
         refreshLayout()
+        refreshSubnetSummary()
     }
 
     override fun refreshLayout() {
@@ -158,6 +176,7 @@ class AdbInstallPage(
             focusContent = { focus -> buildSettingsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
+        renderCandidates()
         updateControls()
     }
 
@@ -169,9 +188,14 @@ class AdbInstallPage(
             listOf("本机（Shizuku）", "其他设备（ADB）"),
             if (localDestination) 0 else 1
         ) { index ->
-            localDestination = index == 0
+            val nextLocal = index == 0
+            if (nextLocal && isSearching) {
+                stopDiscovery("已切换为本机安装，搜索已停止。")
+            }
+            localDestination = nextLocal
             logAction("installer", "target", "切换安装目标=${if (localDestination) "本机" else "ADB"}", DiagnosticResult.SUCCESS)
-            statusText = if (localDestination) "安装目标：本机。选择 APK 后点击“安装到本机”。" else "安装目标：ADB 设备。请确认设备地址和连接端口。"
+            statusText = if (localDestination) "安装目标：本机。选择 APK 后点击“安装到本机”。" else "安装目标：ADB 设备。请点击“搜索局域网设备”或手动填写设备地址。"
+            if (!localDestination) refreshSubnetSummary()
             updateControls()
         }
         context.addCardInset(destinationCard, destGroup)
@@ -197,37 +221,47 @@ class AdbInstallPage(
         targetCard?.visibility = if (localDestination) View.GONE else View.VISIBLE
         val target = context.cardColumn()
         context.addCardInset(connectionCard, target)
-        val searchButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val discover = context.button("无线调试", style = ButtonStyle.OUTLINED) {
-            if (allConnectedNetworks) allNetworksSwitch?.isChecked = false
-            allConnectedNetworks = false
-            showNetworkResults = false
-            discoverWireless()
+        searchButton = context.button("搜索局域网设备", style = ButtonStyle.TONAL) { onSearchButtonClick() }.apply {
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        val scan = context.button("局域网设备", style = ButtonStyle.OUTLINED) {
-            showNetworkResults = true
-            if (!allConnectedNetworks) allNetworksSwitch?.isChecked = true
-            discoverWireless()
+        context.addCardInset(target, searchButton!!)
+        val searchStatusRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        searchButtons.addView(
-            discover,
-            // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8f) }
+        searchSpinner = context.circularProgress(20f, 2.5f)
+        searchStatusRow.addView(
+            searchSpinner!!,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = context.dp(10f) }
         )
-        searchButtons.addView(
-            scan,
-            // allow-two-column: 两个按钮平分宽度的按钮行，不是双列面板
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        context.addCardInset(target, searchButtons)
+        searchStateText = context.text(searchPhaseLabel, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        // allow-two-column: 搜索动画图标与实时状态文案同行排布，不是双列面板
+        searchStatusRow.addView(searchStateText!!, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        context.addCardInset(target, searchStatusRow)
+        searchProgressBar = context.progress(indeterminate = false).apply {
+            showAnimationBehavior = LinearProgressIndicator.SHOW_NONE
+            hideAnimationBehavior = LinearProgressIndicator.HIDE_NONE
+        }
+        context.addCardInset(target, searchProgressBar!!)
         val fields = context.cardColumn()
         context.addCardInset(target, fields)
-        allNetworksSwitch = context.materialSwitch("搜索所有已连接的 Wi-Fi / 以太网", allConnectedNetworks) { enabled ->
+        allNetworksSwitch = context.materialSwitch("搜索所有已连接的 Wi-Fi / 以太网与热点", allConnectedNetworks) { enabled ->
+            if (isSearching) stopDiscovery("搜索范围已变更，请重新搜索。")
             allConnectedNetworks = enabled
             selectedEndpoint = null
             candidateEndpoints = emptyList()
+            hasSearched = false
             adbInstaller.select(null)
             logAction("adb", "search_scope", "mode=${if (enabled) "all_connected" else "current_network"} count=0")
+            refreshSubnetSummary()
+            renderCandidates()
             updateControls()
         }
         context.addCardInset(fields, allNetworksSwitch!!)
@@ -247,6 +281,7 @@ class AdbInstallPage(
         ) { index ->
             val selectedMode = if (index == 1) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD
             if (modeCompatible != (index == 1)) {
+                if (isSearching) stopDiscovery("连接模式已变更。")
                 modeCompatible = index == 1
                 selectedEndpoint = null
                 host = ""
@@ -313,26 +348,24 @@ class AdbInstallPage(
         networkSection = netCard.paneCardHost().apply {
             visibility = if (localDestination) View.GONE else View.VISIBLE
         }
-        resultsTitle = context.text("无线调试服务（0）", TextStyles.TitleMedium, TextTone.PRIMARY)
-        context.addCardInset(netCard, resultsTitle!!)
+        searchBadge = context.statusBadge("未搜索", BadgeTone.NEUTRAL)
+        val resultsHeader = context.addCardHeader(netCard, "发现的设备（0）", searchBadge, titleAppearance = TextStyles.TitleMedium)
+        resultsTitle = resultsHeader.getChildAt(0) as? MaterialTextView
         context.addCardInset(
             netCard,
-            context.text("搜索结果需要手动选择。在线不等于已开启 ADB；未发现调试服务也可能是网络阻止了自动发现。", TextStyles.BodyMedium)
+            context.text("会自动扫描当前网段的 5555 端口（深蓝 L06 车机）与无线调试广播；发现后请手动选择设备再连接。", TextStyles.BodyMedium)
         )
-        subnetInfo = context.text("当前网段：当前没有可用局域网", TextStyles.BodyMedium, TextTone.SECONDARY)
+        subnetInfo = context.text("当前网段：$subnetSummaryText", TextStyles.BodyMedium, TextTone.SECONDARY)
         context.addCardInset(netCard, subnetInfo!!)
-        wirelessRows = context.cardColumn()
-        networkRows = context.cardColumn()
-        wirelessRows?.addView(context.text("尚无无线调试服务。点击“无线调试”搜索已公布的配对与连接服务。", TextStyles.BodyMedium))
-        networkRows?.addView(context.text("搜索结果仅列出主动公布服务的设备。传统端口可手动填写，连接前需选中设备。", TextStyles.BodyMedium))
-        context.addCardInset(netCard, wirelessRows!!)
-        context.addCardInset(netCard, networkRows!!)
+        candidateRows = context.cardColumn()
+        context.addCardInset(netCard, candidateRows!!)
     }
 
     /** 支持窗格：安装按钮、状态、进度、取消操作与说明（无嵌套卡片）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
         val installSection = context.addSupportingSection(supporting, "安装 APK")
+        supportingInstallSection = installSection
         context.addSpace(installSection, 12)
         install = context.button("安装到本机", style = ButtonStyle.FILLED) { installApk() }
         installSection.addView(
@@ -425,42 +458,126 @@ class AdbInstallPage(
         }
     }
 
+    private fun refreshSubnetSummary() {
+        val currentScope = allConnectedNetworks
+        scope.launch {
+            val summary = withContext(IO) {
+                runCatching { adbInstaller.discoverableNetworkSummary(currentScope) }
+                    .getOrDefault("当前没有可用局域网")
+            }
+            if (disposed || currentScope != allConnectedNetworks) return@launch
+            subnetSummaryText = summary
+            subnetInfo?.text = "当前网段：$subnetSummaryText"
+        }
+    }
+
+    private fun onSearchButtonClick() {
+        if (isSearching) {
+            stopDiscovery("已停止搜索。")
+            return
+        }
+        discoverWireless()
+    }
+
+    private fun stopDiscovery(reason: String) {
+        searchGeneration++
+        isSearching = false
+        isBusy = false
+        searchHasDeterminateProgress = false
+        searchProgressPercent = 0
+        searchPhaseLabel = reason
+        statusText = reason
+        adbJob?.cancel(CancellationException(reason))
+        adbJob = null
+        renderCandidates()
+        updateControls()
+    }
+
+    private fun applySearchProgress(update: AdbDiscoveryProgress, partial: List<AdbEndpoint>) {
+        subnetSummaryText = update.subnetSummary
+        if (update.totalHosts > 0) {
+            searchHasDeterminateProgress = true
+            searchProgressPercent = ((update.scannedHosts * 100) / update.totalHosts).coerceIn(1, 100)
+            searchPhaseLabel = buildString {
+                append(update.phaseLabel)
+                append("（${update.scannedHosts}/${update.totalHosts}）")
+                if (partial.isNotEmpty()) append(" · 已发现 ${partial.size} 台")
+            }
+        } else {
+            searchHasDeterminateProgress = false
+            searchPhaseLabel = buildString {
+                append(update.phaseLabel)
+                if (partial.isNotEmpty()) append(" · 已发现 ${partial.size} 台")
+            }
+        }
+        if (partial != candidateEndpoints) {
+            candidateEndpoints = partial
+            renderCandidates()
+        }
+        updateControls()
+    }
+
     private fun discoverWireless() {
-        if (localDestination || isBusy) return
-        showNetworkResults = true
+        if (localDestination || isBusy || disposed) return
+        val generation = ++searchGeneration
+        hasSearched = true
+        isSearching = true
+        isBusy = true
         candidateEndpoints = emptyList()
         selectedEndpoint = null
         adbInstaller.select(null)
-        statusText = "正在搜索已连接网络上主动公布的无线 ADB 服务…"
+        searchHasDeterminateProgress = false
+        searchProgressPercent = 0
+        searchPhaseLabel = "正在搜索当前网段与无线调试服务…"
+        statusText = "正在搜索局域网设备与无线调试服务…"
+        renderCandidates()
         updateControls()
         adbJob = scope.launch {
-            isBusy = true
-            updateControls()
             try {
-                val found = withContext(IO) { adbInstaller.discover(allConnectedNetworks) }
-                    .filter { endpoint ->
-                        AdbDiscoveryScopePolicy.contains(
-                            endpoint,
-                            adbInstaller.connectedNetworks(),
-                            allConnectedNetworks,
-                            adbInstaller.discoverUsesCurrentNetworkFallback(allConnectedNetworks)
-                        )
+                val found = runInterruptible(IO) {
+                    adbInstaller.discover(allConnectedNetworks) { progressUpdate, partialEndpoints ->
+                        scope.launch {
+                            if (disposed || generation != searchGeneration || !isSearching) return@launch
+                            applySearchProgress(progressUpdate, partialEndpoints)
+                        }
                     }
+                }
+                if (disposed || generation != searchGeneration) return@launch
                 candidateEndpoints = found
-                statusText = if (found.isEmpty()) "没有发现已公布的无线 ADB 服务。传统连接端口可手动填写。"
-                    else "发现 ${found.size} 个配对或连接服务。请选择自己的设备后再配对或连接。"
+                subnetSummaryText = withContext(IO) {
+                    runCatching { adbInstaller.discoverableNetworkSummary(allConnectedNetworks) }
+                        .getOrDefault(subnetSummaryText)
+                }
+                if (found.isEmpty()) {
+                    searchPhaseLabel = "搜索完成，未发现可用设备。请核对下方排查建议或手动填写 IP。"
+                    statusText = "未发现可用无线 ADB 设备，可手动填写设备 IP 和端口。"
+                } else {
+                    searchPhaseLabel = "搜索完成：发现 ${found.size} 台设备，请点击下方设备后再连接。"
+                    statusText = "发现 ${found.size} 台设备，请选择自己的设备后再配对或连接。"
+                }
                 if (adbInstaller.discoverUsesCurrentNetworkFallback(allConnectedNetworks)) {
-                    statusText += " 此 Android 版本的系统发现接口只能搜索当前网络，跨网络搜索受限。"
+                    statusText += "（旧版 Android 的无线调试广播仅搜当前网络，局域网 5555 端口已覆盖全部已选网络）"
                 }
                 logAction("adb", "discovery", "mode=${if (allConnectedNetworks) "all_connected" else "current_network"} count=${found.size}")
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                statusText = "无线服务搜索未完成。请检查局域网连接，或手动填写自己设备显示的 IP 和端口。"
+                if (disposed || generation != searchGeneration) return@launch
+                val reason = error.message?.takeIf { it.isNotBlank() } ?: "请检查网络权限与连接状态，或手动填写设备 IP。"
+                searchPhaseLabel = "搜索未完成：$reason"
+                statusText = "无线服务搜索未完成。$reason"
                 logAction("adb", "discovery", "mode=${if (allConnectedNetworks) "all_connected" else "current_network"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
             } finally {
-                isBusy = false
-                renderCandidates()
-                updateControls()
+                if (generation == searchGeneration) {
+                    isSearching = false
+                    isBusy = false
+                    searchHasDeterminateProgress = false
+                    searchProgressPercent = 0
+                    adbJob = null
+                    if (!disposed) {
+                        renderCandidates()
+                        updateControls()
+                    }
+                }
             }
         }
     }
@@ -473,10 +590,15 @@ class AdbInstallPage(
     }
 
     private fun renderCandidates() {
-        val rows = if (showNetworkResults) networkRows else wirelessRows
-        rows?.removeAllViews()
+        val rows = candidateRows ?: return
+        rows.removeAllViews()
         if (candidateEndpoints.isEmpty()) {
-            rows?.addView(activity.uiContext.text("没有发现已公布的无线服务。无 mDNS 的旧设备不会自动显示，请按设备信息手动填写同一已连接局域网的 IPv4 / IPv6 地址与端口。", TextStyles.BodyMedium))
+            val emptyHint = when {
+                isSearching -> "正在扫描当前网段的 5555 端口与无线调试广播，发现设备后将立即显示在这里…"
+                hasSearched -> "未发现可用设备。请检查：\n1）车机或目标设备已开启无线 ADB（传统调试默认 5555 端口）；\n2）手机与车机在同一热点的同一网段；\n3）热点未开启「AP 隔离 / 设备隔离」。\n也可直接在上方手动输入设备 IP 与端口。"
+                else -> "尚未搜索设备。点击上方「搜索局域网设备」将同时扫描当前网段 5555 端口（深蓝 L06 车机）与无线调试广播。"
+            }
+            rows.addView(activity.uiContext.text(emptyHint, TextStyles.BodyMedium))
             return
         }
         candidateEndpoints.forEach { endpoint ->
@@ -487,20 +609,23 @@ class AdbInstallPage(
                 append("\n${endpoint.kind.label} · ${endpoint.address}")
             }
             val row = activity.uiContext.button(label, style = if (selected) ButtonStyle.TONAL else ButtonStyle.OUTLINED) {
+                if (isSearching) stopDiscovery("已停止搜索并选中设备。")
                 selectedEndpoint = endpoint
                 host = endpoint.host
                 connectionPort = endpoint.port.toString()
                 settingSelectedCandidate = true
-                hostInput?.setText(host)
-                connectionPortInput?.setText(connectionPort)
-                settingSelectedCandidate = false
-                if (endpoint.kind == AdbServiceKind.PAIRING) {
-                    pairingHost = endpoint.host
-                    pairingPort = endpoint.port.toString()
-                    pairingHostInput?.setText(pairingHost)
-                    pairingPortInput?.setText(pairingPort)
+                try {
+                    hostInput?.setText(host)
+                    connectionPortInput?.setText(connectionPort)
+                    if (endpoint.kind == AdbServiceKind.PAIRING) {
+                        pairingHost = endpoint.host
+                        pairingPort = endpoint.port.toString()
+                        pairingHostInput?.setText(pairingHost)
+                        pairingPortInput?.setText(pairingPort)
+                    }
+                } finally {
+                    settingSelectedCandidate = false
                 }
-                settingSelectedCandidate = false
                 scope.launch {
                     try {
                         withContext(IO) {
@@ -513,16 +638,21 @@ class AdbInstallPage(
                                 )
                             }
                         }
-                        connectionInfo?.text = "已选中 ${endpoint.kind.label}。继续前请确认这是自己的设备。"
+                        connectionInfo?.text = if (endpoint.kind == AdbServiceKind.LEGACY && !modeCompatible) {
+                            "已选中 ${endpoint.address}（传统 ADB）。连接深蓝 L06 车机时，可切换到「L06 兼容」模式后点连接。"
+                        } else {
+                            "已选中 ${endpoint.kind.label} · ${endpoint.address}。继续前请确认这是自己的设备。"
+                        }
                     } catch (error: Exception) {
                         if (error is CancellationException) throw error
                         selectedEndpoint = null
                         statusText = error.message ?: "所选设备不属于当前搜索范围。"
                     }
+                    renderCandidates()
                     updateControls()
                 }
             }
-            rows?.addView(row)
+            rows.addView(row)
         }
     }
 
@@ -883,15 +1013,42 @@ class AdbInstallPage(
         install?.text = if (localDestination) "安装到本机" else "安装到已选设备"
         install?.isEnabled = !isBusy && selectedApk != null &&
             (localDestination || selectedEndpoint != null && connectedEndpoint == selectedEndpoint)
-        progress?.setVisibilityAnimated(isBusy)
-        cancel?.setVisibilityAnimated(isBusy)
-        resultsTitle?.setTextAnimated("无线调试服务（${candidateEndpoints.size}）")
-        subnetInfo?.setVisibilityAnimated(false)
-        wirelessRows?.setVisibilityAnimated(!showNetworkResults)
-        networkRows?.setVisibilityAnimated(showNetworkResults)
+        val nextSearchLabel = if (isSearching) "停止搜索" else "搜索局域网设备"
+        if (searchButton?.text?.toString() != nextSearchLabel) {
+            searchButton?.text = nextSearchLabel
+            searchButton?.requestLayout()
+        }
+        searchButton?.isEnabled = isSearching || !isBusy
+        searchSpinner?.visibility = if (isSearching) View.VISIBLE else View.GONE
+        searchStateText?.text = searchPhaseLabel
+        if (isSearching) {
+            if (searchProgressBar?.visibility != View.VISIBLE) {
+                searchProgressBar?.visibility = View.VISIBLE
+            }
+            val pct = if (searchHasDeterminateProgress) searchProgressPercent else 0
+            searchProgressBar?.setProgressCompat(pct, pct > 0)
+        } else {
+            searchProgressBar?.visibility = View.GONE
+            searchProgressBar?.progress = 0
+        }
+        when {
+            isSearching -> searchBadge?.updateBadge("搜索中", BadgeTone.ACTIVE)
+            candidateEndpoints.isNotEmpty() -> searchBadge?.updateBadge("已发现 ${candidateEndpoints.size} 台", BadgeTone.SUCCESS)
+            hasSearched -> searchBadge?.updateBadge("未发现", BadgeTone.WARNING)
+            else -> searchBadge?.updateBadge("未搜索", BadgeTone.NEUTRAL)
+        }
+        resultsTitle?.text = "发现的设备（${candidateEndpoints.size}）"
+        subnetInfo?.text = "当前网段：$subnetSummaryText"
+        subnetInfo?.visibility = if (localDestination) View.GONE else View.VISIBLE
+        progress?.setVisibilityAnimated(isBusy, supportingInstallSection)
+        cancel?.setVisibilityAnimated(isBusy, supportingInstallSection)
     }
 
     override fun cancel() {
+        if (isSearching) {
+            stopDiscovery("操作已取消")
+            return
+        }
         val cancelRemoteAdbOperation = !localDestination &&
             (installJob?.isActive == true || adbJob?.isActive == true)
         if (cancelRemoteAdbOperation) {

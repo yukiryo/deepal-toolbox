@@ -5,8 +5,8 @@ import android.net.ConnectivityManager
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import java.io.File
-import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit
 
 class AdbInstaller(
@@ -116,24 +116,26 @@ class AdbInstaller(
     }
     fun connectedNetworks(): List<AdbLanNetwork> = subnetSource.connectedNetworks()
     fun endpointBelongsToSelectedNetwork(endpoint: AdbEndpoint, allConnectedNetworks: Boolean): Boolean {
-        val networkBoundSearch = allConnectedNetworks && android.os.Build.VERSION.SDK_INT >= 33
-        val networks = AdbNetworkPolicy.discoverableNetworks(
-            subnetSource.connectedNetworks(), allConnectedNetworks, networkBoundSearch
-        )
-        return AdbNetworkPolicy.candidateBelongsTo(endpoint, networks, networkBoundSearch)
+        val networks = AdbNetworkPolicy.searchNetworks(subnetSource.connectedNetworks(), allConnectedNetworks)
+        return AdbNetworkPolicy.candidateBelongsTo(endpoint, networks, allConnected = true)
     }
     fun discoverUsesCurrentNetworkFallback(allConnectedNetworks: Boolean): Boolean =
         allConnectedNetworks && android.os.Build.VERSION.SDK_INT < 33
 
-    fun discover(allConnectedNetworks: Boolean, timeoutMs: Long = 6_000): List<AdbEndpoint> {
+    fun discoverableNetworkSummary(allConnectedNetworks: Boolean): String =
+        AdbNetworkPolicy.describeNetworks(subnetSource.connectedNetworks(), allConnectedNetworks)
+
+    fun discover(
+        allConnectedNetworks: Boolean,
+        timeoutMs: Long = 6_000,
+        onProgress: AdbDiscoveryListener? = null
+    ): List<AdbEndpoint> {
         val started = System.nanoTime()
-        val networks = AdbNetworkPolicy.discoverableNetworks(
-            subnetSource.connectedNetworks(), allConnectedNetworks, android.os.Build.VERSION.SDK_INT >= 33
-        )
+        val networks = AdbNetworkPolicy.searchNetworks(subnetSource.connectedNetworks(), allConnectedNetworks)
         val effectiveMode = if (discoverUsesCurrentNetworkFallback(allConnectedNetworks)) "current_network_compat"
             else if (allConnectedNetworks) "all_connected" else "current_network"
         return try {
-            discovery.discover(networks, timeoutMs)
+            discovery.discover(networks, timeoutMs, onProgress)
                 .filter { AdbNetworkPolicy.candidateBelongsTo(it, networks, allConnected = true) }
                 .take(AdbNetworkPolicy.MAX_CANDIDATES)
                 .also { diagnostic.record(AdbDiagnosticRecord("discovery", "success", effectiveMode, it.size, elapsed(started))) }
@@ -216,19 +218,24 @@ class AdbInstaller(
                 },
                 connectL06 = {
                     require(endpoint.kind == AdbServiceKind.LEGACY) { "L06 兼容模式仅支持传统 ADB 连接端口。" }
-                    val network = selectedNetwork?.let { selected ->
+                    val selected = selectedNetwork
+                    val network = if (selected != null && selected.isSystemNetwork) {
                         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                         connectivity?.allNetworks?.firstOrNull { candidateNetwork -> candidateNetwork.networkHandle == selected.id }
-                    }
-                    if (selectedNetwork != null && network == null) {
-                        throw IllegalStateException("所选设备对应网络已断开，请重新选择。")
-                    }
+                            ?: throw IllegalStateException("所选设备对应网络已断开，请重新选择。")
+                    } else null
+                    val localBindAddr = if (selected != null && !selected.isSystemNetwork) {
+                        val targetInet = AdbNetworkPolicy.numericAddress(endpoint.host, endpoint.interfaceIndex)
+                        AdbNetworkPolicy.localBindAddress(selected, targetInet)
+                            ?: throw IllegalStateException("所选热点网络已断开或地址不匹配，请重新选择。")
+                    } else null
                     L06AdbClient(
                         endpoint,
                         network,
                         keyDirectory,
                         selected = { selectedCandidate == endpoint && selectedSessionId.get() == sessionId },
-                        currentSession = { selectedSessionId.get() }
+                        currentSession = { selectedSessionId.get() },
+                        localBindAddress = localBindAddr
                     ).also { session ->
                         localSession = session
                         connectingSession = session
@@ -435,11 +442,21 @@ class AdbInstaller(
 
     private fun createRelay(endpoint: AdbEndpoint): AdbNetworkRelay {
         val selected = selectedNetwork ?: throw IllegalStateException("无法确认所选设备所在的已连接网络，请重新搜索或填写设备地址。")
-        val network = (app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
-            ?.allNetworks
-            ?.firstOrNull { it.networkHandle == selected.id }
-            ?: throw IllegalStateException("所选设备对应的网络已断开，请重新搜索。")
-        return AdbNetworkRelay(endpoint.host, endpoint.port) { socket -> network.bindSocket(socket) }
+        if (selected.isSystemNetwork) {
+            val network = (app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+                ?.allNetworks
+                ?.firstOrNull { it.networkHandle == selected.id }
+                ?: throw IllegalStateException("所选设备对应的网络已断开，请重新搜索。")
+            return AdbNetworkRelay(endpoint.host, endpoint.port) { socket -> network.bindSocket(socket) }
+        }
+        val activeHotspot = subnetSource.connectedNetworks().firstOrNull { it.id == selected.id }
+            ?: throw IllegalStateException("所选热点网络已断开，请重新搜索。")
+        val targetInet = AdbNetworkPolicy.numericAddress(endpoint.host, endpoint.interfaceIndex)
+        val localBind = AdbNetworkPolicy.localBindAddress(activeHotspot, targetInet)
+            ?: throw IllegalStateException("所选热点网络已断开，请重新搜索。")
+        return AdbNetworkRelay(endpoint.host, endpoint.port) { socket ->
+            socket.bind(InetSocketAddress(localBind, 0))
+        }
     }
 
     fun canReuseVerification(endpoint: AdbEndpoint): Boolean = verificationScope.canReuse(endpoint, connectionMode)

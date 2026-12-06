@@ -33,6 +33,7 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -865,6 +866,18 @@ fun Context.progress(indeterminate: Boolean = true): LinearProgressIndicator =
         setIndeterminate(indeterminate)
         visibility = View.GONE
     }
+
+/** Material 3 圆形加载动效指示器。出处：https://m3.material.io/components/progress-indicators/overview */
+fun Context.circularProgress(
+    sizeDp: Float = 20f,
+    trackThicknessDp: Float = 2.5f
+): CircularProgressIndicator = CircularProgressIndicator(this).apply {
+    indicatorSize = dp(sizeDp)
+    trackThickness = dp(trackThicknessDp)
+    isIndeterminate = true
+    setIndicatorColor(colorOf(R.color.deepal_primary))
+    visibility = View.GONE
+}
 
 fun Context.input(
     column: LinearLayout,

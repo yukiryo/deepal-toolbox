@@ -194,7 +194,8 @@ internal class L06AdbClient(
     private val keyDirectory: File,
     private val defaultVerification: (Boolean) -> CharArray? = L06DefaultVerification::forObservedPrompt,
     private val selected: () -> Boolean,
-    private val currentSession: () -> Long
+    private val currentSession: () -> Long,
+    private val localBindAddress: InetAddress? = null
 ) : AutoCloseable {
     private val socket = Socket()
     private lateinit var input: DataInputStream
@@ -241,7 +242,10 @@ internal class L06AdbClient(
         require(endpoint.kind == AdbServiceKind.LEGACY) { "L06 兼容模式只支持传统 ADB 连接服务。" }
         val address = AdbNetworkPolicy.numericAddress(endpoint.host, endpoint.interfaceIndex)
         socket.tcpNoDelay = true
-        network?.bindSocket(socket)
+        when {
+            network != null -> network.bindSocket(socket)
+            localBindAddress != null -> socket.bind(InetSocketAddress(localBindAddress, 0))
+        }
         socket.connect(InetSocketAddress(address, endpoint.port), 8_000)
         input = DataInputStream(socket.getInputStream())
         writeFrame(AdbWireCodec.CNXN, 0x01000000, AdbWireCodec.LOCAL_MAX_DATA, "host::features=cmd\u0000".toByteArray())

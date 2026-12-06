@@ -1,5 +1,6 @@
 package dev.deepal.toolbox.adb
 
+import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -126,6 +127,86 @@ data class AdbEndpoint(
         validate()
         require(kind == AdbServiceKind.PAIRING) { "请选择无线调试配对服务端口。" }
     }
+}
+
+/** 识别局域网与个人热点网卡名称，排除蜂窝移动网、回环及 VPN 隧道接口。 */
+object AdbLocalInterfaceFilter {
+    private val allowedPrefixes = listOf(
+        "ap", "softap", "swlan", "wlan", "eth", "en", "rndis", "usb", "ncm", "br", "bridge"
+    )
+    private val blockedPrefixes = listOf(
+        "lo", "rmnet", "ccmni", "pdp", "clat", "tun", "tap", "ppp", "ipsec", "v4-", "dummy", "sit", "gre", "ip6tnl"
+    )
+
+    fun isHotspotOrLanInterface(name: String): Boolean {
+        val lower = name.trim().lowercase()
+        if (lower.isEmpty()) return false
+        if (blockedPrefixes.any { lower.startsWith(it) }) return false
+        return allowedPrefixes.any { lower.startsWith(it) }
+    }
+}
+
+data class AdbScanTarget(
+    val host: String,
+    val port: Int,
+    val network: AdbLanNetwork
+)
+
+/** 生成当前网段待探测的局域网主机 IPv4 列表（自动跳过网络号、广播地址与本机自身）。 */
+object AdbSubnetScannerPolicy {
+    const val DEFAULT_LEGACY_PORT = 5555
+
+    fun ipv4TargetsFor(local: AdbLocalAddress): List<String> {
+        val addr = runCatching { InetAddress.getByName(local.host.substringBefore('%')) }.getOrNull() as? Inet4Address
+            ?: return emptyList()
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) {
+            return emptyList()
+        }
+        val prefix = local.prefixLength
+        if (prefix !in 1..32 || prefix == 32) return emptyList()
+        val raw = addr.address
+        val ownIp = ((raw[0].toInt() and 0xff) shl 24) or
+            ((raw[1].toInt() and 0xff) shl 16) or
+            ((raw[2].toInt() and 0xff) shl 8) or
+            (raw[3].toInt() and 0xff)
+
+        if (prefix == 31) {
+            val peer = ownIp xor 1
+            return listOf(formatIpv4(peer))
+        }
+
+        // 超宽子网（< /24，例如 10.0.0.0/8 或 172.16.0.0/16）自动收窄到本机所在的 /24，控制单次扫描在几秒内完成。
+        val effectivePrefix = prefix.coerceAtLeast(24)
+        val mask = (-1 shl (32 - effectivePrefix))
+        val networkBase = ownIp and mask
+        val hostCount = 1 shl (32 - effectivePrefix)
+        val result = ArrayList<String>((hostCount - 3).coerceAtLeast(0))
+        for (offset in 1 until hostCount - 1) {
+            val candidate = networkBase + offset
+            if (candidate != ownIp) result += formatIpv4(candidate)
+        }
+        return result
+    }
+
+    fun scanTargets(networks: List<AdbLanNetwork>, port: Int = DEFAULT_LEGACY_PORT): List<AdbScanTarget> {
+        if (port !in 1..65535) return emptyList()
+        val seen = HashSet<String>()
+        val targets = mutableListOf<AdbScanTarget>()
+        networks.distinctBy { it.id }.forEach { network ->
+            network.addresses.forEach { local ->
+                ipv4TargetsFor(local).forEach { host ->
+                    val key = "${network.id}|$host|$port"
+                    if (seen.add(key)) {
+                        targets += AdbScanTarget(host, port, network)
+                    }
+                }
+            }
+        }
+        return targets
+    }
+
+    private fun formatIpv4(value: Int): String =
+        "${(value ushr 24) and 0xff}.${(value ushr 16) and 0xff}.${(value ushr 8) and 0xff}.${value and 0xff}"
 }
 
 object AdbNetworkPolicy {
@@ -257,6 +338,71 @@ object AdbNetworkPolicy {
             return AdbEndpoint(address.hostAddress, port, kind, interfaceIndex = address.scopeId)
         }
         return AdbEndpoint(address.hostAddress, port, kind)
+    }
+
+    fun isPrivateIpv4(address: InetAddress): Boolean {
+        if (address !is Inet4Address || address.isLinkLocalAddress || address.isLoopbackAddress) return false
+        val bytes = address.address
+        val b0 = bytes[0].toInt() and 0xff
+        val b1 = bytes[1].toInt() and 0xff
+        return b0 == 10 || (b0 == 172 && b1 in 16..31) || (b0 == 192 && b1 == 168)
+    }
+
+    fun localBindAddress(network: AdbLanNetwork, target: InetAddress): InetAddress? =
+        network.addresses.firstNotNullOfOrNull { local ->
+            val candidate = runCatching { InetAddress.getByName(local.host.substringBefore('%')) }.getOrNull()
+                ?: return@firstNotNullOfOrNull null
+            if (candidate.javaClass == target.javaClass && belongsTo(target, local)) candidate else null
+        }
+
+    fun describeNetworks(networks: List<AdbLanNetwork>, allConnected: Boolean): String {
+        val selected = searchNetworks(networks, allConnected)
+        if (selected.isEmpty()) return "未检测到已连接的 Wi-Fi、以太网或个人热点"
+        val labels = selected.flatMap { network ->
+            val kindLabel = when {
+                network.isHotspot -> "个人热点"
+                network.name.startsWith("eth", ignoreCase = true) || network.name.startsWith("en", ignoreCase = true) -> "以太网"
+                else -> "Wi-Fi"
+            }
+            val ipv4 = network.addresses.mapNotNull { local ->
+                val addr = runCatching { InetAddress.getByName(local.host.substringBefore('%')) }.getOrNull() as? Inet4Address
+                    ?: return@mapNotNull null
+                val raw = addr.address
+                val ip = ((raw[0].toInt() and 0xff) shl 24) or
+                    ((raw[1].toInt() and 0xff) shl 16) or
+                    ((raw[2].toInt() and 0xff) shl 8) or
+                    (raw[3].toInt() and 0xff)
+                val prefix = local.prefixLength.coerceIn(1, 32)
+                val mask = if (prefix == 32) -1 else (-1 shl (32 - prefix))
+                val base = ip and mask
+                "${(base ushr 24) and 0xff}.${(base ushr 16) and 0xff}.${(base ushr 8) and 0xff}.${base and 0xff}/$prefix"
+            }
+            if (ipv4.isNotEmpty()) ipv4.map { "$it（$kindLabel）" }
+            else listOf("${network.name}（$kindLabel）")
+        }.distinct()
+        return labels.joinToString("、")
+    }
+
+    fun mergeDiscoveredEndpoints(endpoints: Collection<AdbEndpoint>): List<AdbEndpoint> {
+        val merged = LinkedHashMap<String, AdbEndpoint>()
+        endpoints.forEach { endpoint ->
+            val key = "${endpoint.networkId}|${endpoint.kind.ordinal}|${endpoint.host}|${endpoint.port}"
+            val existing = merged[key]
+            if (existing == null || (existing.name == "局域网 ADB 设备" && endpoint.name.isNotBlank() && endpoint.name != "局域网 ADB 设备")) {
+                merged[key] = endpoint
+            }
+        }
+        return merged.values.sortedWith(
+            compareBy<AdbEndpoint> { it.networkId }
+                .thenBy { it.kind.ordinal }
+                .thenBy { sortKeyForAddress(it.host) }
+                .thenBy { it.port }
+        )
+    }
+
+    private fun sortKeyForAddress(host: String): String {
+        val raw = runCatching { InetAddress.getByName(host.substringBefore('%')).address }.getOrNull() ?: return host
+        return raw.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     fun isExplicitSuccess(output: String, exitCode: Int): Boolean =

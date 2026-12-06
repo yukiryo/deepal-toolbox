@@ -8,6 +8,11 @@ import java.net.Socket
 import java.net.InetAddress
 import java.net.Inet6Address
 import java.util.ArrayDeque
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -687,6 +692,190 @@ class AdbPolicyTest {
         val other = network(2, false, "198.51.100.5/24")
         assertEquals(listOf(current), AdbNetworkPolicy.discoverableNetworks(listOf(current, other), true, false))
         assertEquals(listOf(current, other), AdbNetworkPolicy.discoverableNetworks(listOf(current, other), true, true))
+    }
+
+    @Test
+    fun subnetScannerGenerates253TargetsForSlash24AndExcludesOwnAndBoundaryIps() {
+        val targets = AdbSubnetScannerPolicy.ipv4TargetsFor(AdbLocalAddress("192.168.43.100", 24))
+        assertEquals(253, targets.size)
+        assertEquals("192.168.43.1", targets.first())
+        assertEquals("192.168.43.254", targets.last())
+        assertFalse(targets.contains("192.168.43.0"))
+        assertFalse(targets.contains("192.168.43.255"))
+        assertFalse(targets.contains("192.168.43.100"))
+    }
+
+    @Test
+    fun subnetScannerCapsWidePrefixesToLocalSlash24AndHandlesPointToPoint() {
+        val wide16 = AdbSubnetScannerPolicy.ipv4TargetsFor(AdbLocalAddress("172.16.12.9", 16))
+        val wide20 = AdbSubnetScannerPolicy.ipv4TargetsFor(AdbLocalAddress("10.10.5.7", 20))
+        assertEquals(253, wide16.size)
+        assertTrue(wide16.all { it.startsWith("172.16.12.") })
+        assertFalse(wide16.contains("172.16.12.9"))
+        assertEquals(253, wide20.size)
+        assertTrue(wide20.all { it.startsWith("10.10.5.") })
+        assertEquals(listOf("192.168.1.1"), AdbSubnetScannerPolicy.ipv4TargetsFor(AdbLocalAddress("192.168.1.0", 31)))
+        assertTrue(AdbSubnetScannerPolicy.ipv4TargetsFor(AdbLocalAddress("192.168.1.9", 32)).isEmpty())
+        assertTrue(AdbSubnetScannerPolicy.ipv4TargetsFor(AdbLocalAddress("169.254.1.2", 16)).isEmpty())
+    }
+
+    @Test
+    fun localInterfaceFilterAcceptsHotspotAndLanAndRejectsCellularAndVpn() {
+        listOf("ap0", "softap0", "swlan0", "wlan0", "wlan1", "eth0", "rndis0").forEach { name ->
+            assertTrue("Expected $name to be accepted", AdbLocalInterfaceFilter.isHotspotOrLanInterface(name))
+        }
+        listOf("", "lo", "rmnet_data0", "ccmni0", "pdp0", "clat4", "tun0", "tap0", "ppp0", "ipsec0", "dummy0").forEach { name ->
+            assertFalse("Expected $name to be rejected", AdbLocalInterfaceFilter.isHotspotOrLanInterface(name))
+        }
+    }
+
+    @Test
+    fun lanPortScannerFindsOpenLoopbackPortAndReportsIncrementalProgress() {
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { openServer ->
+            val lan = network(-1005L, true, "192.168.43.1/24").copy(isSystemNetwork = false, isHotspot = true)
+            val targets = listOf(
+                AdbScanTarget("192.168.43.10", openServer.localPort, lan),
+                AdbScanTarget("192.168.43.11", openServer.localPort, lan),
+                AdbScanTarget("192.168.43.12", openServer.localPort, lan)
+            )
+            val updates = CopyOnWriteArrayList<Triple<Int, Int, AdbEndpoint?>>()
+            val scanner = AdbLanPortScanner(
+                probe = { target, _, sockets ->
+                    if (target.host != "192.168.43.11") {
+                        false
+                    } else {
+                        Socket().use { client ->
+                            sockets += client
+                            try {
+                                client.connect(java.net.InetSocketAddress("127.0.0.1", target.port), 500)
+                                true
+                            } finally {
+                                sockets.remove(client)
+                            }
+                        }
+                    }
+                },
+                concurrency = 2,
+                socketTimeoutMs = 300
+            )
+            val found = scanner.scan(targets, totalTimeoutMs = 3_000) { scanned, total, endpoint ->
+                updates += Triple(scanned, total, endpoint)
+            }
+            assertEquals(1, found.size)
+            assertEquals("192.168.43.11", found.single().host)
+            assertEquals(openServer.localPort, found.single().port)
+            assertEquals(AdbServiceKind.LEGACY, found.single().kind)
+            assertEquals(-1005L, found.single().networkId)
+            assertTrue(updates.any { it.third?.host == "192.168.43.11" })
+            assertEquals(3, updates.maxOf { it.first })
+            assertTrue(updates.all { it.second == 3 })
+        }
+    }
+
+    @Test
+    fun lanPortScannerInterruptStopsImmediatelyAndClosesActiveSockets() {
+        val lan = network(1L, true, "192.168.43.1/24")
+        val targets = listOf(AdbScanTarget("192.168.43.20", 5555, lan))
+        val entered = CountDownLatch(1)
+        val probeClosed = CountDownLatch(1)
+        val interrupted = AtomicReference<Throwable?>()
+        val scanner = AdbLanPortScanner(
+            probe = { _, _, sockets ->
+                val fakeSocket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { ss ->
+                    Socket("127.0.0.1", ss.localPort)
+                }
+                sockets += fakeSocket
+                entered.countDown()
+                try {
+                    while (!fakeSocket.isClosed) Thread.sleep(20)
+                    false
+                } catch (_: InterruptedException) {
+                    false
+                } finally {
+                    sockets.remove(fakeSocket)
+                    runCatching { fakeSocket.close() }
+                    probeClosed.countDown()
+                }
+            },
+            concurrency = 1,
+            socketTimeoutMs = 5_000
+        )
+        val worker = Thread {
+            try {
+                scanner.scan(targets, totalTimeoutMs = 10_000) { _, _, _ -> }
+            } catch (error: Throwable) {
+                interrupted.set(error)
+            }
+        }.apply { start() }
+
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+        worker.interrupt()
+        worker.join(2_000)
+
+        assertFalse(worker.isAlive)
+        assertTrue(interrupted.get() is InterruptedException)
+        assertTrue(probeClosed.await(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun hotspotNonSystemNetworkSupportsRoutingSelectionAndLocalBindResolution() {
+        val hotspot = AdbLanNetwork(
+            id = -1007L,
+            interfaceIndex = 7,
+            name = "ap0",
+            addresses = listOf(AdbLocalAddress("192.168.43.1", 24)),
+            isCurrent = true,
+            isSystemNetwork = false,
+            isHotspot = true
+        )
+        val otherWifi = network(25L, false, "10.0.0.2/24")
+        val selected = AdbNetworkPolicy.manualEndpoint("192.168.43.88", 5555, AdbServiceKind.LEGACY, listOf(hotspot, otherWifi))
+        assertEquals(-1007L, selected.networkId)
+        assertTrue(AdbNetworkPolicy.candidateBelongsTo(selected, listOf(hotspot, otherWifi), allConnected = true))
+        assertEquals(-1007L, AdbNetworkRoutePolicy.selectedNetworkId(selected, listOf(otherWifi.id, hotspot.id)))
+        val bindAddress = AdbNetworkPolicy.localBindAddress(hotspot, InetAddress.getByName("192.168.43.88"))
+        assertEquals("192.168.43.1", bindAddress?.hostAddress)
+    }
+
+    @Test
+    fun mergeDiscoveredEndpointsDeduplicatesAndPrefersMdnsDeviceName() {
+        val scanned = AdbEndpoint("192.168.43.12", 5555, AdbServiceKind.LEGACY, "局域网 ADB 设备", 3, 1L)
+        val mdnsNamed = AdbEndpoint("192.168.43.12", 5555, AdbServiceKind.LEGACY, "L06-Car-HeadUnit", 3, 1L)
+        val earlierIp = AdbEndpoint("192.168.43.9", 5555, AdbServiceKind.LEGACY, "局域网 ADB 设备", 3, 1L)
+
+        val merged = AdbNetworkPolicy.mergeDiscoveredEndpoints(listOf(scanned, mdnsNamed, earlierIp))
+        assertEquals(2, merged.size)
+        assertEquals("192.168.43.9", merged[0].host)
+        assertEquals("192.168.43.12", merged[1].host)
+        assertEquals("L06-Car-HeadUnit", merged[1].name)
+    }
+
+    @Test
+    fun networkSummaryDescribesSubnetKindAndDiagnosticsStayRedacted() {
+        val wifi = AdbLanNetwork(10L, 4, "wlan0", listOf(AdbLocalAddress("192.168.43.55", 24)), isCurrent = true)
+        val hotspot = AdbLanNetwork(-1008L, 8, "ap0", listOf(AdbLocalAddress("192.168.137.1", 24)), isCurrent = false, isSystemNetwork = false, isHotspot = true)
+
+        assertEquals("192.168.43.0/24（Wi-Fi）", AdbNetworkPolicy.describeNetworks(listOf(wifi, hotspot), allConnected = false))
+        assertEquals(
+            "192.168.43.0/24（Wi-Fi）、192.168.137.0/24（个人热点）",
+            AdbNetworkPolicy.describeNetworks(listOf(wifi, hotspot), allConnected = true)
+        )
+        assertEquals("未检测到已连接的 Wi-Fi、以太网或个人热点", AdbNetworkPolicy.describeNetworks(emptyList(), allConnected = false))
+
+        val diag = AdbDiagnosticRecord("discovery", "success", "current_network", 1, 1850).format()
+        assertFalse(diag.contains("192.168"))
+        assertFalse(diag.contains("ap0"))
+        assertFalse(diag.contains("L06-Car"))
+    }
+
+    @Test
+    fun adbInstallPageUsesSingleSearchButtonAndProgressAnimationControls() {
+        val source = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
+        assertTrue(source.contains("searchButton = context.button(\"搜索局域网设备\""))
+        assertTrue(source.contains("searchSpinner = context.circularProgress("))
+        assertTrue(source.contains("searchProgressBar = context.progress("))
+        assertTrue(source.contains("runInterruptible(IO)"))
+        assertFalse(source.contains("无线调试服务（\${candidateEndpoints.size}）"))
     }
 
     private fun network(id: Long, current: Boolean, address: String = "192.0.2.3/24"): AdbLanNetwork {
