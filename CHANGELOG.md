@@ -6,6 +6,12 @@
 
 ## [未发布]
 
+## [0.9.1] - 2026-12-06
+
+### 修复
+
+- 修复首页双列工具卡片在同一行描述行数不同时，较矮卡片图标与内容贴顶、与相邻卡片图标未水平对齐的问题。
+
 ## [0.9.0] - 2026-12-06
 
 ### 新增
@@ -250,7 +256,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v0.9.0...HEAD
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/yukiryo/deepal-toolbox/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/yukiryo/deepal-toolbox/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.4...v0.8.0
 [0.7.4]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.3...v0.7.4

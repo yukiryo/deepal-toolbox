@@ -1448,6 +1448,8 @@ class MainActivity : AppCompatActivity() {
             addView(labels, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
         return uiContext.card(row, CardStyle.FILLED).apply {
+            // Keep card content vertically centered when a sibling card in the same row wraps to more lines.
+            (row.layoutParams as? FrameLayout.LayoutParams)?.gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
             contentDescription = "${tool.title}，${tool.description}"
