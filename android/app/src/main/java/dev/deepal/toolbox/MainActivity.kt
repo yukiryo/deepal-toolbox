@@ -7,6 +7,7 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -15,6 +16,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
@@ -71,6 +73,8 @@ import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.ConditionalScrollView
 import dev.deepal.toolbox.ui.DisplayScalePolicy
 import dev.deepal.toolbox.ui.MotionPolicy
+import dev.deepal.toolbox.ui.OnboardingDialog
+import dev.deepal.toolbox.ui.OnboardingPolicy
 import dev.deepal.toolbox.ui.PageDirection
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
@@ -165,6 +169,7 @@ class MainActivity : AppCompatActivity() {
     private var activeThemePreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
     private var activeThemePreDrawHost: View? = null
     private var startupUpdateHandled = false
+    private var deferredStartupUpdate = false
     private var onExportBusyChanged: ((Boolean) -> Unit)? = null
     private var pendingDiagnosticFile: File? = null
     private var pendingApkSelection: DocumentCallback? = null
@@ -239,7 +244,23 @@ class MainActivity : AppCompatActivity() {
         AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(requestedNightMode))
         skipInitialHomeResumeRefresh = true
         rebuildShell()
-        if (UpdatePreferences.isCheckOnStartup(this)) {
+        val onboardingDecision = resolveStartupOnboardingDecision()
+        if (onboardingDecision == OnboardingPolicy.LaunchDecision.SKIP_EXISTING_USER_UPGRADE) {
+            ToolboxPreferences.markOnboardingCompleted(
+                this,
+                BuildConfig.VERSION_CODE,
+                OnboardingPolicy.REASON_UPGRADE_SKIPPED
+            )
+        }
+        if (OnboardingPolicy.shouldDeferStartupUpdate(onboardingDecision)) {
+            startupUpdateHandled = true
+            deferredStartupUpdate = UpdatePreferences.isCheckOnStartup(this)
+            snackbarHost.post {
+                if (!isFinishing && !isDestroyed) {
+                    showOnboarding(manual = false)
+                }
+            }
+        } else if (UpdatePreferences.isCheckOnStartup(this)) {
             startupUpdateHandled = true
             lifecycleScope.launch {
                 checkSilentUpdate()
@@ -303,11 +324,57 @@ class MainActivity : AppCompatActivity() {
         }
         val now = System.currentTimeMillis()
         val last = UpdatePreferences.getLastCheckTime(this)
-        if (UpdatePreferences.isCheckPeriodic(this) && UpdateManager.shouldCheckPeriodic(now, last)) {
+        if (!deferredStartupUpdate && UpdatePreferences.isCheckPeriodic(this) && UpdateManager.shouldCheckPeriodic(now, last)) {
             lifecycleScope.launch {
                 checkSilentUpdate()
             }
         }
+    }
+
+    fun showOnboarding(manual: Boolean) {
+        if (isFinishing || isDestroyed) return
+        OnboardingDialog.show(this, uiContext, scalePercent, manual) { _ ->
+            if (!manual && deferredStartupUpdate) {
+                deferredStartupUpdate = false
+                if (!isFinishing && !isDestroyed) {
+                    lifecycleScope.launch {
+                        checkSilentUpdate()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveStartupOnboardingDecision(): OnboardingPolicy.LaunchDecision {
+        val completed = ToolboxPreferences.isOnboardingCompleted(this)
+        val hasLegacyPrefs = if (completed) false else ToolboxPreferences.hasExistingUserPreferences(this)
+        val pkgInfo = if (completed || hasLegacyPrefs) {
+            null
+        } else {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+            }.getOrNull()
+        }
+        val firstInstallTime = pkgInfo?.firstInstallTime ?: 0L
+        val lastUpdateTime = pkgInfo?.lastUpdateTime ?: 0L
+        val decision = OnboardingPolicy.decideOnLaunch(
+            completed = completed,
+            firstInstallTimeMs = firstInstallTime,
+            lastUpdateTimeMs = lastUpdateTime,
+            hasExistingUserPrefs = hasLegacyPrefs
+        )
+        ToolboxDiagnostics.event(
+            "onboarding",
+            "decide",
+            DiagnosticResult.SUCCESS,
+            "启动判定=$decision；completed=$completed，hasLegacyPrefs=$hasLegacyPrefs，upgradeByTime=${firstInstallTime > 0L && lastUpdateTime > firstInstallTime}"
+        )
+        return decision
     }
 
     private suspend fun checkSilentUpdate() {
@@ -318,6 +385,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        OnboardingDialog.dismissIfShowing()
         cancelSidebarAnimation()
         cancelThemeTransition()
         toolPage?.let { page -> if (page.isBusy) page.cancel() else page.dispose() }

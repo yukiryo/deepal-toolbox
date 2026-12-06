@@ -368,6 +368,21 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
+        val guideSection = context.addSupportingSection(supporting, "新手引导")
+        context.addSpace(guideSection, 6)
+        guideSection.addView(
+            context.text("快速回顾 6 大工具说明与 Shizuku 等常用环境权限状态。", TextStyles.BodyMedium)
+        )
+        context.addSpace(guideSection, 12)
+        val replayOnboardingButton = context.button("重新查看新手引导", style = ButtonStyle.TONAL) {
+            logAction("about", "replay_onboarding", "用户在关于页手动重新查看新手引导", DiagnosticResult.START)
+            activity.showOnboarding(manual = true)
+        }
+        guideSection.addView(
+            replayOnboardingButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
         val diagSection = context.addSupportingSection(supporting, "诊断与反馈")
         context.addSpace(diagSection, 6)
         diagSection.addView(

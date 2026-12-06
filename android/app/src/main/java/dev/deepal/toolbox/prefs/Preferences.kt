@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.UserManager
+import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.landscape.LandscapeApp
 import dev.deepal.toolbox.landscape.LandscapeSyncPolicy
+import dev.deepal.toolbox.mediacard.MediaCardSettings
+import dev.deepal.toolbox.ui.OnboardingPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -104,6 +107,7 @@ object ToolboxPreferences {
     const val FORCE_LANDSCAPE = "force-landscape"
     const val AUTO_SCALE = "shizuku-auto-scale-v1"
     const val HUD_LYRICS = "hud-lyrics-v1"
+    const val ONBOARDING = "onboarding-v1"
 
     fun display(context: Context): SharedPreferences = context.preferences(DISPLAY)
     fun background(context: Context): SharedPreferences = context.preferences(BACKGROUND_PROTECTION)
@@ -112,6 +116,37 @@ object ToolboxPreferences {
     fun landscape(context: Context): SharedPreferences = context.preferences(FORCE_LANDSCAPE)
     fun autoScale(context: Context): SharedPreferences = context.preferences(AUTO_SCALE)
     fun hudLyrics(context: Context): SharedPreferences = context.preferences(HUD_LYRICS)
+    fun onboarding(context: Context): SharedPreferences = context.preferences(ONBOARDING)
+
+    fun isOnboardingCompleted(context: Context): Boolean = runCatching {
+        onboarding(context).getBoolean("completed", false)
+    }.getOrDefault(false)
+
+    fun markOnboardingCompleted(context: Context, versionCode: Int, reason: String): Boolean = runCatching {
+        onboarding(context).edit()
+            .putBoolean("completed", true)
+            .putInt("completedVersion", versionCode)
+            .putString("reason", reason)
+            .putLong("completedAt", System.currentTimeMillis())
+            .commit()
+    }.getOrDefault(false)
+
+    fun hasExistingUserPreferences(context: Context): Boolean = runCatching {
+        val stores = listOf(
+            DISPLAY to display(context),
+            BACKGROUND_PROTECTION to background(context),
+            BOOT_START to boot(context),
+            FORCE_LANDSCAPE to landscape(context),
+            AUTO_SCALE to autoScale(context),
+            HUD_LYRICS to hudLyrics(context),
+            MediaCardSettings.PREFS to context.preferences(MediaCardSettings.PREFS),
+            AmbientRhythmSettings.PREFS to context.preferences(AmbientRhythmSettings.PREFS),
+            "deepal_toolbox_update_prefs" to context.preferences("deepal_toolbox_update_prefs"),
+            BOOT_START_DEVICE to bootDevice(context)
+        )
+        val keysMap = stores.associate { (name, prefs) -> name to prefs.all.keys.toSet() }
+        OnboardingPolicy.hasLegacyPreferenceKeys(keysMap)
+    }.getOrDefault(false)
 
     fun isUserUnlocked(context: Context): Boolean = runCatching {
         val manager = context.getSystemService(Context.USER_SERVICE) as? UserManager
