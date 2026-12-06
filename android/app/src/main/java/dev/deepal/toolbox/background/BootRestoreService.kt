@@ -107,7 +107,7 @@ class BootRestoreService : Service() {
                 context = this,
                 channel = ServiceNotifications.BOOT_CHANNEL,
                 title = "正在恢复工具箱设置",
-                text = if (unlocked) "按上次开启状态恢复后台、横屏和自动缩放" else "等待设备解锁后恢复已开启的功能",
+                text = if (unlocked) "按上次开启状态恢复后台、横屏、自动缩放与媒体增强" else "等待设备解锁后恢复已开启的功能",
                 stopAction = ACTION_STOP,
                 target = BootRestoreService::class.java,
                 notificationId = NOTIFICATION_ID,

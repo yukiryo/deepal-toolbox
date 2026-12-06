@@ -6,6 +6,7 @@ import dev.deepal.toolbox.installer.InstallChannel
 import dev.deepal.toolbox.installer.InstallOutcome
 import dev.deepal.toolbox.installer.UpdateInstallPlan
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
+import dev.deepal.toolbox.tools.CustomProxyUrlPolicy
 import dev.deepal.toolbox.tools.TokenDisplayPolicy
 import dev.deepal.toolbox.update.RetryOutcome
 import dev.deepal.toolbox.update.RetryStep
@@ -348,5 +349,87 @@ class UpdateManagerTest {
         assertTrue(UpdateManager.isManagedUpdateCacheFile("深蓝工具箱-v0.8.0.apk.tmp"))
         assertFalse(UpdateManager.isManagedUpdateCacheFile("unrelated.apk"))
         assertFalse(UpdateManager.isManagedUpdateCacheFile("深蓝L06工具箱-v0.9.0.zip"))
+    }
+
+    @Test
+    fun testRateLimitAndHttpFailureMessagesGuideTokenEntry() {
+        val anon403 = UpdateCheckPolicy.formatApiFailureMessage(statusCode = 403, hasToken = false)
+        assertTrue(anon403.contains("限流"))
+        assertTrue(anon403.contains("关于"))
+        assertTrue(anon403.contains("PAT"))
+        assertFalse(anon403.contains("私有仓库"))
+
+        val headerRateLimit403 = UpdateCheckPolicy.formatApiFailureMessage(
+            statusCode = 403,
+            hasToken = false,
+            rateLimitRemaining = "0"
+        )
+        assertTrue(headerRateLimit403.contains("限流"))
+        assertTrue(headerRateLimit403.contains("PAT"))
+
+        val bodyRateLimit403WithToken = UpdateCheckPolicy.formatApiFailureMessage(
+            statusCode = 403,
+            hasToken = true,
+            rateLimitRemaining = "10",
+            responseBody = """{"message":"API rate limit exceeded for user ID 1"}"""
+        )
+        assertTrue(bodyRateLimit403WithToken.contains("限流"))
+        assertTrue(bodyRateLimit403WithToken.contains("更换有效的"))
+
+        val forbiddenWithToken = UpdateCheckPolicy.formatApiFailureMessage(
+            statusCode = 403,
+            hasToken = true,
+            rateLimitRemaining = "4999",
+            responseBody = """{"message":"Resource not accessible by personal access token"}"""
+        )
+        assertTrue(forbiddenWithToken.contains("访问被拒绝"))
+        assertTrue(forbiddenWithToken.contains("PAT"))
+
+        val rateLimit429NoToken = UpdateCheckPolicy.formatApiFailureMessage(statusCode = 429, hasToken = false)
+        val rateLimit429WithToken = UpdateCheckPolicy.formatApiFailureMessage(statusCode = 429, hasToken = true)
+        assertTrue(rateLimit429NoToken.contains("限流") && rateLimit429NoToken.contains("关于") && rateLimit429NoToken.contains("PAT"))
+        assertTrue(rateLimit429WithToken.contains("限流") && rateLimit429WithToken.contains("更换有效的"))
+
+        val retry429NoToken = UpdateCheckPolicy.formatHttpErrorMessage(statusCode = 429, attemptsUsed = 3, hasToken = false)
+        val retry429WithToken = UpdateCheckPolicy.formatHttpErrorMessage(statusCode = 429, attemptsUsed = 2, hasToken = true)
+        assertTrue(retry429NoToken.contains("HTTP 429，已重试 2 次") && retry429NoToken.contains("关于") && retry429NoToken.contains("PAT"))
+        assertTrue(retry429WithToken.contains("HTTP 429，已重试 1 次") && retry429WithToken.contains("更换有效的"))
+
+        val auth401WithToken = UpdateCheckPolicy.formatApiFailureMessage(statusCode = 401, hasToken = true)
+        val auth401NoToken = UpdateCheckPolicy.formatApiFailureMessage(statusCode = 401, hasToken = false)
+        val notFoundWithToken = UpdateCheckPolicy.formatApiFailureMessage(statusCode = 404, hasToken = true)
+        val notFoundNoToken = UpdateCheckPolicy.formatApiFailureMessage(statusCode = 404, hasToken = false)
+        assertTrue(auth401WithToken.contains("无效或已过期"))
+        assertTrue(auth401NoToken.contains("认证失败"))
+        assertTrue(notFoundWithToken.contains("PAT"))
+        assertTrue(notFoundNoToken.contains("公开的更新版本信息"))
+
+        listOf(
+            anon403,
+            headerRateLimit403,
+            bodyRateLimit403WithToken,
+            forbiddenWithToken,
+            rateLimit429NoToken,
+            rateLimit429WithToken,
+            retry429NoToken,
+            retry429WithToken,
+            auth401WithToken,
+            auth401NoToken,
+            notFoundWithToken,
+            notFoundNoToken
+        ).forEach { message ->
+            assertFalse("不应出现私有仓库字样: $message", message.contains("私有仓库"))
+            assertEquals(message, DiagnosticRedactor.redact(message))
+        }
+    }
+
+    @Test
+    fun testCustomProxyUrlPolicyRequiresHttps() {
+        assertTrue(CustomProxyUrlPolicy.isValidHttpsUrl("https://proxy.example.com/"))
+        assertTrue(CustomProxyUrlPolicy.isValidHttpsUrl("  HTTPS://mirror.example.org/gh/  "))
+        assertFalse(CustomProxyUrlPolicy.isValidHttpsUrl("http://proxy.example.com/"))
+        assertFalse(CustomProxyUrlPolicy.isValidHttpsUrl("https://"))
+        assertFalse(CustomProxyUrlPolicy.isValidHttpsUrl("   "))
+        assertFalse(CustomProxyUrlPolicy.isValidHttpsUrl("proxy.example.com"))
     }
 }

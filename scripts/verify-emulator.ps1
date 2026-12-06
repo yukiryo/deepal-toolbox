@@ -2,7 +2,7 @@
 .SYNOPSIS
     MuMu 模拟器验收：按 L06 车机规格（2560x1440 / 1280dpi）跑一遍「装包 - 启动 - 截图 - 日志检查」。
 .DESCRIPTION
-    探路结论固化版。运行时必须守住的约束：
+    模拟器实测约束：
       - 只用 MuMuManager 的 info / control 子命令；禁用 adb / sh 子命令（它们走默认 5037）。
       - adb 固定走独立 server 端口 5041，全程不碰 5037。
       - adb 端口从 MuMuManager info 的 adb_host_ip / adb_port 读取，不硬编码。
@@ -13,7 +13,7 @@
       - 不使用 logcat -c（会让 MuMu 内部 adbd 离线），只读用 logcat -d -t。
       - 无论成功失败都复位 wm size / wm density 并回读确认。
 .PARAMETER MuMuIndex
-    实例编号，从 0 开始。默认 1 = 第 2 个实例（127.0.0.1:16416）。
+    模拟器实例编号，从 0 开始，默认 1（可通过环境变量 DEEPAL_TOOLBOX_CACHE / MUMU_MANAGER 覆盖工具路径）。
 .PARAMETER ApkPath
     待装 APK。默认 outputs\深蓝L06工具箱-Android.apk。
 .PARAMETER ReportDir

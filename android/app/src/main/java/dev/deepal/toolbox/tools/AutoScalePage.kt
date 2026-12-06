@@ -788,7 +788,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         if (!state.capabilityAvailable) return state.status.ifBlank { "正在连接独立监测服务。" }
         if (!state.supported) return state.status.ifBlank { "此系统暂不支持安全调整应用窗口。" }
         if (state.active) {
-            return "正在缩放 列表内应用：${savedRules.size} 个规则。离开该应用时会自动恢复。"
+            return "正在缩放列表内应用：${savedRules.size} 个规则。离开该应用时会自动恢复。"
         }
         if (state.pendingRestore && !state.enabled) {
             return "正在恢复之前应用的原始窗口配置，请保持 Shizuku 可用。"

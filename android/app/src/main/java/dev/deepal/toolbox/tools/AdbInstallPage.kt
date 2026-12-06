@@ -273,7 +273,7 @@ class AdbInstallPage(
         context.addCardInset(fields, modeGroup)
         l06Options = context.cardColumn().apply {
             visibility = if (modeCompatible) View.VISIBLE else View.GONE
-            context.addCardInset(this, context.text("若已选中的单台设备要求额外验证，会按设备提示打开一次性输入窗口。留空将停止安装且不会上传 APK。", TextStyles.BodyMedium))
+            context.addCardInset(this, context.text("若已选中的单台设备要求额外验证，会按设备提示打开一次性输入窗口；留空将使用工具内置的 L06 默认值。", TextStyles.BodyMedium))
         }
         context.addCardInset(fields, l06Options!!)
         val connectionButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
@@ -723,7 +723,7 @@ class AdbInstallPage(
                 }
                 statusText = "远程安装未完成。请检查设备授权和网络后重试。"
                 logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
-                activity.showError("远程安装失败（${error.javaClass.simpleName}）。请检查所选设备状态后重试。")
+                activity.showError("远程安装未完成，请检查设备授权、连接状态与网络后重试。")
             } finally {
                 temporary?.delete()
                 installJob = null
@@ -766,7 +766,7 @@ class AdbInstallPage(
                 if (error is CancellationException) throw error
             statusText = "当次验证安装未完成。请按设备提示重试。"
             logAction("adb", "install", "mode=l06_compatible count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
-            activity.showError("当次验证安装失败（${error.javaClass.simpleName}）。")
+            activity.showError("当次验证安装未完成，请核对设备提示或重新连接后重试。")
         } finally {
             verification?.fill('\u0000')
             input.text?.clear()
@@ -799,7 +799,7 @@ class AdbInstallPage(
             if (error is CancellationException) throw error
             statusText = "当次验证安装未完成。请按设备提示重试。"
             logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
-            activity.showError("当次验证安装失败（${error.javaClass.simpleName}）。")
+            activity.showError("当次验证安装未完成，请核对设备提示或重新连接后重试。")
         } finally {
             verification?.fill('\u0000')
             temporary?.delete()
@@ -835,7 +835,7 @@ class AdbInstallPage(
             if (error is CancellationException) throw error
             statusText = "${name}未完成。"
             logAction("adb", name, "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
-            activity.showError("${name}失败（${error.javaClass.simpleName}）。")
+            activity.showError("${name}失败，请检查设备连接与网络状态后重试。")
         } finally {
             adbJob = null
             isBusy = false

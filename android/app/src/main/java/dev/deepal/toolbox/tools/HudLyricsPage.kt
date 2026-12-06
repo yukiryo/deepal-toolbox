@@ -184,7 +184,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             applyState(next)
             if (!disposed) {
                 if (next.showIcon == value) {
-                    activity.showMessage(if (value) "已开启歌词前图标（通道 35）" else "已关闭歌词前图标（无图标通道）")
+                    activity.showMessage(if (value) "已开启 HUD 歌词前图标" else "已关闭 HUD 歌词前图标")
                 } else {
                     activity.showError("图标显示设置未能保存，请重试。")
                 }
@@ -193,7 +193,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         context.addListRow(
             displayCard,
             "显示歌词前图标",
-            "开启时使用通道 35（显示 QQ 音乐图标）；关闭时切换为无图标通道。",
+            "开启时在 HUD 歌词前显示音乐图标；关闭时仅显示纯文字歌词。",
             trailing = showIconToggle
         )
         context.addDivider(displayCard, verticalMarginDp = 8)

@@ -49,11 +49,13 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textview.MaterialTextView
+import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
+import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.NightModePolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.prefs.ToolboxSettingsSnapshot
@@ -1471,7 +1473,15 @@ class MainActivity : AppCompatActivity() {
                     "已启用 · ${snapshot.landscapeApps.size}应用" to BadgeTone.SUCCESS
                 else -> null
             }
-            "hud-lyrics" -> if (snapshot.hudLyricsEnabled) "已开启" to BadgeTone.SUCCESS else null
+            "hud-lyrics" -> {
+                val mediaCard = MediaCardSettings.state(this)
+                val anyEnabled = MediaEnhanceStatusPolicy.isAnyEnabled(
+                    hudLyricsEnabled = snapshot.hudLyricsEnabled,
+                    mediaCardActive = mediaCard.enabled && mediaCard.installedPackage.isNotBlank(),
+                    ambientRhythmEnabled = AmbientRhythmSettings.enabled(this)
+                )
+                if (anyEnabled) "已开启" to BadgeTone.SUCCESS else null
+            }
             "background-boot" -> when {
                 BackgroundProtectionService.isRunning || snapshot.backgroundEnabled -> "保护中" to BadgeTone.SUCCESS
                 snapshot.bootStartEnabled -> "开机自启" to BadgeTone.ACTIVE
@@ -1752,4 +1762,12 @@ class MainActivity : AppCompatActivity() {
                 .onFailure { error -> ToolboxDiagnostics.eventChain("background", "ensure", "检查后台保护失败", error) }
         }
     }
+}
+
+object MediaEnhanceStatusPolicy {
+    fun isAnyEnabled(
+        hudLyricsEnabled: Boolean,
+        mediaCardActive: Boolean,
+        ambientRhythmEnabled: Boolean
+    ): Boolean = hudLyricsEnabled || mediaCardActive || ambientRhythmEnabled
 }

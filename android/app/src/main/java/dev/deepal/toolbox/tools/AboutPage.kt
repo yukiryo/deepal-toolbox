@@ -42,6 +42,7 @@ import dev.deepal.toolbox.ui.addSupportingNotice
 import dev.deepal.toolbox.ui.addSupportingSection
 import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.iconPlate
 import dev.deepal.toolbox.ui.logAction
@@ -50,6 +51,7 @@ import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.twoPanePageRoot
+import dev.deepal.toolbox.ui.updateBadge
 import dev.deepal.toolbox.update.GitHubProxyManager
 import dev.deepal.toolbox.update.ProxyNode
 import dev.deepal.toolbox.update.UpdateCheckResult
@@ -74,6 +76,10 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
     private var disposed = false
     private var tokenLogJob: Job? = null
     private var tokenInitLogged = false
+    private var patExpanded = false
+    private var patPanel: LinearLayout? = null
+    private var patToggleBadge: MaterialTextView? = null
+    private var tokenEditText: TextInputEditText? = null
     private var exportButton: MaterialButton? = null
     private var proxyOptionView: ExpandableOptionView? = null
     private var proxySummaryText: MaterialTextView? = null
@@ -104,97 +110,6 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             updateCard,
             context.text("支持从 GitHub Release 检测更新，并通过并发测速自动选择最快代理节点。", TextStyles.BodyMedium)
         )
-
-        val savedToken = UpdatePreferences.getToken(activity)
-        val tokenInputLayout = TextInputLayout(context).apply {
-            hint = "GitHub 访问令牌 (PAT)"
-            helperText = "用于访问私有仓库，输入即生效，绝不写入日志"
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            val corner = context.dp(14f).toFloat()
-            setBoxCornerRadii(corner, corner, corner, corner)
-            endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
-        }
-        val tokenEditText = TextInputEditText(tokenInputLayout.context).apply {
-            setSingleLine(true)
-            inputType = TokenDisplayPolicy.PASSWORD_INPUT_TYPE
-            transformationMethod = if (TokenDisplayPolicy.shouldMaskTransformation(TokenDisplayPolicy.DEFAULT_HIDDEN)) {
-                PasswordTransformationMethod.getInstance()
-            } else {
-                null
-            }
-            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            setText(savedToken)
-            minimumHeight = context.dp(52f)
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    val value = s?.toString().orEmpty()
-                    UpdatePreferences.setToken(activity, value)
-                    tokenLogJob?.cancel()
-                    tokenLogJob = scope.launch {
-                        delay(600L)
-                        if (!disposed) {
-                            logAction(
-                                "update",
-                                "token_updated",
-                                "PAT 配置已更新；已配置=${value.trim().isNotEmpty()}",
-                                DiagnosticResult.SUCCESS
-                            )
-                        }
-                    }
-                }
-                override fun afterTextChanged(s: Editable?) = Unit
-            })
-        }
-        tokenInputLayout.addView(
-            tokenEditText,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        tokenInputLayout.setEndIconOnClickListener { iconView ->
-            val selectionStart = tokenEditText.selectionStart
-            val selectionEnd = tokenEditText.selectionEnd
-            val currentlyHidden = tokenEditText.transformationMethod is PasswordTransformationMethod
-            val nextHidden = TokenDisplayPolicy.nextHiddenState(currentlyHidden)
-            tokenEditText.transformationMethod = if (TokenDisplayPolicy.shouldMaskTransformation(nextHidden)) {
-                PasswordTransformationMethod.getInstance()
-            } else {
-                null
-            }
-            if (selectionStart >= 0 && selectionEnd >= 0) {
-                val maxLength = tokenEditText.text?.length ?: 0
-                tokenEditText.setSelection(
-                    selectionStart.coerceAtMost(maxLength),
-                    selectionEnd.coerceAtMost(maxLength)
-                )
-            }
-            (iconView as? Checkable)?.isChecked = !nextHidden
-            tokenInputLayout.refreshEndIconDrawableState()
-            logAction(
-                "update",
-                "token_visibility",
-                TokenDisplayPolicy.formatVisibilityLogDetail(
-                    hidden = nextHidden,
-                    configured = tokenEditText.text?.toString()?.trim()?.isNotEmpty() == true,
-                    isInitial = false
-                ),
-                DiagnosticResult.SUCCESS
-            )
-        }
-        if (!tokenInitLogged) {
-            tokenInitLogged = true
-            logAction(
-                "update",
-                "token_visibility",
-                TokenDisplayPolicy.formatVisibilityLogDetail(
-                    hidden = tokenEditText.transformationMethod is PasswordTransformationMethod,
-                    configured = savedToken.trim().isNotEmpty(),
-                    isInitial = true
-                ),
-                DiagnosticResult.SUCCESS
-            )
-        }
-        context.addCardInset(updateCard, tokenInputLayout)
 
         val speedTestButton = context.button("测速", style = ButtonStyle.TONAL) {}
         speedTestButton.apply {
@@ -253,6 +168,116 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         }
         context.addListRow(updateCard, "定时检查更新（每 6 小时）", trailing = periodicSwitch)
 
+        val savedToken = UpdatePreferences.getToken(activity)
+        val initialPatConfigured = savedToken.trim().isNotEmpty()
+        patToggleBadge = context.statusBadge(
+            label = if (patExpanded) "收起" else if (initialPatConfigured) "已配置 · 展开" else "展开",
+            tone = if (patExpanded || initialPatConfigured) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
+        )
+        context.addListRow(
+            column = updateCard,
+            title = "GitHub 访问令牌（可选）",
+            subtitle = "正常更新无需填写；遇 GitHub 限流时展开填写可提升配额。",
+            trailing = patToggleBadge,
+            onClick = { togglePatPanel() }
+        )
+
+        val tokenInputLayout = TextInputLayout(context).apply {
+            hint = "GitHub 访问令牌 (PAT)"
+            helperText = "仅用于提升 GitHub 限流配额，输入即生效，绝不写入日志"
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            val corner = context.dp(14f).toFloat()
+            setBoxCornerRadii(corner, corner, corner, corner)
+            endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
+        }
+        val tokenInput = TextInputEditText(tokenInputLayout.context).apply {
+            setSingleLine(true)
+            inputType = TokenDisplayPolicy.PASSWORD_INPUT_TYPE
+            transformationMethod = if (TokenDisplayPolicy.shouldMaskTransformation(TokenDisplayPolicy.DEFAULT_HIDDEN)) {
+                PasswordTransformationMethod.getInstance()
+            } else {
+                null
+            }
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setText(savedToken)
+            minimumHeight = context.dp(52f)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    val value = s?.toString().orEmpty()
+                    UpdatePreferences.setToken(activity, value)
+                    syncPatToggleBadge(value.trim().isNotEmpty())
+                    tokenLogJob?.cancel()
+                    tokenLogJob = scope.launch {
+                        delay(600L)
+                        if (!disposed) {
+                            logAction(
+                                "update",
+                                "token_updated",
+                                "PAT 配置已更新；已配置=${value.trim().isNotEmpty()}",
+                                DiagnosticResult.SUCCESS
+                            )
+                        }
+                    }
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+        }
+        tokenEditText = tokenInput
+        tokenInputLayout.addView(
+            tokenInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        tokenInputLayout.setEndIconOnClickListener { iconView ->
+            val selectionStart = tokenInput.selectionStart
+            val selectionEnd = tokenInput.selectionEnd
+            val currentlyHidden = tokenInput.transformationMethod is PasswordTransformationMethod
+            val nextHidden = TokenDisplayPolicy.nextHiddenState(currentlyHidden)
+            tokenInput.transformationMethod = if (TokenDisplayPolicy.shouldMaskTransformation(nextHidden)) {
+                PasswordTransformationMethod.getInstance()
+            } else {
+                null
+            }
+            if (selectionStart >= 0 && selectionEnd >= 0) {
+                val maxLength = tokenInput.text?.length ?: 0
+                tokenInput.setSelection(
+                    selectionStart.coerceAtMost(maxLength),
+                    selectionEnd.coerceAtMost(maxLength)
+                )
+            }
+            (iconView as? Checkable)?.isChecked = !nextHidden
+            tokenInputLayout.refreshEndIconDrawableState()
+            logAction(
+                "update",
+                "token_visibility",
+                TokenDisplayPolicy.formatVisibilityLogDetail(
+                    hidden = nextHidden,
+                    configured = tokenInput.text?.toString()?.trim()?.isNotEmpty() == true,
+                    isInitial = false
+                ),
+                DiagnosticResult.SUCCESS
+            )
+        }
+        if (!tokenInitLogged) {
+            tokenInitLogged = true
+            logAction(
+                "update",
+                "token_visibility",
+                TokenDisplayPolicy.formatVisibilityLogDetail(
+                    hidden = tokenInput.transformationMethod is PasswordTransformationMethod,
+                    configured = initialPatConfigured,
+                    isInitial = true
+                ),
+                DiagnosticResult.SUCCESS
+            )
+        }
+        patPanel = context.cardColumn().apply {
+            visibility = if (patExpanded) View.VISIBLE else View.GONE
+            context.addCardInset(this, tokenInputLayout)
+        }
+        context.addCardInset(updateCard, patPanel!!)
+
         val checkButton = context.button("立即检查更新", style = ButtonStyle.FILLED) {}
         checkButton.setOnClickListener {
             checkButton.isEnabled = false
@@ -310,7 +335,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         context.addSpace(heroTexts, 8)
         heroTexts.addView(
             context.text(
-                "专为深蓝 L06 车机打造的原生实用工具箱，本地离线运行，无需注册账号，不收集个人隐私。",
+                "专为深蓝 L06 车机打造的原生实用工具箱，核心功能本地运行（仅歌词搜索与版本更新联网），无需注册账号，不收集个人隐私。",
                 TextStyles.BodyMedium,
                 TextTone.SECONDARY
             )
@@ -366,7 +391,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             supporting,
             "注意事项",
             listOf(
-                "本工具仅供个人学习交流使用，未经作者许可，严禁二次分发、转载、发布修改版或任何形式的商业倒卖。",
+                "本项目基于 GNU GPL-3.0 协议开源，欢迎在遵循 GPL-3.0 协议的前提下自由学习、使用、修改与分发。",
                 "行车安全第一，所有应用调试与功能配置请在车辆静止并挂入 P 档时进行。",
                 "卸载工具箱会清除本机重签名身份，后续修改的安装包覆盖更新旧版时需留意签名与数据。"
             )
@@ -491,7 +516,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         box.addView(input)
         val dialog = MaterialAlertDialogBuilder(context)
             .setTitle("设置自定义代理")
-            .setMessage("请输入代理服务前缀 URL（需以 http:// 或 https:// 开头），留空则切回自动测速。")
+            .setMessage("请输入代理服务前缀 URL（仅支持 https:// 开头），留空则切回自动测速。")
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
                 val url = input.text?.toString()?.trim().orEmpty()
@@ -502,14 +527,14 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
                         logAction("update", "proxy_custom", "清空自定义代理，回退自动测速", DiagnosticResult.SUCCESS)
                         refreshProxySummary()
                     }
-                    url.startsWith("http://") || url.startsWith("https://") -> {
+                    CustomProxyUrlPolicy.isValidHttpsUrl(url) -> {
                         UpdatePreferences.setCustomProxyUrl(activity, url)
                         UpdatePreferences.setProxyMode(activity, UpdatePreferences.PROXY_MODE_CUSTOM)
                         logAction("update", "proxy_custom", "已保存自定义代理地址", DiagnosticResult.SUCCESS)
                         refreshProxySummary()
                     }
                     else -> {
-                        activity.showError("代理地址格式不正确，需以 http:// 或 https:// 开头。")
+                        activity.showError("代理地址格式不正确，仅支持 https:// 开头的地址。")
                         refreshProxySummary()
                     }
                 }
@@ -518,6 +543,29 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             .create()
         dialog.show()
         activity.fitDialogWindow(dialog)
+    }
+
+    private fun togglePatPanel() {
+        patExpanded = !patExpanded
+        patPanel?.visibility = if (patExpanded) View.VISIBLE else View.GONE
+        val configured = tokenEditText?.text?.toString()?.trim()?.isNotEmpty() == true
+        syncPatToggleBadge(configured)
+        logAction(
+            "update",
+            "token_panel",
+            "切换 PAT 配置区展开状态=$patExpanded；已配置=$configured",
+            DiagnosticResult.SUCCESS
+        )
+    }
+
+    private fun syncPatToggleBadge(configured: Boolean) {
+        val label = when {
+            patExpanded -> "收起"
+            configured -> "已配置 · 展开"
+            else -> "展开"
+        }
+        val tone = if (patExpanded || configured) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
+        patToggleBadge?.updateBadge(label, tone)
     }
 
     private fun syncExportButton() {
@@ -565,5 +613,12 @@ object TokenDisplayPolicy {
         } else {
             "切换 PAT 显示状态=$state；已配置=$configured"
         }
+    }
+}
+
+object CustomProxyUrlPolicy {
+    fun isValidHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("https://", ignoreCase = true) && trimmed.length > "https://".length
     }
 }

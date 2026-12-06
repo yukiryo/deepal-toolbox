@@ -212,4 +212,19 @@ class PreferencesRuleTest {
         assertEquals("跟随系统", NightModePolicy.label(-1))
         assertEquals("跟随系统", NightModePolicy.label(99))
     }
+
+    @Test
+    fun mediaEnhanceStatusPolicyReturnsActiveWhenAnySubFeatureEnabled() {
+        assertFalse(
+            MediaEnhanceStatusPolicy.isAnyEnabled(
+                hudLyricsEnabled = false,
+                mediaCardActive = false,
+                ambientRhythmEnabled = false
+            )
+        )
+        assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = true, mediaCardActive = false, ambientRhythmEnabled = false))
+        assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = false, mediaCardActive = true, ambientRhythmEnabled = false))
+        assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = false, mediaCardActive = false, ambientRhythmEnabled = true))
+        assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = true, mediaCardActive = true, ambientRhythmEnabled = true))
+    }
 }

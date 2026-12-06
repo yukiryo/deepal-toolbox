@@ -123,12 +123,57 @@ object UpdateCheckPolicy {
         }
     }
 
-    fun formatHttpErrorMessage(statusCode: Int, attemptsUsed: Int): String =
-        if (attemptsUsed > 1) {
-            "GitHub 请求失败 (HTTP $statusCode，已重试 ${attemptsUsed - 1} 次)"
+    fun isRateLimitResponse(statusCode: Int, rateLimitRemaining: String?, responseBody: String?): Boolean {
+        if (statusCode == 429) return true
+        if (statusCode != 403) return false
+        return rateLimitRemaining?.trim() == "0" ||
+            responseBody?.contains("rate limit", ignoreCase = true) == true
+    }
+
+    fun formatApiFailureMessage(
+        statusCode: Int,
+        hasToken: Boolean,
+        rateLimitRemaining: String? = null,
+        responseBody: String? = null
+    ): String = when (statusCode) {
+        403 -> if (isRateLimitResponse(statusCode, rateLimitRemaining, responseBody) || !hasToken) {
+            if (hasToken) {
+                "GitHub 请求触发限流（HTTP 403），请稍后再试或更换有效的 GitHub 访问令牌 (PAT)"
+            } else {
+                "GitHub 请求触发限流（HTTP 403），请前往「关于」页展开填写 GitHub 访问令牌 (PAT) 后重试"
+            }
         } else {
-            "GitHub 请求失败 (HTTP $statusCode)"
+            "GitHub 访问被拒绝（HTTP 403），请检查「关于」页填写的 GitHub 访问令牌 (PAT) 是否有效"
         }
+        429 -> if (hasToken) {
+            "GitHub 请求触发限流（HTTP 429），请稍后再试或更换有效的 GitHub 访问令牌 (PAT)"
+        } else {
+            "GitHub 请求触发限流（HTTP 429），请前往「关于」页展开填写 GitHub 访问令牌 (PAT) 后重试"
+        }
+        401 -> if (hasToken) {
+            "GitHub 访问令牌 (PAT) 无效或已过期（HTTP 401），请前往「关于」页检查或清空后重试"
+        } else {
+            "GitHub 认证失败（HTTP 401），请稍后重试或在「关于」页填写 GitHub 访问令牌 (PAT)"
+        }
+        404 -> if (hasToken) {
+            "未找到更新版本信息（HTTP 404），请检查网络或「关于」页的 GitHub 访问令牌 (PAT)"
+        } else {
+            "未找到公开的更新版本信息（HTTP 404），请稍后重试"
+        }
+        else -> "GitHub 请求失败 (HTTP $statusCode)"
+    }
+
+    fun formatHttpErrorMessage(statusCode: Int, attemptsUsed: Int, hasToken: Boolean = false): String {
+        val retrySuffix = if (attemptsUsed > 1) "，已重试 ${attemptsUsed - 1} 次" else ""
+        if (statusCode == 429) {
+            return if (hasToken) {
+                "GitHub 请求触发限流 (HTTP 429$retrySuffix)，请稍后再试或更换有效的 GitHub 访问令牌 (PAT)"
+            } else {
+                "GitHub 请求触发限流 (HTTP 429$retrySuffix)，请前往「关于」页展开填写 GitHub 访问令牌 (PAT) 后重试"
+            }
+        }
+        return "GitHub 请求失败 (HTTP $statusCode$retrySuffix)"
+    }
 
     fun formatRetryLogDetail(
         stageLabel: String,
@@ -242,12 +287,20 @@ object UpdateManager {
                                 parseReleaseAttempt(context, responseBody, forceManual, spec.attempt)
                             }
                             responseCode == 401 || responseCode == 403 || responseCode == 404 -> {
-                                val msg = if (token.isBlank()) {
-                                    "访问 GitHub 私有仓库需配置有效 Personal Access Token (PAT)"
-                                } else {
-                                    "GitHub 访问失败 (HTTP $responseCode)，请检查 PAT 权限"
-                                }
-                                ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
+                                val remaining = conn.getHeaderField("X-RateLimit-Remaining")
+                                val errorBody = readErrorBodySnippet(conn)
+                                val msg = UpdateCheckPolicy.formatApiFailureMessage(
+                                    statusCode = responseCode,
+                                    hasToken = token.isNotBlank(),
+                                    rateLimitRemaining = remaining,
+                                    responseBody = errorBody
+                                )
+                                ToolboxDiagnostics.event(
+                                    "update",
+                                    "check",
+                                    DiagnosticResult.FAILURE,
+                                    "$msg；已配Token=${token.isNotBlank()}；剩余配额=${remaining?.trim().orEmpty().ifEmpty { "未知" }}"
+                                )
                                 RetryStep.Terminal(UpdateCheckResult.Error(msg))
                             }
                             UpdateCheckPolicy.isRetryableHttpStatus(responseCode) -> {
@@ -277,7 +330,11 @@ object UpdateManager {
                             ToolboxDiagnostics.eventChain("update", "check", msg, error)
                             UpdateCheckResult.Error(msg, error)
                         } else {
-                            val msg = UpdateCheckPolicy.formatHttpErrorMessage(outcome.httpStatus, outcome.attemptsUsed)
+                            val msg = UpdateCheckPolicy.formatHttpErrorMessage(
+                                statusCode = outcome.httpStatus,
+                                attemptsUsed = outcome.attemptsUsed,
+                                hasToken = token.isNotBlank()
+                            )
                             ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
                             UpdateCheckResult.Error(msg)
                         }
@@ -648,6 +705,15 @@ object UpdateManager {
             ToolboxDiagnostics.eventChain("update", "install", "安装更新包失败", error)
         }
     }
+
+    private fun readErrorBodySnippet(conn: HttpURLConnection): String = runCatching {
+        val stream = conn.errorStream ?: return@runCatching ""
+        stream.bufferedReader(Charsets.UTF_8).use { reader ->
+            val buffer = CharArray(2048)
+            val count = reader.read(buffer)
+            if (count > 0) String(buffer, 0, count) else ""
+        }
+    }.getOrDefault("")
 
     private fun pruneOldUpdates(updatesDir: File, keepFile: File) {
         updatesDir.listFiles()
