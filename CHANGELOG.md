@@ -1,6 +1,10 @@
 # 更新日志
 
-记录正式公开版本中用户可见的新增、修复与变更。
+本项目的所有显著变更都将记录在此文件中。
+
+本文件格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，并且本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [未发布]
 
 ## [0.8.0] - 2026-12-05
 
@@ -121,7 +125,7 @@
 
 ### 变更
 
-- 应用自动缩放和 HUD 歌词桥迁移为工具箱内的 Kotlin 源码，统一随 Android 工程构建和测试。
+- 应用自动缩放和 HUD 歌词桥深度整合进工具箱原生模块，减少运行依赖并提升稳定性。
 
 ## [0.5.12] - 2026-11-21
 
@@ -143,8 +147,6 @@
 
 - 为页面切换、按钮、卡片、选项抽屉和弹窗加入统一的 Material 3 动效。
 
-## [0.5.9] - 2026-11-20
-
 ### 修复
 
 - 改善高 DPI 屏幕上的提示条与更新弹窗显示。
@@ -158,20 +160,18 @@
 
 ## [0.5.7] - 2026-11-19
 
-### 修复
+### 新增
 
-- 修复开机恢复、后台保护、横屏锁定和 APK 大文件处理中的稳定性问题。
+- 应用选择支持按应用名或包名搜索。
+- 歌词显示选项和横屏范围改为页内展开选择；支持纯音乐或未匹配歌词时隐藏内容，并在蓝牙播放时让位。
 
 ### 变更
 
 - 统一 Material 3 页面样式，改善应用选择、弹窗、图标加载和触控布局。
 
-## [0.5.6] - 2026-11-19
+### 修复
 
-### 新增
-
-- 应用选择支持按应用名或包名搜索。
-- 歌词显示选项和横屏范围改为页内展开选择；支持纯音乐或未匹配歌词时隐藏内容，并在蓝牙播放时让位。
+- 修复开机恢复、后台保护、横屏锁定和 APK 大文件处理中的稳定性问题。
 
 ## [0.5.5] - 2026-11-19
 
@@ -185,27 +185,15 @@
 
 - HUD 歌词桥增加纯音乐、未匹配歌词的显示选项，并接入多个歌词来源。
 
+### 变更
+
+- 整理原生 Android 版的界面、导航、工具入口与诊断日志导出。
+
 ### 修复
 
 - 改善歌词匹配结果、替代文字和 HUD 显示状态的同步。
-
-## [0.5.3] - 2026-11-19
-
-### 修复
-
-- 修复歌词匹配卡住和开机后自动缩放未恢复的问题，增加重试与状态恢复。
-
-## [0.5.2] - 2026-11-19
-
-### 修复
-
 - 修复 APK 修改页与应用选择的崩溃问题，恢复自动缩放和 HUD 歌词桥运行功能。
-
-## [0.5.1] - 2026-11-18
-
-### 变更
-
-- 按 Kotlin 原生 Android 版整理界面、导航、工具入口和诊断日志导出。
+- 修复歌词匹配卡住和开机后自动缩放未恢复的问题，增加重试与状态恢复。
 
 ## [0.5.0] - 2026-11-18
 
@@ -213,6 +201,65 @@
 
 - 发布原生 Kotlin Android 版本，包含六个工具入口和统一诊断日志。
 
-## [0.4.24] - 2026-11-18（历史版本）
+### 移除
 
-历史版本面向 Windows 与 Android。安装包、平台支持和功能边界以对应版本发布说明为准。
+- 停止维护并移除 Windows 桌面版本，改为仅交付原生 Android 应用。
+
+## [0.4.24] - 2026-11-18
+
+### 变更
+
+- 「保持后台」与「开机自启」合并为「后台与开机」统一入口。
+
+### 修复
+
+- 修复开机后自动缩放仍需手动点「启用」的问题，支持按上次启用意图恢复并自动等待重连 Shizuku。
+
+## [0.4.23] - 2026-11-18
+
+### 新增
+
+- Windows 与 Android 双端关于页新增作者卡片、GitHub 主页入口、作者简介与个人使用声明。
+
+## [0.4.22] - 2026-11-18
+
+### 新增
+
+- Android 新增「开机自启」独立模块，支持设备重启后恢复已开启的「保持后台」「强制锁定横屏」和「应用自动缩放」，并支持在自动缩放开启时自动等待与重连 Shizuku（Windows 版保持 0.4.17 不变）。
+
+## [0.4.21] - 2026-11-18
+
+### 变更
+
+- Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
+
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.4...v0.8.0
+[0.7.4]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.3...v0.7.4
+[0.7.3]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.2...v0.7.3
+[0.7.2]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/yukiryo/deepal-toolbox/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/yukiryo/deepal-toolbox/compare/v0.6.3...v0.7.0
+[0.6.3]: https://github.com/yukiryo/deepal-toolbox/compare/v0.6.2...v0.6.3
+[0.6.2]: https://github.com/yukiryo/deepal-toolbox/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/yukiryo/deepal-toolbox/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.19...v0.6.0
+[0.5.19]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.18...v0.5.19
+[0.5.18]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.17...v0.5.18
+[0.5.17]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.16...v0.5.17
+[0.5.16]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.15...v0.5.16
+[0.5.15]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.14...v0.5.15
+[0.5.14]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.13...v0.5.14
+[0.5.13]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.12...v0.5.13
+[0.5.12]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.11...v0.5.12
+[0.5.11]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.10...v0.5.11
+[0.5.10]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.8...v0.5.10
+[0.5.8]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.7...v0.5.8
+[0.5.7]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.5...v0.5.7
+[0.5.5]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.4...v0.5.5
+[0.5.4]: https://github.com/yukiryo/deepal-toolbox/compare/v0.5.0...v0.5.4
+[0.5.0]: https://github.com/yukiryo/deepal-toolbox/compare/v0.4.24...v0.5.0
+[0.4.24]: https://github.com/yukiryo/deepal-toolbox/compare/v0.4.23...v0.4.24
+[0.4.23]: https://github.com/yukiryo/deepal-toolbox/compare/v0.4.22...v0.4.23
+[0.4.22]: https://github.com/yukiryo/deepal-toolbox/compare/v0.4.21...v0.4.22
+[0.4.21]: https://github.com/yukiryo/deepal-toolbox/releases/tag/v0.4.21
