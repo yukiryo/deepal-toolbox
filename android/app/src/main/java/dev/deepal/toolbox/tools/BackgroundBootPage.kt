@@ -13,6 +13,7 @@ import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.background.BootRestoreService
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.island.SceneIslandSettings
 import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.ui.BadgeTone
@@ -59,6 +60,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     private var autoScaleRestoreBadge: MaterialTextView? = null
     private var hudRestoreBadge: MaterialTextView? = null
     private var mediaCardRestoreBadge: MaterialTextView? = null
+    private var islandRestoreBadge: MaterialTextView? = null
     private var ambientRestoreBadge: MaterialTextView? = null
     private var batteryBadge: MaterialTextView? = null
     private var notifBadge: MaterialTextView? = null
@@ -134,6 +136,8 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         context.addListRow(restoreCard, "HUD 歌词桥", trailing = hudRestoreBadge)
         mediaCardRestoreBadge = context.statusBadge("未开启")
         context.addListRow(restoreCard, "主页媒体卡片", trailing = mediaCardRestoreBadge)
+        islandRestoreBadge = context.statusBadge("未开启")
+        context.addListRow(restoreCard, "桌面灵动岛", trailing = islandRestoreBadge)
         ambientRestoreBadge = context.statusBadge("未开启")
         context.addListRow(restoreCard, "氛围灯音乐律动", trailing = ambientRestoreBadge)
 
@@ -251,6 +255,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             updateFeatureBadge(autoScaleRestoreBadge, bootEnabled, snapshot.autoScaleEnabled || snapshot.bootAutoScaleDesired, "将恢复并连 Shizuku")
             updateFeatureBadge(hudRestoreBadge, bootEnabled, snapshot.hudLyricsEnabled, "将恢复")
             updateFeatureBadge(mediaCardRestoreBadge, bootEnabled, MediaCardSettings.enabled(activity), "将恢复")
+            updateFeatureBadge(islandRestoreBadge, bootEnabled, SceneIslandSettings.enabled(activity), "将恢复")
             updateFeatureBadge(ambientRestoreBadge, bootEnabled, AmbientRhythmSettings.enabled(activity), "将恢复")
             shizuku?.text = snapshot.bootLiveStatus ?: if (anyNeedsShizuku) {
                 "开机后会等待 Shizuku 并自动同步（自动缩放 / 强制横屏）。Shizuku 必须先运行。"

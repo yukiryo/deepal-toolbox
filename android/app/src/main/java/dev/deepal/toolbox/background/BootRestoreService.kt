@@ -16,6 +16,8 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.hud.HudLyricsBridge
+import dev.deepal.toolbox.island.SceneIslandService
+import dev.deepal.toolbox.island.SceneIslandSettings
 import dev.deepal.toolbox.landscape.BootReconcileOutcome
 import dev.deepal.toolbox.landscape.LandscapeCompatController
 import dev.deepal.toolbox.mediacard.MediaCardService
@@ -249,6 +251,29 @@ class BootRestoreService : Service() {
                         "boot_restore",
                         if (started) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
                         "开机恢复氛围灯律动；已请求=$started"
+                    )
+                }
+            }
+            val island = SceneIslandSettings.state(this)
+            if (island.enabled) {
+                val hasAccess = SceneIslandSettings.hasNotificationAccess(this)
+                val hasNotify = SceneIslandSettings.hasPostNotificationsPermission(this)
+                if (!hasAccess || !hasNotify) {
+                    results += "桌面灵动岛=等待媒体读取或通知权限"
+                    ToolboxDiagnostics.event(
+                        "island",
+                        "boot_restore",
+                        DiagnosticResult.FAILURE,
+                        "开机恢复跳过：媒体读取权限=$hasAccess；通知权限=$hasNotify"
+                    )
+                } else {
+                    val started = SceneIslandService.start(this)
+                    results += if (started) "桌面灵动岛=已请求" else "桌面灵动岛=请求失败"
+                    ToolboxDiagnostics.event(
+                        "island",
+                        "boot_restore",
+                        if (started) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                        "开机恢复桌面灵动岛；模式=${island.displayMode.id}；已请求=$started"
                     )
                 }
             }

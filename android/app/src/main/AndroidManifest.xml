@@ -19,6 +19,7 @@
     -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.tinnove.launcher" />
         <package android:name="com.ximalaya.ting.android.car" />
         <package android:name="com.ximalaya.ting.android.carkids" />
         <package android:name="cn.kuwo.kwmusiccar" />
@@ -126,6 +127,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled ambient lighting music rhythm service using Visualizer capture." />
+        </service>
+
+        <service
+            android:name=".island.SceneIslandService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled scene window island music display service on the vehicle launcher." />
         </service>
 
         <service

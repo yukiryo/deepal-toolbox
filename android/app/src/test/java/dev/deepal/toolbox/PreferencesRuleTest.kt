@@ -225,6 +225,7 @@ class PreferencesRuleTest {
         assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = true, mediaCardActive = false, ambientRhythmEnabled = false))
         assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = false, mediaCardActive = true, ambientRhythmEnabled = false))
         assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = false, mediaCardActive = false, ambientRhythmEnabled = true))
-        assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = true, mediaCardActive = true, ambientRhythmEnabled = true))
+        assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = false, mediaCardActive = false, ambientRhythmEnabled = false, sceneIslandEnabled = true))
+        assertTrue(MediaEnhanceStatusPolicy.isAnyEnabled(hudLyricsEnabled = true, mediaCardActive = true, ambientRhythmEnabled = true, sceneIslandEnabled = true))
     }
 }

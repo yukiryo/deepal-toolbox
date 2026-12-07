@@ -16,6 +16,7 @@ import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.hud.HudLyricSources
 import dev.deepal.toolbox.hud.HudState
 import dev.deepal.toolbox.hud.HudStatusPolicy
+import dev.deepal.toolbox.island.SceneIslandPanel
 import dev.deepal.toolbox.mediacard.MediaCardPanel
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
@@ -99,6 +100,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var unmatchedCustomInput: InlineInputField? = null
     private var unmatchedSaveJob: Job? = null
     private var mediaCardPanel: MediaCardPanel? = null
+    private var sceneIslandPanel: SceneIslandPanel? = null
     private var ambientRhythmPanel: AmbientRhythmPanel? = null
     private var lastSnapshot: PageRefreshSnapshot? = null
 
@@ -115,14 +117,16 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         lastSnapshot = null
         mediaCardPanel?.dispose()
         mediaCardPanel = null
+        sceneIslandPanel?.dispose()
+        sceneIslandPanel = null
         ambientRhythmPanel?.dispose()
         ambientRhythmPanel = null
-        // 修正版 M3 两窗格：主窗格按顺序承接 HUD、主页媒体卡片与氛围灯音乐律动分组，支持窗格固定 360dp 满高承接状态、歌词与说明。
+        // 修正版 M3 两窗格：主窗格按顺序承接 HUD、主页媒体卡片、桌面灵动岛与氛围灯音乐律动分组，支持窗格固定 360dp 满高承接状态、歌词与说明。
         // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
             title = "媒体增强",
-            subtitle = "同步歌词到车机 HUD、主页媒体卡片与车机氛围灯音乐律动。",
+            subtitle = "同步歌词到车机 HUD、主页媒体卡片、桌面灵动岛与车机氛围灯音乐律动。",
             focusContent = { focus -> buildSettingsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -170,6 +174,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 pureDisplayOptionView?.collapse()
                 unmatchedDisplayOptionView?.collapse()
+                sceneIslandPanel?.collapseOptions()
                 ambientRhythmPanel?.collapseOptions()
             }
         }
@@ -225,6 +230,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 sourceOptionView?.collapse()
                 unmatchedDisplayOptionView?.collapse()
+                sceneIslandPanel?.collapseOptions()
                 ambientRhythmPanel?.collapseOptions()
             }
         }
@@ -268,6 +274,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 sourceOptionView?.collapse()
                 pureDisplayOptionView?.collapse()
+                sceneIslandPanel?.collapseOptions()
                 ambientRhythmPanel?.collapseOptions()
             }
         }
@@ -299,6 +306,32 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
+        val islandPanel = SceneIslandPanel(context, object : SceneIslandPanel.Host {
+            override fun showMessage(message: String) = activity.showMessage(message)
+            override fun showError(message: String) = activity.showError(message)
+            override fun openNotificationAccessSettings() {
+                val result = HudGateway.openAccessSettings(activity)
+                if (result.isFailure) activity.showError("未能打开媒体读取权限页面，请在系统设置中进入通知使用权。")
+            }
+
+            override fun requestPostNotificationsPermission(onResult: (Boolean) -> Unit) =
+                activity.requestPostNotificationsPermission(onResult)
+
+            override fun openNotificationSettings() = activity.openBackgroundNotificationSettings()
+            override fun onOptionExpanded() {
+                sourceOptionView?.collapse()
+                pureDisplayOptionView?.collapse()
+                unmatchedDisplayOptionView?.collapse()
+                ambientRhythmPanel?.collapseOptions()
+            }
+        })
+        sceneIslandPanel = islandPanel
+        // allow-bare-pane: SceneIslandPanel.view 内部已用 CardStyle.FILLED 卡片承托
+        focus.addView(
+            islandPanel.view,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
         val ambientPanel = AmbientRhythmPanel(context, object : AmbientRhythmPanel.Host {
             override fun showMessage(message: String) = activity.showMessage(message)
             override fun showError(message: String) = activity.showError(message)
@@ -310,6 +343,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 sourceOptionView?.collapse()
                 pureDisplayOptionView?.collapse()
                 unmatchedDisplayOptionView?.collapse()
+                sceneIslandPanel?.collapseOptions()
             }
         })
         ambientRhythmPanel = ambientPanel
@@ -418,6 +452,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 "若遇到切歌进度滞后，或车机导航、语音短暂抢占后 HUD 歌词停滞不动，可点击「正在播放」里的「刷新」一键重连 HUD 焦点并重搜歌词（弱网时自动保留已有歌词）。",
                 "切歌或正在匹配歌词期间，HUD 不显示占位内容；匹配成功后立即同步显示。",
                 "检测到车机定制 QQ 音乐或蓝牙音乐播放时，工具箱会自动避让，避免与车机原生 HUD 显示冲突。",
+                "开启「桌面灵动岛」后（免 Shizuku 与桥接），会在第三方音乐播放时于顶栏展示歌名（推荐）或实时歌词，点击直达对应播放器；受车机系统底座限制，实时歌词每次换句会伴随弹跳动效且收起态约显示 3～5 字；通话、蓝牙音乐及原车 QQ 音乐时自动避让，暂停即收起。",
                 "开启「氛围灯音乐律动」后，默认随音量快起快收闪烁、相近色平滑流光，无音源或暂停时自动温和呼吸兜底，通话或原车 QQ 音乐（未开接管）时自动避让并恢复原车灯效。"
             )
         )
@@ -444,6 +479,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         val next = HudGateway.state(activity)
         applyState(next)
         mediaCardPanel?.refresh()
+        sceneIslandPanel?.refresh()
         ambientRhythmPanel?.refresh()
         val now = SystemClock.elapsedRealtime()
         if (next.enabled && next.notificationAccess && !next.running && now - lastEnsureAt >= 4000) {
@@ -838,6 +874,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         speedTestJob?.cancel()
         refreshJob?.cancel()
         mediaCardPanel?.dispose()
+        sceneIslandPanel?.dispose()
         ambientRhythmPanel?.dispose()
         scope.cancel(CancellationException("页面已关闭"))
     }

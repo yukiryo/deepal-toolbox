@@ -57,6 +57,7 @@ import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
+import dev.deepal.toolbox.island.SceneIslandSettings
 import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.NightModePolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
@@ -175,6 +176,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingApkSelection: DocumentCallback? = null
     private var pendingApkSave: DocumentCallback? = null
     private var pendingRecordAudioCallback: ((Boolean) -> Unit)? = null
+    private var pendingPostNotificationsCallback: ((Boolean) -> Unit)? = null
 
     var isExportingDiagnostics: Boolean = false
         private set
@@ -206,6 +208,17 @@ class MainActivity : AppCompatActivity() {
             "permission_result",
             if (granted) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
             "RECORD_AUDIO 系统授权回调=$granted"
+        )
+        callback?.invoke(granted)
+    }
+    private val requestPostNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val callback = pendingPostNotificationsCallback
+        pendingPostNotificationsCallback = null
+        ToolboxDiagnostics.event(
+            "island",
+            "permission_result",
+            if (granted) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "POST_NOTIFICATIONS 系统授权回调=$granted"
         )
         callback?.invoke(granted)
     }
@@ -1546,7 +1559,8 @@ class MainActivity : AppCompatActivity() {
                 val anyEnabled = MediaEnhanceStatusPolicy.isAnyEnabled(
                     hudLyricsEnabled = snapshot.hudLyricsEnabled,
                     mediaCardActive = mediaCard.enabled && mediaCard.installedPackage.isNotBlank(),
-                    ambientRhythmEnabled = AmbientRhythmSettings.enabled(this)
+                    ambientRhythmEnabled = AmbientRhythmSettings.enabled(this),
+                    sceneIslandEnabled = SceneIslandSettings.enabled(this)
                 )
                 if (anyEnabled) "已开启" to BadgeTone.SUCCESS else null
             }
@@ -1824,6 +1838,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun requestPostNotificationsPermission(onResult: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            SceneIslandSettings.hasRuntimeNotificationPermission(this)
+        ) {
+            onResult(true)
+            return
+        }
+        pendingPostNotificationsCallback = onResult
+        runCatching {
+            ToolboxDiagnostics.event("island", "permission_request", DiagnosticResult.START, "拉起系统 POST_NOTIFICATIONS 授权弹窗")
+            requestPostNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }.onFailure { error ->
+            pendingPostNotificationsCallback = null
+            ToolboxDiagnostics.eventChain("island", "permission_request", "拉起通知权限弹窗失败", error)
+            onResult(false)
+        }
+    }
+
     companion object {
         fun ensureBackgroundProtection(activity: Activity) {
             runCatching { BackgroundProtectionService.ensureStarted(activity) }
@@ -1836,6 +1868,7 @@ object MediaEnhanceStatusPolicy {
     fun isAnyEnabled(
         hudLyricsEnabled: Boolean,
         mediaCardActive: Boolean,
-        ambientRhythmEnabled: Boolean
-    ): Boolean = hudLyricsEnabled || mediaCardActive || ambientRhythmEnabled
+        ambientRhythmEnabled: Boolean,
+        sceneIslandEnabled: Boolean = false
+    ): Boolean = hudLyricsEnabled || mediaCardActive || ambientRhythmEnabled || sceneIslandEnabled
 }

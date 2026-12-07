@@ -1098,6 +1098,27 @@ class AdbPolicyTest {
         assertFalse(unsafe.contains("."))
     }
 
+    @Test
+    fun adbVerificationAndPairingDialogsUseMaterialPaddingAndWindowFit() {
+        val source = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
+        assertTrue(source.contains("private fun buildDialogInputView("))
+        assertTrue(source.contains("dialogPreferredPadding"))
+        assertTrue(source.contains("dp(24f)"))
+        assertTrue(source.contains("dp(12f)"))
+
+        val pairingSection = source.substringAfter("private fun openVerifiedPairingDialog(")
+            .substringBefore("private fun installRemoteApk(")
+        assertTrue(pairingSection.contains("buildDialogInputView("))
+        assertTrue(pairingSection.contains("activity.fitDialogWindow(dialog)"))
+        assertTrue(pairingSection.contains("\"pairing_dialog\""))
+
+        val verificationSection = source.substringAfter("AdbVerificationRequiredException")
+            .substringBefore("private suspend fun retryRemoteInstall(")
+        assertTrue(verificationSection.contains("buildDialogInputView("))
+        assertTrue(verificationSection.contains("activity.fitDialogWindow(verificationDialog)"))
+        assertTrue(verificationSection.contains("\"verification_dialog\""))
+    }
+
     private fun network(id: Long, current: Boolean, address: String = "192.0.2.3/24"): AdbLanNetwork {
         val pieces = address.split('/')
         val interfaceIndex = pieces[0].substringAfter('%', "").toIntOrNull() ?: 1

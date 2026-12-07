@@ -1,9 +1,11 @@
 package dev.deepal.toolbox.tools
 
+import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.text.InputType
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.autofill.AutofillManager
@@ -914,15 +916,13 @@ class AdbInstallPage(
                 updateControls()
                 return@launch
             }
-            val inputContainer = activity.uiContext.cardColumn()
-            val input = activity.uiContext.input(
-                inputContainer,
+            val builder = MaterialAlertDialogBuilder(activity.uiContext)
+            val (boundedInput, input) = buildDialogInputView(
+                builder.context,
                 "设备屏幕当前显示的 6 位配对码",
-                "",
                 InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            ) { }
-            val boundedInput = activity.uiContext.cappedScroll(240f, inputContainer)
-            pairingDialog = MaterialAlertDialogBuilder(activity.uiContext)
+            )
+            pairingDialog = builder
                 .setTitle("配对所选设备")
                 .setMessage("设备地址：${endpoint.address}\n请输入设备“使用配对码配对设备”弹窗上显示的 6 位数字配对码。")
                 .setView(boundedInput)
@@ -959,6 +959,8 @@ class AdbInstallPage(
                 }
             }
             dialog.show()
+            activity.fitDialogWindow(dialog)
+            logAction("adb", "pairing_dialog", "显示无线配对码弹窗；窗口适配=true", DiagnosticResult.SUCCESS)
         }
     }
 
@@ -1012,13 +1014,12 @@ class AdbInstallPage(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (error is AdbVerificationRequiredException && modeCompatible) {
-                    val inputContainer = activity.uiContext.cardColumn()
-                    val input = activity.uiContext.input(
-                        inputContainer,
+                    val prompt = MaterialAlertDialogBuilder(activity.uiContext)
+                    val (boundedInput, input) = buildDialogInputView(
+                        prompt.context,
                         "L06 设备调试密码",
-                        "",
                         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    ) { }
+                    )
                     input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
                     input.setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
                     input.setOnFocusChangeListener { targetView, hasFocus ->
@@ -1026,10 +1027,9 @@ class AdbInstallPage(
                             targetView.post { activity.getSystemService(AutofillManager::class.java)?.requestAutofill(targetView) }
                         }
                     }
-                    val prompt = MaterialAlertDialogBuilder(activity.uiContext)
                     prompt.setTitle("设备要求当次验证")
                         .setMessage("请核对已选中的单台设备。输入框留空将直接使用内置 L06 默认值；验证通过前不会上传 APK。")
-                        .setView(activity.uiContext.cappedScroll(240f, inputContainer))
+                        .setView(boundedInput)
                         .setNegativeButton("取消", null)
                         .setPositiveButton("继续", null)
                     val verificationDialog = prompt.create()
@@ -1053,6 +1053,8 @@ class AdbInstallPage(
                         }
                     }
                     verificationDialog.show()
+                    activity.fitDialogWindow(verificationDialog)
+                    logAction("adb", "verification_dialog", "显示当次验证密码弹窗；窗口适配=true", DiagnosticResult.SUCCESS)
                     return@launch
                 }
                 statusText = "远程安装未完成。请检查设备授权和网络后重试。"
@@ -1322,6 +1324,42 @@ class AdbInstallPage(
         pairingDialog?.dismiss()
         runCatching { adbInstaller.close() }
         scope.cancel()
+    }
+
+    private fun buildDialogInputView(
+        dialogContext: Context,
+        hint: String,
+        inputType: Int
+    ): Pair<View, TextInputEditText> {
+        val inputContainer = activity.uiContext.cardColumn()
+        val horizontalPad = resolveDialogPreferredPaddingPx(dialogContext)
+        inputContainer.setPaddingRelative(
+            horizontalPad,
+            activity.uiContext.dp(12f),
+            horizontalPad,
+            activity.uiContext.dp(4f)
+        )
+        val input = activity.uiContext.input(
+            inputContainer,
+            hint,
+            "",
+            inputType
+        ) { }
+        return activity.uiContext.cappedScroll(240f, inputContainer) to input
+    }
+
+    private fun resolveDialogPreferredPaddingPx(context: Context): Int {
+        val tv = TypedValue()
+        val resolved = if (context.theme.resolveAttribute(androidx.appcompat.R.attr.dialogPreferredPadding, tv, true)) {
+            if (tv.resourceId != 0) {
+                context.resources.getDimensionPixelSize(tv.resourceId)
+            } else {
+                TypedValue.complexToDimensionPixelSize(tv.data, context.resources.displayMetrics)
+            }
+        } else {
+            0
+        }
+        return if (resolved > 0) resolved else context.dp(24f)
     }
 
     private fun displayTitleForEndpoint(endpoint: AdbEndpoint): String = when {

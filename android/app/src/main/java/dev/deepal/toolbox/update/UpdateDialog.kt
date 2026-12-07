@@ -4,17 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
-import android.text.Editable
-import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.doOnLayout
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -101,8 +99,7 @@ object UpdateDialog {
             TextStyles.BodyMedium,
             TextTone.SECONDARY
         )
-        val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(
+        root.addView(
             releaseSubtitle,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(6f)
@@ -120,13 +117,15 @@ object UpdateDialog {
             TextStyles.BodySmall,
             TextTone.SECONDARY
         )
-        content.addView(
+        root.addView(
             channelHint,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(4f)
             }
         )
 
+        val pad = context.dp(16f)
+        val scrollbarInset = context.dp(6f)
         val bodyView = context.text(
             "暂无更新说明",
             TextStyles.BodyMedium,
@@ -135,18 +134,29 @@ object UpdateDialog {
             movementMethod = LinkMovementMethod.getInstance()
             linksClickable = true
             highlightColor = Color.TRANSPARENT
+            setPaddingRelative(pad, 0, pad - scrollbarInset, 0)
         }
-        val notesContent = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = context.dp(16f)
-            setPadding(pad, pad, pad, pad)
+        val notesScroll = object : ScrollView(context) {
+            fun awakenScrollIndicator() {
+                awakenScrollBars()
+            }
+        }.apply {
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isVerticalScrollBarEnabled = true
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            clipToPadding = false
+            setPaddingRelative(0, pad, scrollbarInset, pad)
             addView(
                 bodyView,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
             )
         }
-        val notesCard = context.card(notesContent, CardStyle.FILLED)
-        content.addView(
+        val notesCard = context.card(notesScroll, CardStyle.FILLED)
+        notesScroll.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
+        root.addView(
             notesCard,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -156,6 +166,7 @@ object UpdateDialog {
                 bottomMargin = context.dp(16f)
             }
         )
+        root.scrollContent = notesCard
 
         val progressLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -236,53 +247,14 @@ object UpdateDialog {
                 topMargin = context.dp(10f)
             }
         )
-        content.addView(
+        root.addView(
             progressLayout,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = context.dp(16f)
             }
         )
-        val contentScroll = ScrollView(context).apply {
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            isVerticalScrollBarEnabled = true
-            clipToPadding = false
-            addView(
-                content,
-                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            )
-        }
-        root.scrollContent = contentScroll
-        root.addView(
-            contentScroll,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = context.dp(16f)
-            }
-        )
-        fun scrollToLatestStatus() {
-            contentScroll.doOnLayout { contentScroll.fullScroll(View.FOCUS_DOWN) }
-        }
         val updateProgressText = { message: String ->
             progressText.setTextAnimated(message)
-            if (progressLayout.visibility == View.VISIBLE) scrollToLatestStatus()
-        }
-        progressText.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(text: Editable?) {
-                if (progressLayout.visibility == View.VISIBLE) {
-                    scrollToLatestStatus()
-                }
-            }
-        })
-        channelHint.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(text: Editable?) {
-                if (progressLayout.visibility == View.VISIBLE) scrollToLatestStatus()
-            }
-        })
-        progressLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (progressLayout.visibility == View.VISIBLE) scrollToLatestStatus()
         }
 
         val secondaryRow = LinearLayout(context).apply {
@@ -340,7 +312,6 @@ object UpdateDialog {
         updateButton.setOnClickListener {
             openInstallerButton.visibility = View.GONE
             progressLayout.setVisibilityAnimated(true, root)
-            scrollToLatestStatus()
             progressBar.visibility = View.VISIBLE
             progressBar.isIndeterminate = true
             updateButton.isEnabled = false
@@ -366,13 +337,11 @@ object UpdateDialog {
                                     val downloadedStr = formatSize(bytesRead)
                                     val totalStr = formatSize(totalBytes)
                                     progressText.setTextImmediate("正在下载 $percent% · $speedStr ($downloadedStr / $totalStr)")
-                                    scrollToLatestStatus()
                                 } else {
                                     progressBar.isIndeterminate = true
                                     val downloadedStr = formatSize(bytesRead)
                                     val speedStr = formatSpeed(speedBps)
                                     progressText.setTextImmediate("正在下载 $downloadedStr · $speedStr")
-                                    scrollToLatestStatus()
                                 }
                             }
                         }
@@ -442,7 +411,6 @@ object UpdateDialog {
                             activity.runOnUiThread {
                                 if (!activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true) {
                                     progressText.setTextImmediate(stage)
-                                    scrollToLatestStatus()
                                 }
                             }
                         }
@@ -536,11 +504,12 @@ object UpdateDialog {
                 window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
         }
+        notesScroll.post { notesScroll.awakenScrollIndicator() }
         ToolboxDiagnostics.event(
             "update",
             "dialog",
             DiagnosticResult.SUCCESS,
-            "显示更新弹窗；目标=v${release.versionName}，窗口适配=${mainActivity != null}"
+            "显示更新弹窗；目标=v${release.versionName}，窗口适配=${mainActivity != null}，日志框内滚动=true"
         )
     }
 
@@ -627,6 +596,7 @@ private class CappedDialogLayout(
             val compactPadding = min(context.dp(24f), (effectiveCap * 0.05f).toInt())
             setPadding(paddingLeft, compactPadding, paddingRight, compactPadding)
             val compactGap = min(context.dp(8f), (effectiveCap * 0.02f).toInt())
+            contentParams?.topMargin = compactGap
             contentParams?.bottomMargin = compactGap
             (fixedActionRows.firstOrNull()?.layoutParams as? LayoutParams)?.bottomMargin = compactGap
             compactMode = true
@@ -668,6 +638,7 @@ private class CappedDialogLayout(
         contentParams?.apply {
             height = LayoutParams.WRAP_CONTENT
             weight = 0f
+            topMargin = context.dp(16f)
             bottomMargin = context.dp(16f)
         }
         (fixedActionRows.firstOrNull()?.layoutParams as? LayoutParams)?.bottomMargin = context.dp(8f)

@@ -19,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketException
@@ -431,5 +432,16 @@ class UpdateManagerTest {
         assertFalse(CustomProxyUrlPolicy.isValidHttpsUrl("https://"))
         assertFalse(CustomProxyUrlPolicy.isValidHttpsUrl("   "))
         assertFalse(CustomProxyUrlPolicy.isValidHttpsUrl("proxy.example.com"))
+    }
+
+    @Test
+    fun testUpdateDialogScrollsReleaseNotesInsideCardOnly() {
+        val source = File("src/main/java/dev/deepal/toolbox/update/UpdateDialog.kt").readText()
+        assertTrue(source.contains("val notesCard = context.card(notesScroll, CardStyle.FILLED)"))
+        assertTrue(source.contains("root.scrollContent = notesCard"))
+        assertTrue(source.contains("scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY"))
+        assertTrue(source.contains("日志框内滚动=true"))
+        assertFalse(source.contains("val contentScroll"))
+        assertFalse(source.contains("scrollToLatestStatus"))
     }
 }

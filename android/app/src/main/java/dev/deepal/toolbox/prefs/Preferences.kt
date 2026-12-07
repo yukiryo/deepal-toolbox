@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.UserManager
 import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.autoscale.AutoScaleRule
+import dev.deepal.toolbox.island.SceneIslandSettings
 import dev.deepal.toolbox.landscape.LandscapeApp
 import dev.deepal.toolbox.landscape.LandscapeSyncPolicy
 import dev.deepal.toolbox.mediacard.MediaCardSettings
@@ -140,6 +141,7 @@ object ToolboxPreferences {
             AUTO_SCALE to autoScale(context),
             HUD_LYRICS to hudLyrics(context),
             MediaCardSettings.PREFS to context.preferences(MediaCardSettings.PREFS),
+            SceneIslandSettings.PREFS to context.preferences(SceneIslandSettings.PREFS),
             AmbientRhythmSettings.PREFS to context.preferences(AmbientRhythmSettings.PREFS),
             "deepal_toolbox_update_prefs" to context.preferences("deepal_toolbox_update_prefs"),
             BOOT_START_DEVICE to bootDevice(context)
