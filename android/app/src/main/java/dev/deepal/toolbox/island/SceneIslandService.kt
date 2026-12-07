@@ -431,7 +431,7 @@ class SceneIslandService : Service() {
         observeController(snapshot.controller)
         val candidate = snapshot.candidate
         val mode = SceneIslandSettings.displayMode(applicationContext)
-        val iconSpec = SceneIslandIcons.resolve(candidate.packageName)
+        val iconSpec = SceneIslandIcons.resolve(applicationContext, candidate.packageName)
 
         var lyricLine: String? = null
         if (mode == SceneIslandDisplayMode.LYRICS) {
@@ -600,8 +600,8 @@ class SceneIslandService : Service() {
         )
 
         val builder = Notification.Builder(this, SCENE_WINDOW_CHANNEL)
-            // 严禁改用 Icon.createWithBitmap，车机 SystemUI 只安全支持静态资源 ID
-            .setSmallIcon(iconSpec.drawableRes)
+            // 严禁使用动态位图，车机 SystemUI 仅安全支持资源型 Icon
+            .setSmallIcon(SceneIslandIcons.toNotificationIcon(this, iconSpec))
             .setPriority(Notification.PRIORITY_HIGH)
             .setContentTitle(content.title)
             .setOngoing(true)
@@ -625,10 +625,31 @@ class SceneIslandService : Service() {
                 MODULE,
                 "notify",
                 DiagnosticResult.SUCCESS,
-                "上岛发送 pkg=${content.targetPackage} icon=${iconSpec.key} lyric=${content.showingLyric} len=${content.title.length}"
+                "上岛发送 pkg=${content.targetPackage} icon=${iconSpec.key} source=${if (iconSpec.isFallback) "fallback" else "app"} lyric=${content.showingLyric} len=${content.title.length}"
             )
             true
         } catch (error: Throwable) {
+            if (!iconSpec.isFallback) {
+                try {
+                    builder.setSmallIcon(SceneIslandIcons.FALLBACK_SPEC.resId)
+                    manager.notify(SCENE_WINDOW_TAG, sceneNoticeId(), builder.build())
+                    ToolboxDiagnostics.event(
+                        MODULE,
+                        "notify",
+                        DiagnosticResult.SUCCESS,
+                        "跨包图标回退通用兜底 pkg=${content.targetPackage} reason=${error.javaClass.simpleName}"
+                    )
+                    return true
+                } catch (fallbackError: Throwable) {
+                    ToolboxDiagnostics.eventChain(
+                        MODULE,
+                        "notify",
+                        "发送灵动岛通知失败 pkg=${content.targetPackage}",
+                        fallbackError
+                    )
+                    return false
+                }
+            }
             ToolboxDiagnostics.eventChain(
                 MODULE,
                 "notify",

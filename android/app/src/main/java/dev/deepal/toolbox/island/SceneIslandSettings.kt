@@ -163,7 +163,7 @@ object SceneIslandSettings {
             .putString(LAST_APP_LABEL, appLabel.take(64))
             .putString(LAST_TITLE, title.take(120))
             .putString(LAST_DISPLAY_TEXT, displayText.take(160))
-            .putString(LAST_ICON_KEY, iconKey.take(32))
+            .putString(LAST_ICON_KEY, iconKey.take(96))
             .putString(LAST_YIELD_REASON, yieldReason.take(96))
             .putString(LAST_ERROR, error.take(240))
             .putLong(LAST_HEARTBEAT, System.currentTimeMillis())

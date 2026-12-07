@@ -6,6 +6,12 @@
 
 ## [未发布]
 
+## [1.3.1] - 2026-12-07
+
+### 变更
+
+- **桌面灵动岛改用各播放器真实原版图标**：移除预置的 10 套自绘抽象圆标，改为直接跨包引用当前正在播放的音乐/视频应用本身的图标资源（经深蓝 L06 实车验证兼容 PNG 与 XML 自适应图标），无论主流平台还是小众播放器均可直接显示自身原版图标，图标不可读或发送异常时自动安全回退至通用音符图标，并补充脱敏诊断日志记录图标来源。
+
 ## [1.3.0] - 2026-12-07
 
 ### 新增
@@ -317,7 +323,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v1.3.0...HEAD
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/yukiryo/deepal-toolbox/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/yukiryo/deepal-toolbox/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/yukiryo/deepal-toolbox/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/yukiryo/deepal-toolbox/compare/v1.0.0...v1.1.0

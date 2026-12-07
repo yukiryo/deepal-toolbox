@@ -23,8 +23,8 @@ android {
         applicationId = "dev.deepal.toolbox"
         minSdk = 26
         targetSdk = 36
-        versionCode = 75
-        versionName = "1.3.0"
+        versionCode = 76
+        versionName = "1.3.1"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
