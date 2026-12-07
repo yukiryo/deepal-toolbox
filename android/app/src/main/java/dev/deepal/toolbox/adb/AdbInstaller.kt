@@ -13,6 +13,7 @@ class AdbInstaller(
     context: Context,
     private val discovery: AdbDiscoveryPort = AdbDiscovery(context),
     private val subnetSource: AdbSubnetSource = AndroidAdbSubnetSource(context),
+    initialMode: AdbMode = AdbMode.STANDARD,
     private val diagnostic: AdbDiagnosticSink = AdbDiagnosticSink { record ->
         ToolboxDiagnostics.event("adb", record.stage,
             if (record.result == "success") DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
@@ -27,7 +28,7 @@ class AdbInstaller(
     private val operationLock = AdbOperationLock()
     private val operationLockOwner = Any()
     private var connected: AdbEndpoint? = null
-    private var connectionMode: AdbMode = AdbMode.STANDARD
+    private var connectionMode: AdbMode = initialMode
     private var l06Session: L06AdbClient? = null
     private var standardRelay: AdbNetworkRelay? = null
     private var connectingSession: L06AdbClient? = null
@@ -89,7 +90,7 @@ class AdbInstaller(
         val allowedKinds = if (mode == AdbMode.L06_COMPATIBLE) listOf(AdbServiceKind.LEGACY)
             else listOf(AdbServiceKind.TLS_CONNECT, AdbServiceKind.LEGACY)
         val candidate = if (typedPort == null && mode == AdbMode.STANDARD) {
-            discover(allConnectedNetworks).firstOrNull { endpoint ->
+            discover(allConnectedNetworks, mode = mode).firstOrNull { endpoint ->
                 endpoint.host == host.trim() && endpoint.kind in allowedKinds && endpointBelongsToSelectedNetwork(endpoint, allConnectedNetworks)
             }
         } else null
@@ -127,20 +128,37 @@ class AdbInstaller(
 
     fun discover(
         allConnectedNetworks: Boolean,
-        timeoutMs: Long = 6_000,
+        timeoutMs: Long? = null,
+        mode: AdbMode = connectionMode,
         onProgress: AdbDiscoveryListener? = null
     ): List<AdbEndpoint> {
         val started = System.nanoTime()
+        val effectiveTimeoutMs = timeoutMs ?: if (mode == AdbMode.L06_COMPATIBLE) 8_000L else 4_500L
         val networks = AdbNetworkPolicy.searchNetworks(subnetSource.connectedNetworks(), allConnectedNetworks)
-        val effectiveMode = if (discoverUsesCurrentNetworkFallback(allConnectedNetworks)) "current_network_compat"
-            else if (allConnectedNetworks) "all_connected" else "current_network"
+        val effectiveMode = when {
+            discoverUsesCurrentNetworkFallback(allConnectedNetworks) -> "current_network_compat_${mode.name.lowercase()}"
+            allConnectedNetworks -> "all_connected_${mode.name.lowercase()}"
+            else -> "current_network_${mode.name.lowercase()}"
+        }
+        val metrics = java.util.concurrent.atomic.AtomicReference("")
         return try {
-            discovery.discover(networks, timeoutMs, onProgress)
+            discovery.discover(networks, effectiveTimeoutMs, mode, onProgress) { metricText ->
+                metrics.set(metricText)
+            }
                 .filter { AdbNetworkPolicy.candidateBelongsTo(it, networks, allConnected = true) }
                 .take(AdbNetworkPolicy.MAX_CANDIDATES)
-                .also { diagnostic.record(AdbDiagnosticRecord("discovery", "success", effectiveMode, it.size, elapsed(started))) }
+                .also {
+                    diagnostic.record(
+                        AdbDiagnosticRecord("discovery", "success", effectiveMode, it.size, elapsed(started), detail = metrics.get())
+                    )
+                }
         } catch (error: Throwable) {
-            diagnostic.record(AdbDiagnosticRecord("discovery", "failure", effectiveMode, 0, elapsed(started), error.javaClass.simpleName))
+            diagnostic.record(
+                AdbDiagnosticRecord(
+                    "discovery", "failure", effectiveMode, 0, elapsed(started),
+                    error.javaClass.simpleName, detail = metrics.get()
+                )
+            )
             throw error
         }
     }
@@ -447,14 +465,14 @@ class AdbInstaller(
                 ?.allNetworks
                 ?.firstOrNull { it.networkHandle == selected.id }
                 ?: throw IllegalStateException("所选设备对应的网络已断开，请重新搜索。")
-            return AdbNetworkRelay(endpoint.host, endpoint.port) { socket -> network.bindSocket(socket) }
+            return AdbNetworkRelay(endpoint.host, endpoint.port, endpoint.interfaceIndex) { socket -> network.bindSocket(socket) }
         }
         val activeHotspot = subnetSource.connectedNetworks().firstOrNull { it.id == selected.id }
             ?: throw IllegalStateException("所选热点网络已断开，请重新搜索。")
         val targetInet = AdbNetworkPolicy.numericAddress(endpoint.host, endpoint.interfaceIndex)
         val localBind = AdbNetworkPolicy.localBindAddress(activeHotspot, targetInet)
             ?: throw IllegalStateException("所选热点网络已断开，请重新搜索。")
-        return AdbNetworkRelay(endpoint.host, endpoint.port) { socket ->
+        return AdbNetworkRelay(endpoint.host, endpoint.port, endpoint.interfaceIndex) { socket ->
             socket.bind(InetSocketAddress(localBind, 0))
         }
     }

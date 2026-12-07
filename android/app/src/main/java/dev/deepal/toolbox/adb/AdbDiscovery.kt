@@ -2,16 +2,24 @@ package dev.deepal.toolbox.adb
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -68,9 +76,15 @@ class AndroidAdbSubnetSource(context: Context) : AdbSubnetSource {
                 val address = link.address ?: return@mapNotNull null
                 if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isMulticastAddress) return@mapNotNull null
                 if (address is Inet4Address && address.isLinkLocalAddress) return@mapNotNull null
-                if (address is Inet6Address && address.isLinkLocalAddress) {
-                    if (interfaceIndex <= 0 || address.scopeId != 0 && address.scopeId != interfaceIndex) return@mapNotNull null
-                    AdbLocalAddress("${address.hostAddress.substringBefore('%')}%$interfaceIndex", link.prefixLength)
+                if (address is Inet6Address) {
+                    if (!AdbIpv6DiscoveryPolicy.isUsableUnicastIpv6(address)) return@mapNotNull null
+                    val normalized = AdbIpLiteralParser.formatIpv6(address.address)
+                    if (address.isLinkLocalAddress) {
+                        if (interfaceIndex <= 0 || (address.scopeId != 0 && address.scopeId != interfaceIndex)) return@mapNotNull null
+                        AdbLocalAddress("$normalized%$interfaceIndex", link.prefixLength)
+                    } else {
+                        AdbLocalAddress(normalized, link.prefixLength)
+                    }
                 } else {
                     val host = address.hostAddress ?: return@mapNotNull null
                     AdbLocalAddress(host, link.prefixLength)
@@ -101,11 +115,28 @@ class AndroidAdbSubnetSource(context: Context) : AdbSubnetSource {
             if ((ni.index > 0 && ni.index in knownIndexes) || name.lowercase() in knownNames) return@forEach
             val localAddresses = ni.interfaceAddresses.mapNotNull { ifaceAddr ->
                 val addr = ifaceAddr.address ?: return@mapNotNull null
-                if (!AdbNetworkPolicy.isPrivateIpv4(addr)) return@mapNotNull null
-                val host = addr.hostAddress ?: return@mapNotNull null
-                if (host in knownIps) return@mapNotNull null
-                val prefix = ifaceAddr.networkPrefixLength.toInt().let { if (it in 1..32) it else 24 }
-                AdbLocalAddress(host, prefix)
+                when (addr) {
+                    is Inet4Address -> {
+                        if (!AdbNetworkPolicy.isPrivateIpv4(addr)) return@mapNotNull null
+                        val host = addr.hostAddress ?: return@mapNotNull null
+                        if (host in knownIps) return@mapNotNull null
+                        val prefix = ifaceAddr.networkPrefixLength.toInt().let { if (it in 1..32) it else 24 }
+                        AdbLocalAddress(host, prefix)
+                    }
+                    is Inet6Address -> {
+                        if (!AdbIpv6DiscoveryPolicy.isUsableUnicastIpv6(addr)) return@mapNotNull null
+                        val formatted = AdbIpLiteralParser.formatIpv6(addr.address)
+                        if (formatted in knownIps) return@mapNotNull null
+                        val prefix = ifaceAddr.networkPrefixLength.toInt().let { if (it in 1..128) it else 64 }
+                        if (addr.isLinkLocalAddress) {
+                            if (ni.index <= 0) return@mapNotNull null
+                            AdbLocalAddress("$formatted%${ni.index}", prefix)
+                        } else {
+                            AdbLocalAddress(formatted, prefix)
+                        }
+                    }
+                    else -> null
+                }
             }
             if (localAddresses.isEmpty()) return@forEach
             networks += AdbLanNetwork(
@@ -135,6 +166,14 @@ fun interface AdbDiscoveryPort {
         timeoutMs: Long,
         listener: AdbDiscoveryListener?
     ): List<AdbEndpoint> = discover(networks, timeoutMs)
+
+    fun discover(
+        networks: List<AdbLanNetwork>,
+        timeoutMs: Long,
+        mode: AdbMode?,
+        listener: AdbDiscoveryListener?,
+        onMetrics: ((String) -> Unit)?
+    ): List<AdbEndpoint> = discover(networks, timeoutMs, listener)
 }
 
 internal fun interface AdbPortProbe {
@@ -144,7 +183,7 @@ internal fun interface AdbPortProbe {
 internal class AdbLanPortScanner(
     private val probe: AdbPortProbe,
     private val concurrency: Int = 48,
-    private val socketTimeoutMs: Int = 400
+    private val socketTimeoutMs: Int = 450
 ) {
     private val cancelled = AtomicBoolean(false)
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
@@ -230,7 +269,11 @@ internal class AdbLanPortScanner(
     }
 
     companion object {
-        fun system(context: Context): AdbLanPortScanner {
+        fun system(
+            context: Context,
+            concurrency: Int = 48,
+            socketTimeoutMs: Int = 450
+        ): AdbLanPortScanner {
             val app = context.applicationContext
             val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val systemNetworkByHandle = connectivity?.allNetworks?.associateBy { it.networkHandle }.orEmpty()
@@ -255,7 +298,394 @@ internal class AdbLanPortScanner(
                     sockets.remove(socket)
                     runCatching { socket.close() }
                 }
-            })
+            }, concurrency = concurrency, socketTimeoutMs = socketTimeoutMs)
+        }
+    }
+}
+
+internal data class AdbIpv6NeighborResult(
+    val targets: List<AdbScanTarget>,
+    val icmpCount: Int,
+    val multicastCount: Int,
+    val systemNeighCount: Int
+)
+
+/**
+ * 免 root 的局域网 IPv6 邻近节点发现器：
+ * 1) Android 公开非特权 ICMPv6 Socket（Os.socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6)）向 ff02::1 发送 Echo Request；
+ * 2) 持有 MulticastLock 向 ff02::fb:5353（mDNS）与 ff02::c:1900（SSDP）发组播查询诱出在线设备来源地址；
+ * 3) 最佳努力只读读取 /system/bin/ip -6 neigh（Android 11+ 若 SELinux 拒绝则静默忽略）。
+ */
+internal class AndroidIpv6NeighborCollector(private val app: Context) {
+    private val cancelled = AtomicBoolean(false)
+    private val activeSockets = ConcurrentHashMap.newKeySet<DatagramSocket>()
+
+    fun cancel() {
+        cancelled.set(true)
+        activeSockets.forEach { sock -> runCatching { sock.close() } }
+    }
+
+    fun collectTargets(
+        networks: List<AdbLanNetwork>,
+        port: Int = AdbSubnetScannerPolicy.DEFAULT_LEGACY_PORT,
+        windowMs: Long = 1_200L
+    ): AdbIpv6NeighborResult {
+        val candidates = networks.filter { it.interfaceIndex > 0 }
+        if (candidates.isEmpty() || cancelled.get()) {
+            return AdbIpv6NeighborResult(emptyList(), 0, 0, 0)
+        }
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val systemNetworkByHandle = connectivity?.allNetworks?.associateBy { it.networkHandle }.orEmpty()
+
+        val allTargets = LinkedHashMap<String, AdbScanTarget>()
+        val icmpPeers = AtomicInteger(0)
+        val mcastPeers = AtomicInteger(0)
+        val neighPeers = AtomicInteger(0)
+
+        val latch = CountDownLatch(candidates.size)
+        val perNetworkTargets = ConcurrentHashMap<Long, List<AdbScanTarget>>()
+        val workers = candidates.map { network ->
+            Thread({
+                try {
+                    if (cancelled.get()) return@Thread
+                    val systemNetwork = if (network.isSystemNetwork) systemNetworkByHandle[network.id] else null
+                    val ownBytes = network.addresses.mapNotNull {
+                        AdbIpLiteralParser.parseIpv6Bytes(it.host.substringBefore('%'))?.toList()
+                    }.toSet()
+                    val icmpSet = ConcurrentHashMap<String, Inet6Address>()
+                    val mcastSet = ConcurrentHashMap<String, Inet6Address>()
+                    val neighSet = ConcurrentHashMap<String, Inet6Address>()
+
+                    val subLatch = CountDownLatch(3)
+                    val t1 = Thread({
+                        try {
+                            collectViaIcmpv6Multicast(network, systemNetwork, ownBytes, windowMs, icmpSet)
+                        } finally {
+                            subLatch.countDown()
+                        }
+                    }, "deepal-v6-icmp-${network.interfaceIndex}").apply { isDaemon = true; start() }
+                    val t2 = Thread({
+                        try {
+                            collectViaUdpMulticast(network, systemNetwork, ownBytes, windowMs, mcastSet)
+                        } finally {
+                            subLatch.countDown()
+                        }
+                    }, "deepal-v6-mcast-${network.interfaceIndex}").apply { isDaemon = true; start() }
+                    val t3 = Thread({
+                        try {
+                            collectViaSystemNeighbors(network, ownBytes, neighSet)
+                        } finally {
+                            subLatch.countDown()
+                        }
+                    }, "deepal-v6-neigh-${network.interfaceIndex}").apply { isDaemon = true; start() }
+
+                    subLatch.await(windowMs + 400L, TimeUnit.MILLISECONDS)
+                    runCatching { t1.join(100) }
+                    runCatching { t2.join(100) }
+                    runCatching { t3.join(100) }
+
+                    icmpPeers.addAndGet(icmpSet.size)
+                    mcastPeers.addAndGet(mcastSet.size)
+                    neighPeers.addAndGet(neighSet.size)
+
+                    val combinedPeers = LinkedHashMap<String, Inet6Address>()
+                    icmpSet.forEach { (k, v) -> combinedPeers.putIfAbsent(k, v) }
+                    mcastSet.forEach { (k, v) -> combinedPeers.putIfAbsent(k, v) }
+                    neighSet.forEach { (k, v) -> combinedPeers.putIfAbsent(k, v) }
+                    perNetworkTargets[network.id] = AdbIpv6DiscoveryPolicy.deriveTargets(combinedPeers.values, network, port)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                } finally {
+                    latch.countDown()
+                }
+            }, "deepal-v6-net-${network.interfaceIndex}").apply { isDaemon = true; start() }
+        }
+
+        try {
+            latch.await(windowMs + 500L, TimeUnit.MILLISECONDS)
+        } finally {
+            workers.forEach { runCatching { it.join(100) } }
+        }
+        candidates.forEach { network ->
+            perNetworkTargets[network.id].orEmpty().forEach { target ->
+                allTargets.putIfAbsent("${target.network.id}|${target.host}|${target.port}", target)
+            }
+        }
+        return AdbIpv6NeighborResult(
+            targets = allTargets.values.toList(),
+            icmpCount = icmpPeers.get(),
+            multicastCount = mcastPeers.get(),
+            systemNeighCount = neighPeers.get()
+        )
+    }
+
+    private fun collectViaIcmpv6Multicast(
+        network: AdbLanNetwork,
+        systemNetwork: Network?,
+        ownBytes: Set<List<Byte>>,
+        windowMs: Long,
+        out: ConcurrentHashMap<String, Inet6Address>
+    ) {
+        val fd = runCatching {
+            Os.socket(OsConstants.AF_INET6, OsConstants.SOCK_DGRAM, OsConstants.IPPROTO_ICMPV6)
+        }.getOrNull() ?: return
+        try {
+            if (systemNetwork != null) {
+                runCatching { systemNetwork.bindSocket(fd) }
+            } else {
+                localLinkLocalAddress(network)?.let { localAddr ->
+                    runCatching { Os.bind(fd, localAddr, 0) }
+                }
+            }
+            runCatching {
+                Os.setsockoptInt(fd, OsConstants.IPPROTO_IPV6, OsConstants.IPV6_MULTICAST_IF, network.interfaceIndex)
+            }
+            val group = Inet6Address.getByAddress(null, FF02_1_BYTES, network.interfaceIndex)
+            val firstReq = buildIcmpv6EchoRequest(1)
+            runCatching { Os.sendto(fd, firstReq, 0, firstReq.size, 0, group, 0) }
+                .getOrElse { return }
+
+            val started = System.nanoTime()
+            val secondSendAt = started + TimeUnit.MILLISECONDS.toNanos(220)
+            val deadline = started + TimeUnit.MILLISECONDS.toNanos(windowMs)
+            var sentSecond = false
+            val buffer = ByteArray(256)
+            val pollFd = StructPollfd().apply {
+                this.fd = fd
+                this.events = OsConstants.POLLIN.toShort()
+            }
+
+            while (!cancelled.get() && !Thread.currentThread().isInterrupted) {
+                val now = System.nanoTime()
+                if (now >= deadline) break
+                if (!sentSecond && now >= secondSendAt) {
+                    sentSecond = true
+                    val secondReq = buildIcmpv6EchoRequest(2)
+                    runCatching { Os.sendto(fd, secondReq, 0, secondReq.size, 0, group, 0) }
+                }
+                val nextWake = if (!sentSecond) minOf(deadline, secondSendAt) else deadline
+                val timeout = TimeUnit.NANOSECONDS.toMillis(nextWake - now).coerceIn(10, 80).toInt()
+                val ready = try {
+                    Os.poll(arrayOf(pollFd), timeout)
+                } catch (_: Throwable) {
+                    break
+                }
+                if (ready > 0 && (pollFd.revents.toInt() and OsConstants.POLLIN) != 0) {
+                    val src = InetSocketAddress(0)
+                    val len = try {
+                        Os.recvfrom(fd, buffer, 0, buffer.size, 0, src)
+                    } catch (_: Throwable) {
+                        -1
+                    }
+                    if (len > 0) {
+                        recordPeerAddress(src.address, network.interfaceIndex, ownBytes, out)
+                    }
+                }
+            }
+        } finally {
+            runCatching { Os.close(fd) }
+        }
+    }
+
+    private fun collectViaUdpMulticast(
+        network: AdbLanNetwork,
+        systemNetwork: Network?,
+        ownBytes: Set<List<Byte>>,
+        windowMs: Long,
+        out: ConcurrentHashMap<String, Inet6Address>
+    ) {
+        val mDnsQueries = listOf(
+            buildMdnsPtrQuery("_services._dns-sd._udp.local"),
+            buildMdnsPtrQuery("_adb._tcp.local")
+        )
+        val ssdpQuery = listOf(
+            "M-SEARCH * HTTP/1.1\r\nHOST: [ff02::c]:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n"
+                .toByteArray(Charsets.US_ASCII)
+        )
+        val subLatch = CountDownLatch(2)
+        val mDnsThread = Thread({
+            try {
+                probeUdpMulticastGroup(network, systemNetwork, FF02_FB_BYTES, 5353, mDnsQueries, ownBytes, windowMs, out)
+            } finally {
+                subLatch.countDown()
+            }
+        }, "deepal-v6-mdns-${network.interfaceIndex}").apply { isDaemon = true; start() }
+        val ssdpThread = Thread({
+            try {
+                probeUdpMulticastGroup(network, systemNetwork, FF02_C_BYTES, 1900, ssdpQuery, ownBytes, windowMs, out)
+            } finally {
+                subLatch.countDown()
+            }
+        }, "deepal-v6-ssdp-${network.interfaceIndex}").apply { isDaemon = true; start() }
+        try {
+            subLatch.await(windowMs + 250L, TimeUnit.MILLISECONDS)
+        } finally {
+            runCatching { mDnsThread.join(100) }
+            runCatching { ssdpThread.join(100) }
+        }
+    }
+
+    private fun probeUdpMulticastGroup(
+        network: AdbLanNetwork,
+        systemNetwork: Network?,
+        groupBytes: ByteArray,
+        port: Int,
+        payloads: List<ByteArray>,
+        ownBytes: Set<List<Byte>>,
+        windowMs: Long,
+        out: ConcurrentHashMap<String, Inet6Address>
+    ) {
+        val sock = runCatching {
+            MulticastSocket(InetSocketAddress(InetAddress.getByAddress(IPV6_ANY_BYTES), 0))
+        }.getOrNull() ?: return
+        activeSockets += sock
+        try {
+            sock.soTimeout = 120
+            if (systemNetwork != null) {
+                runCatching { systemNetwork.bindSocket(sock) }
+            }
+            if (network.interfaceIndex > 0) {
+                runCatching {
+                    NetworkInterface.getByIndex(network.interfaceIndex)?.let { iface ->
+                        sock.networkInterface = iface
+                    }
+                }
+            }
+            val group = Inet6Address.getByAddress(null, groupBytes, network.interfaceIndex)
+            payloads.forEach { payload ->
+                runCatching { sock.send(DatagramPacket(payload, payload.size, group, port)) }
+            }
+            val started = System.nanoTime()
+            val retryAt = started + TimeUnit.MILLISECONDS.toNanos(260)
+            val deadline = started + TimeUnit.MILLISECONDS.toNanos(windowMs)
+            var retried = false
+            val recvBuf = ByteArray(1536)
+            while (!cancelled.get() && !Thread.currentThread().isInterrupted) {
+                val now = System.nanoTime()
+                if (now >= deadline) break
+                if (!retried && now >= retryAt) {
+                    retried = true
+                    payloads.forEach { payload ->
+                        runCatching { sock.send(DatagramPacket(payload, payload.size, group, port)) }
+                    }
+                }
+                val packet = DatagramPacket(recvBuf, recvBuf.size)
+                val received = try {
+                    sock.receive(packet)
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                if (received) {
+                    recordPeerAddress(packet.address, network.interfaceIndex, ownBytes, out)
+                }
+            }
+        } finally {
+            activeSockets.remove(sock)
+            runCatching { sock.close() }
+        }
+    }
+
+    private fun collectViaSystemNeighbors(
+        network: AdbLanNetwork,
+        ownBytes: Set<List<Byte>>,
+        out: ConcurrentHashMap<String, Inet6Address>
+    ) {
+        val ifaceName = network.name.trim()
+        if (ifaceName.isEmpty() || ifaceName.length > 32) return
+        val safeName = ifaceName.all { c ->
+            c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '.' || c == '-' || c == ':'
+        }
+        if (!safeName || cancelled.get()) return
+        val process = runCatching {
+            ProcessBuilder("/system/bin/ip", "-6", "neigh", "show", "dev", ifaceName)
+                .redirectErrorStream(true)
+                .start()
+        }.getOrNull() ?: return
+        val output = ByteArrayOutputStream()
+        val reader = Thread({
+            runCatching {
+                val buf = ByteArray(2048)
+                process.inputStream.use { stream ->
+                    while (output.size() < 65536) {
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        val writable = minOf(n, 65536 - output.size())
+                        output.write(buf, 0, writable)
+                    }
+                }
+            }
+        }, "deepal-v6-neigh-read").apply { isDaemon = true; start() }
+        try {
+            if (!process.waitFor(800, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                return
+            }
+            reader.join(200)
+            if (process.exitValue() != 0) return
+            val parsed = AdbIpv6DiscoveryPolicy.parseLinuxIpv6Neighbors(
+                output.toString(Charsets.UTF_8.name()),
+                ifaceName,
+                network.interfaceIndex
+            )
+            parsed.forEach { addr -> recordPeerAddress(addr, network.interfaceIndex, ownBytes, out) }
+        } catch (_: Throwable) {
+            runCatching { process.destroyForcibly() }
+        }
+    }
+
+    private fun recordPeerAddress(
+        address: InetAddress?,
+        interfaceIndex: Int,
+        ownBytes: Set<List<Byte>>,
+        out: ConcurrentHashMap<String, Inet6Address>
+    ) {
+        val v6 = address as? Inet6Address ?: return
+        if (!AdbIpv6DiscoveryPolicy.isUsableUnicastIpv6(v6)) return
+        val bytes = v6.address
+        if (bytes.toList() in ownBytes) return
+        val normalized = if (v6.isLinkLocalAddress) {
+            if (interfaceIndex <= 0 || (v6.scopeId > 0 && v6.scopeId != interfaceIndex)) return
+            Inet6Address.getByAddress(null, bytes, interfaceIndex)
+        } else {
+            InetAddress.getByAddress(null, bytes) as? Inet6Address ?: return
+        }
+        val key = "${AdbIpLiteralParser.formatIpv6(bytes)}%${if (normalized.isLinkLocalAddress) interfaceIndex else 0}"
+        out.putIfAbsent(key, normalized)
+    }
+
+    private fun localLinkLocalAddress(network: AdbLanNetwork): Inet6Address? =
+        network.addresses.firstNotNullOfOrNull { local ->
+            val addr = runCatching {
+                AdbNetworkPolicy.numericAddress(local.host, network.interfaceIndex)
+            }.getOrNull() as? Inet6Address
+            addr?.takeIf { it.isLinkLocalAddress }
+        }
+
+    companion object {
+        private val FF02_1_BYTES = byteArrayOf(0xff.toByte(), 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+        private val FF02_FB_BYTES = byteArrayOf(0xff.toByte(), 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb.toByte())
+        private val FF02_C_BYTES = byteArrayOf(0xff.toByte(), 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c)
+        private val IPV6_ANY_BYTES = ByteArray(16)
+
+        private fun buildIcmpv6EchoRequest(sequence: Int): ByteArray = ByteArray(16).apply {
+            this[0] = 128.toByte()
+            this[6] = ((sequence ushr 8) and 0xff).toByte()
+            this[7] = (sequence and 0xff).toByte()
+            byteArrayOf(0x44, 0x45, 0x45, 0x50, 0x41, 0x4c, 0x00, 0x00).copyInto(this, 8)
+        }
+
+        private fun buildMdnsPtrQuery(name: String): ByteArray {
+            val out = ByteArrayOutputStream(64)
+            out.write(byteArrayOf(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            name.split('.').filter { it.isNotEmpty() }.forEach { label ->
+                val raw = label.toByteArray(Charsets.US_ASCII)
+                out.write(raw.size and 0x3f)
+                out.write(raw)
+            }
+            out.write(0)
+            out.write(byteArrayOf(0x00, 0x0c, 0x00, 0x01))
+            return out.toByteArray()
         }
     }
 }
@@ -266,12 +696,21 @@ class AdbDiscovery(context: Context) : AdbDiscoveryPort {
     private val app = context.applicationContext
 
     override fun discover(networks: List<AdbLanNetwork>, timeoutMs: Long): List<AdbEndpoint> =
-        discover(networks, timeoutMs, null)
+        discover(networks, timeoutMs, null, null, null)
 
     override fun discover(
         networks: List<AdbLanNetwork>,
         timeoutMs: Long,
         listener: AdbDiscoveryListener?
+    ): List<AdbEndpoint> =
+        discover(networks, timeoutMs, null, listener, null)
+
+    override fun discover(
+        networks: List<AdbLanNetwork>,
+        timeoutMs: Long,
+        mode: AdbMode?,
+        listener: AdbDiscoveryListener?,
+        onMetrics: ((String) -> Unit)?
     ): List<AdbEndpoint> {
         val selected = networks.distinctBy { it.id }
         if (selected.isEmpty()) throw IOException("未检测到已连接的 Wi-Fi、以太网或个人热点，请连接后再搜索。")
@@ -285,54 +724,60 @@ class AdbDiscovery(context: Context) : AdbDiscoveryPort {
         } else {
             AdbNetworkPolicy.discoverableNetworks(systemNetworks, allConnected = false, networkBoundNsdAvailable = false)
         }
-        val scanTargets = AdbSubnetScannerPolicy.scanTargets(selected)
+        val runPortScans = mode != AdbMode.STANDARD
+        val ipv4Targets = if (runPortScans) AdbSubnetScannerPolicy.scanTargets(selected) else emptyList()
         val subnetSummary = AdbNetworkPolicy.describeNetworks(selected, allConnected = true)
 
         val portEndpoints = ConcurrentHashMap<String, AdbEndpoint>()
         val nsdEndpoints = ConcurrentHashMap<String, AdbEndpoint>()
         val emitLock = Any()
         val lastEmitNanos = AtomicLong(0L)
-        val latestScanned = AtomicInteger(0)
+        val ipv4Scanned = AtomicInteger(0)
+        val ipv6Scanned = AtomicInteger(0)
+        val ipv6Total = AtomicInteger(0)
+        val ipv6NeighborDone = AtomicBoolean(!runPortScans)
+        val ipv6IcmpCount = AtomicInteger(0)
+        val ipv6McastCount = AtomicInteger(0)
+        val ipv6NeighCount = AtomicInteger(0)
 
-        fun emitUpdate(scanned: Int, total: Int, phaseLabel: String, force: Boolean) {
+        fun totalHostCount(): Int = ipv4Targets.size + ipv6Total.get()
+
+        fun currentPhaseLabel(): String = when {
+            mode == AdbMode.STANDARD -> "正在搜索无线调试配对与连接服务…"
+            !ipv6NeighborDone.get() -> "正在扫描局域网 IPv4 / IPv6 设备"
+            else -> "正在确认局域网设备端口"
+        }
+
+        fun emitUpdate(phaseOverride: String? = null, force: Boolean = false) {
             val now = System.nanoTime()
             if (!force && now - lastEmitNanos.get() < TimeUnit.MILLISECONDS.toNanos(90)) return
             lastEmitNanos.set(now)
+            val total = totalHostCount()
+            val scanned = (ipv4Scanned.get() + ipv6Scanned.get()).coerceIn(0, total)
             val snapshot = synchronized(emitLock) {
-                AdbNetworkPolicy.mergeDiscoveredEndpoints(portEndpoints.values + nsdEndpoints.values)
+                val raw = portEndpoints.values + nsdEndpoints.values
+                val filtered = if (mode == null) raw else raw.filter { AdbNetworkPolicy.matchesMode(it, mode) }
+                AdbNetworkPolicy.mergeDiscoveredEndpoints(filtered)
             }
             listener?.onUpdate(
-                AdbDiscoveryProgress(scanned, total, snapshot.size, subnetSummary, phaseLabel),
+                AdbDiscoveryProgress(scanned, total, snapshot.size, subnetSummary, phaseOverride ?: currentPhaseLabel()),
                 snapshot
             )
         }
 
-        emitUpdate(0, scanTargets.size, "正在搜索局域网设备…", force = true)
+        emitUpdate(
+            phaseOverride = if (mode == AdbMode.STANDARD) "正在搜索无线调试配对与连接服务…" else "正在搜索局域网 IPv4 / IPv6 设备…",
+            force = true
+        )
 
-        val portScanner = AdbLanPortScanner.system(app)
-        val scanDone = CountDownLatch(1)
+        val ipv4Scanner = AdbLanPortScanner.system(app, concurrency = 48, socketTimeoutMs = 450)
+        val ipv6Scanner = AdbLanPortScanner.system(app, concurrency = 24, socketTimeoutMs = 900)
+        val ipv6Collector = AndroidIpv6NeighborCollector(app)
+
+        val scanDone = CountDownLatch(if (runPortScans) 2 else 0)
         val scanFailure = AtomicReference<Throwable?>(null)
-        val scanThread = Thread({
-            try {
-                portScanner.scan(
-                    targets = scanTargets,
-                    totalTimeoutMs = (timeoutMs - 300).coerceAtLeast(1_500)
-                ) { scanned, total, foundEndpoint ->
-                    latestScanned.set(scanned)
-                    if (foundEndpoint != null) {
-                        portEndpoints[endpointKey(foundEndpoint)] = foundEndpoint
-                    }
-                    emitUpdate(scanned, total, "正在扫描局域网设备", force = foundEndpoint != null)
-                }
-            } catch (error: Throwable) {
-                scanFailure.set(error)
-            } finally {
-                scanDone.countDown()
-            }
-        }, "deepal-adb-lan-scan").apply {
-            isDaemon = true
-            start()
-        }
+        var ipv4Thread: Thread? = null
+        var ipv6Thread: Thread? = null
 
         val activeServices = ConcurrentHashMap.newKeySet<ServiceKey>()
         val activeResolvers = ConcurrentHashMap.newKeySet<NsdManager.ResolveListener>()
@@ -341,21 +786,85 @@ class AdbDiscovery(context: Context) : AdbDiscoveryPort {
         var startedNsdCount = 0
         var multicastLock: WifiManager.MulticastLock? = null
 
-        val serviceDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceIn(800, 12_000))
+        val effectiveTimeout = timeoutMs.coerceIn(1_200, 12_000)
+        val serviceDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(effectiveTimeout)
 
         try {
-            if (manager != null && serviceNetworks.isNotEmpty()) {
-                multicastLock = runCatching {
-                    val wifi = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                    wifi?.createMulticastLock("deepal-adb-discovery")?.apply {
-                        setReferenceCounted(false)
-                        acquire()
-                    }
-                }.getOrNull()
+            multicastLock = runCatching {
+                val wifi = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                wifi?.createMulticastLock("deepal-adb-discovery")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
 
+            if (runPortScans) {
+                ipv4Thread = Thread({
+                    try {
+                        ipv4Scanner.scan(
+                            targets = ipv4Targets,
+                            totalTimeoutMs = (effectiveTimeout - 300).coerceAtLeast(1_500)
+                        ) { scanned, _, foundEndpoint ->
+                            ipv4Scanned.set(scanned)
+                            if (foundEndpoint != null) {
+                                portEndpoints[endpointKey(foundEndpoint)] = foundEndpoint
+                            }
+                            emitUpdate(force = foundEndpoint != null)
+                        }
+                    } catch (error: Throwable) {
+                        scanFailure.set(error)
+                    } finally {
+                        scanDone.countDown()
+                    }
+                }, "deepal-adb-v4-scan").apply {
+                    isDaemon = true
+                    start()
+                }
+
+                ipv6Thread = Thread({
+                    try {
+                        val neighborResult = ipv6Collector.collectTargets(selected, AdbSubnetScannerPolicy.DEFAULT_LEGACY_PORT, windowMs = 1_200L)
+                        ipv6IcmpCount.set(neighborResult.icmpCount)
+                        ipv6McastCount.set(neighborResult.multicastCount)
+                        ipv6NeighCount.set(neighborResult.systemNeighCount)
+                        ipv6Total.set(neighborResult.targets.size)
+                        ipv6NeighborDone.set(true)
+                        emitUpdate(force = true)
+
+                        val remainingMs = TimeUnit.NANOSECONDS.toMillis(serviceDeadline - System.nanoTime()).coerceAtLeast(1_200)
+                        ipv6Scanner.scan(
+                            targets = neighborResult.targets,
+                            totalTimeoutMs = remainingMs
+                        ) { scanned, _, foundEndpoint ->
+                            ipv6Scanned.set(scanned)
+                            if (foundEndpoint != null) {
+                                portEndpoints[endpointKey(foundEndpoint)] = foundEndpoint
+                            }
+                            emitUpdate(force = foundEndpoint != null)
+                        }
+                    } catch (error: Throwable) {
+                        ipv6NeighborDone.set(true)
+                        if (error !is InterruptedException) scanFailure.compareAndSet(null, error)
+                    } finally {
+                        ipv6NeighborDone.set(true)
+                        scanDone.countDown()
+                    }
+                }, "deepal-adb-v6-scan").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+
+            val nsdTypes = when (mode) {
+                AdbMode.L06_COMPATIBLE -> AdbNetworkPolicy.SERVICE_TYPES.filterValues { it == AdbServiceKind.LEGACY }
+                AdbMode.STANDARD -> AdbNetworkPolicy.SERVICE_TYPES.filterValues { it != AdbServiceKind.LEGACY }
+                null -> AdbNetworkPolicy.SERVICE_TYPES
+            }
+
+            if (manager != null && serviceNetworks.isNotEmpty() && nsdTypes.isNotEmpty()) {
                 serviceNetworks.forEach { selectedNetwork ->
                     if (System.nanoTime() >= serviceDeadline) return@forEach
-                    AdbNetworkPolicy.SERVICE_TYPES.forEach { (serviceType, kind) ->
+                    nsdTypes.forEach { (serviceType, kind) ->
                         if (System.nanoTime() >= serviceDeadline) return@forEach
                         val nsdListener = object : NsdManager.DiscoveryListener {
                             override fun onDiscoveryStarted(serviceType: String) = Unit
@@ -400,7 +909,10 @@ class AdbDiscovery(context: Context) : AdbDiscoveryPort {
                                             addedAny = true
                                         }
                                         if (addedAny) {
-                                            emitUpdate(latestScanned.get(), scanTargets.size, "已发现无线调试广播", force = true)
+                                            emitUpdate(
+                                                phaseOverride = if (mode == AdbMode.STANDARD) "已发现无线调试设备" else "已发现广播设备",
+                                                force = true
+                                            )
                                         }
                                     }
                                 }
@@ -452,32 +964,46 @@ class AdbDiscovery(context: Context) : AdbDiscoveryPort {
                 }
             }
 
-            // 先等待局域网 5555 端口并发扫描完成，再短暂补充等待无线调试 mDNS 广播
-            while (System.nanoTime() < serviceDeadline) {
-                if (Thread.interrupted()) throw InterruptedException()
-                if (scanDone.await(100, TimeUnit.MILLISECONDS)) break
-            }
-            if (startedNsdCount > 0 && System.nanoTime() < serviceDeadline) {
-                val nsdGraceDeadline = minOf(
-                    serviceDeadline,
-                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(600)
-                )
-                emitUpdate(latestScanned.get(), scanTargets.size, "正在等待无线调试广播…", force = true)
-                while (System.nanoTime() < nsdGraceDeadline) {
+            if (runPortScans) {
+                while (System.nanoTime() < serviceDeadline) {
                     if (Thread.interrupted()) throw InterruptedException()
-                    val remaining = nsdGraceDeadline - System.nanoTime()
+                    if (scanDone.await(100, TimeUnit.MILLISECONDS)) break
+                }
+                if (startedNsdCount > 0 && System.nanoTime() < serviceDeadline) {
+                    val nsdGraceDeadline = minOf(
+                        serviceDeadline,
+                        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(400)
+                    )
+                    emitUpdate(phaseOverride = "正在补充确认局域网广播…", force = true)
+                    while (System.nanoTime() < nsdGraceDeadline) {
+                        if (Thread.interrupted()) throw InterruptedException()
+                        val remaining = nsdGraceDeadline - System.nanoTime()
+                        if (remaining > 0) TimeUnit.NANOSECONDS.sleep(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(100)))
+                    }
+                }
+            } else {
+                while (System.nanoTime() < serviceDeadline) {
+                    if (Thread.interrupted()) throw InterruptedException()
+                    val remaining = serviceDeadline - System.nanoTime()
                     if (remaining > 0) TimeUnit.NANOSECONDS.sleep(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(100)))
                 }
             }
         } catch (interrupted: InterruptedException) {
-            portScanner.cancel()
-            scanThread.interrupt()
+            ipv6Collector.cancel()
+            ipv4Scanner.cancel()
+            ipv6Scanner.cancel()
+            ipv4Thread?.interrupt()
+            ipv6Thread?.interrupt()
             Thread.currentThread().interrupt()
             throw IOException("无线设备搜索已取消。", interrupted)
         } finally {
-            portScanner.cancel()
-            scanThread.interrupt()
-            runCatching { scanThread.join(500) }
+            ipv6Collector.cancel()
+            ipv4Scanner.cancel()
+            ipv6Scanner.cancel()
+            ipv4Thread?.interrupt()
+            ipv6Thread?.interrupt()
+            runCatching { ipv4Thread?.join(500) }
+            runCatching { ipv6Thread?.join(500) }
             activeServices.clear()
             if (Build.VERSION.SDK_INT >= 34 && manager != null) {
                 activeResolvers.forEach { resolver ->
@@ -492,13 +1018,19 @@ class AdbDiscovery(context: Context) : AdbDiscoveryPort {
             }
         }
 
-        if (scanTargets.isEmpty() && startedNsdCount == 0 && scanFailure.get() != null) {
+        if (ipv4Targets.isEmpty() && ipv6Total.get() == 0 && startedNsdCount == 0 && scanFailure.get() != null) {
             throw IOException("无法在当前网络上启动设备搜索，请检查网络权限和连接状态。")
         }
         val merged = synchronized(emitLock) {
-            AdbNetworkPolicy.mergeDiscoveredEndpoints(portEndpoints.values + nsdEndpoints.values)
+            val raw = portEndpoints.values + nsdEndpoints.values
+            val filtered = if (mode == null) raw else raw.filter { AdbNetworkPolicy.matchesMode(it, mode) }
+            AdbNetworkPolicy.mergeDiscoveredEndpoints(filtered)
         }
-        emitUpdate(scanTargets.size, scanTargets.size, "搜索完成", force = true)
+        onMetrics?.invoke(
+            "ipv4_targets=${ipv4Targets.size} ipv6_targets=${ipv6Total.get()} ipv6_icmp=${ipv6IcmpCount.get()} ipv6_mcast=${ipv6McastCount.get()} ipv6_neigh=${ipv6NeighCount.get()}"
+        )
+        val total = totalHostCount()
+        listener?.onUpdate(AdbDiscoveryProgress(total, total, merged.size, subnetSummary, "搜索完成"), merged)
         return merged
     }
 

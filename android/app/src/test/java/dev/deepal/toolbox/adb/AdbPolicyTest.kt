@@ -683,7 +683,7 @@ class AdbPolicyTest {
         assertTrue(source.contains("context.button(AdbPairingEntryPolicy.BUTTON_LABEL, style = ButtonStyle.OUTLINED) { showPairingDialog() }"))
         assertTrue(source.contains(".setPositiveButton(AdbPairingEntryPolicy.CONFIRM_LABEL, null)"))
         assertTrue(source.contains("dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener"))
-        assertTrue(source.contains("adbInstaller.pair(endpoint, code, allConnectedNetworks)"))
+        assertTrue(source.contains("adbInstaller.pair(endpoint, code, searchAllConnectedNetworks)"))
     }
 
     @Test
@@ -869,13 +869,233 @@ class AdbPolicyTest {
     }
 
     @Test
-    fun adbInstallPageUsesSingleSearchButtonAndProgressAnimationControls() {
+    fun adbInstallPageUsesStreamlinedDirectAndPairingUiWithBackgroundValidation() {
         val source = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
-        assertTrue(source.contains("searchButton = context.button(\"搜索局域网设备\""))
+        assertTrue(source.contains("AdbInstaller(activity, initialMode = AdbMode.L06_COMPATIBLE)"))
+        assertTrue(source.contains("listOf(\"直连\", \"配对\")"))
+        assertTrue(source.contains("searchButton = context.button(defaultSearchButtonLabel(modeCompatible)"))
         assertTrue(source.contains("searchSpinner = context.circularProgress("))
         assertTrue(source.contains("searchProgressBar = context.progress("))
+        assertTrue(source.contains("title = \"手动输入地址\""))
+        assertTrue(source.contains("private val searchAllConnectedNetworks = true"))
         assertTrue(source.contains("runInterruptible(IO)"))
+        assertTrue(source.contains("adbInstaller.endpointBelongsToSelectedNetwork(endpoint, searchAllConnectedNetworks)"))
+        assertFalse(source.contains("pairingHostInput"))
+        assertFalse(source.contains("allNetworksSwitch"))
         assertFalse(source.contains("无线调试服务（\${candidateEndpoints.size}）"))
+    }
+
+    @Test
+    fun pureMemoryIpLiteralParserHandlesCompressedAndMappedIpv6WithoutDns() {
+        assertEquals("0:0:0:0:0:0:0:0", AdbIpLiteralParser.parseNumeric("::")?.hostAddress)
+        assertEquals("0:0:0:0:0:0:0:1", AdbIpLiteralParser.parseNumeric("[::1]")?.hostAddress)
+        assertEquals(
+            "fe80:0:0:0:989e:f8ff:fe3d:7fe5",
+            AdbIpLiteralParser.parseNumeric("fe80::989e:f8ff:fe3d:7fe5")?.hostAddress
+        )
+        val embedded = AdbIpLiteralParser.parseNumeric("::ffff:192.0.2.1")
+        assertTrue(embedded is java.net.Inet4Address || embedded is Inet6Address)
+        val rawV6 = AdbIpLiteralParser.parseIpv6Bytes("::ffff:192.0.2.1")!!
+        assertEquals(16, rawV6.size)
+        assertEquals("2408:8421:6480:7d35::", AdbIpLiteralParser.formatIpv6(AdbIpLiteralParser.parseIpv6Bytes("2408:8421:6480:7d35:0:0:0:0")!!))
+        assertEquals("::1", AdbIpLiteralParser.formatIpv6(AdbIpLiteralParser.parseIpv6Bytes("0:0:0:0:0:0:0:1")!!))
+        assertEquals("::", AdbIpLiteralParser.formatIpv6(ByteArray(16)))
+        assertNull(AdbIpLiteralParser.parseIpv6Bytes("2408::8421::1"))
+        assertNull(AdbIpLiteralParser.parseIpv6Bytes("2408:::1"))
+        assertNull(AdbIpLiteralParser.parseIpv6Bytes("1:2:3:4:5:6:7:8:9"))
+        assertNull(AdbIpLiteralParser.parseIpv6Bytes("1:2:3:4:5:6:7"))
+        assertNull(AdbIpLiteralParser.parseNumeric("device.local"))
+    }
+
+    @Test
+    fun l06Ipv6GlobalAddressBelongsToPhoneSlash64NetworkAndResolvesInstallCheck() {
+        val phoneWifi = AdbLanNetwork(
+            id = 100L,
+            interfaceIndex = 12,
+            name = "wlan0",
+            addresses = listOf(
+                AdbLocalAddress("192.168.1.50", 24),
+                AdbLocalAddress("fe80::677d:7d4d:9feb:f9c5%12", 64),
+                AdbLocalAddress("2408:8421:6480:7d35:fff9:1017:65f0:bed", 64)
+            ),
+            isCurrent = true
+        )
+        val endpoint = AdbNetworkPolicy.manualEndpoint(
+            "2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5",
+            5555,
+            AdbServiceKind.LEGACY,
+            listOf(phoneWifi)
+        )
+        assertEquals(100L, endpoint.networkId)
+        assertEquals(12, endpoint.interfaceIndex)
+        assertEquals("[2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5]:5555", endpoint.address)
+        assertTrue(AdbNetworkPolicy.candidateBelongsTo(endpoint, listOf(phoneWifi), allConnected = true))
+        assertEquals(100L, AdbNetworkRoutePolicy.selectedNetworkId(endpoint, listOf(phoneWifi.id)))
+    }
+
+    @Test
+    fun ipv6DiscoveryDerivesGlobalSlash64TargetFromLinkLocalPeerAndExcludesSelf() {
+        val phoneWifi = AdbLanNetwork(
+            id = 101L,
+            interfaceIndex = 12,
+            name = "wlan0",
+            addresses = listOf(
+                AdbLocalAddress("fe80::677d:7d4d:9feb:f9c5%12", 64),
+                AdbLocalAddress("2408:8421:6480:7d35:fff9:1017:65f0:bed", 64)
+            ),
+            isCurrent = true
+        )
+        val peerLinkLocal = Inet6Address.getByAddress(
+            null, AdbIpLiteralParser.parseIpv6Bytes("fe80::989e:f8ff:fe3d:7fe5")!!, 12
+        )
+        val selfLinkLocal = Inet6Address.getByAddress(
+            null, AdbIpLiteralParser.parseIpv6Bytes("fe80::677d:7d4d:9feb:f9c5")!!, 12
+        )
+        val selfGlobal = AdbIpLiteralParser.parseNumeric("2408:8421:6480:7d35:fff9:1017:65f0:bed")!!
+        val targets = AdbIpv6DiscoveryPolicy.deriveTargets(
+            listOf(peerLinkLocal, selfLinkLocal, selfGlobal),
+            phoneWifi
+        )
+        assertEquals(
+            listOf("2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5", "fe80::989e:f8ff:fe3d:7fe5%12"),
+            targets.map { it.host }
+        )
+    }
+
+    @Test
+    fun mergeDiscoveredEndpointsCombinesSamePeerIpv6PreferringGlobalOverLinkLocal() {
+        val linkLocal = AdbEndpoint(
+            host = "fe80::989e:f8ff:fe3d:7fe5%12",
+            port = 5555,
+            kind = AdbServiceKind.LEGACY,
+            name = "L06-Car-HeadUnit",
+            interfaceIndex = 12,
+            networkId = 100L
+        )
+        val ula = AdbEndpoint(
+            host = "fd00::989e:f8ff:fe3d:7fe5",
+            port = 5555,
+            kind = AdbServiceKind.LEGACY,
+            name = "局域网 ADB 设备",
+            interfaceIndex = 12,
+            networkId = 100L
+        )
+        val global = AdbEndpoint(
+            host = "2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5",
+            port = 5555,
+            kind = AdbServiceKind.LEGACY,
+            name = "局域网 ADB 设备",
+            interfaceIndex = 12,
+            networkId = 100L
+        )
+        val otherDeviceLinkLocal = AdbEndpoint(
+            host = "fe80::1111:2222:3333:4444%12",
+            port = 5555,
+            kind = AdbServiceKind.LEGACY,
+            name = "局域网 ADB 设备",
+            interfaceIndex = 12,
+            networkId = 100L
+        )
+        val merged = AdbNetworkPolicy.mergeDiscoveredEndpoints(listOf(linkLocal, ula, global, otherDeviceLinkLocal))
+        assertEquals(2, merged.size)
+        val l06 = merged.first { it.name == "L06-Car-HeadUnit" }
+        assertEquals("2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5", l06.host)
+        assertTrue(merged.any { it.host == "fe80::1111:2222:3333:4444%12" })
+    }
+
+    @Test
+    fun parseLinuxIpv6NeighborsFiltersStatesInterfacesAndOmitsDevKeyword() {
+        val raw = """
+            fe80::989e:f8ff:fe3d:7fe5 lladdr aa:bb:cc:dd:ee:ff REACHABLE
+            2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5 dev wlan0 lladdr aa:bb:cc:dd:ee:ff STALE
+            fe80::1 dev eth0 lladdr 11:22:33:44:55:66 REACHABLE
+            fe80::2 FAILED
+            fe80::3 INCOMPLETE
+            ff02::16 NOARP
+        """.trimIndent()
+        val parsed = AdbIpv6DiscoveryPolicy.parseLinuxIpv6Neighbors(raw, "wlan0", 12)
+        assertEquals(2, parsed.size)
+        assertTrue(parsed.any { it.isLinkLocalAddress && it.scopeId == 12 })
+        assertTrue(parsed.any { it.hostAddress == "2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5" })
+    }
+
+    @Test
+    fun hotspotIpv6LinkLocalBindRetainsInterfaceScopeId() {
+        val hotspot = AdbLanNetwork(
+            id = -1007L,
+            interfaceIndex = 7,
+            name = "ap0",
+            addresses = listOf(AdbLocalAddress("fe80::1%7", 64)),
+            isCurrent = true,
+            isSystemNetwork = false,
+            isHotspot = true
+        )
+        val target = AdbNetworkPolicy.numericAddress("fe80::989e:f8ff:fe3d:7fe5%7", 7)
+        val bindAddr = AdbNetworkPolicy.localBindAddress(hotspot, target) as? Inet6Address
+        assertEquals(7, bindAddr?.scopeId)
+    }
+
+    @Test
+    fun describeNetworksDisplaysIpv6PrefixAndDualStackCleanly() {
+        val dualStack = AdbLanNetwork(
+            id = 1L,
+            interfaceIndex = 4,
+            name = "wlan0",
+            addresses = listOf(
+                AdbLocalAddress("192.168.1.50", 24),
+                AdbLocalAddress("2408:8421:6480:7d35:fff9:1017:65f0:bed", 64),
+                AdbLocalAddress("fe80::677d:7d4d:9feb:f9c5%4", 64)
+            ),
+            isCurrent = true
+        )
+        val ipv6Only = AdbLanNetwork(
+            id = 2L,
+            interfaceIndex = 5,
+            name = "ap0",
+            addresses = listOf(AdbLocalAddress("fe80::1%5", 64)),
+            isCurrent = false,
+            isSystemNetwork = false,
+            isHotspot = true
+        )
+        assertEquals(
+            "192.168.1.0/24 · IPv6 2408:8421:6480:7d35::/64（Wi-Fi）",
+            AdbNetworkPolicy.describeNetworks(listOf(dualStack), allConnected = false)
+        )
+        assertEquals(
+            "192.168.1.0/24 · IPv6 2408:8421:6480:7d35::/64（Wi-Fi）、IPv6 本地链路（个人热点）",
+            AdbNetworkPolicy.describeNetworks(listOf(dualStack, ipv6Only), allConnected = true)
+        )
+    }
+
+    @Test
+    fun localInterfaceFilterAcceptsExtraHotspotNamesAndCgnatPrivateIpv4() {
+        listOf("sap0", "tether0", "p2p-wlan0-0").forEach { name ->
+            assertTrue("Expected $name to be accepted", AdbLocalInterfaceFilter.isHotspotOrLanInterface(name))
+        }
+        assertTrue(AdbNetworkPolicy.isPrivateIpv4(AdbIpLiteralParser.parseNumeric("100.64.12.8")!!))
+        assertFalse(AdbNetworkPolicy.isPrivateIpv4(AdbIpLiteralParser.parseNumeric("8.8.8.8")!!))
+    }
+
+    @Test
+    fun diagnosticRecordRedactsAnyAccidentalPunctuationAndPreservesSafeMetrics() {
+        val clean = AdbDiagnosticRecord(
+            stage = "discovery",
+            result = "success",
+            mode = "all_connected_l06_compatible",
+            count = 1,
+            elapsedMs = 1450,
+            detail = "ipv4_targets=253 ipv6_targets=2 ipv6_icmp=1"
+        ).format()
+        assertTrue(clean.contains("ipv4_targets=253 ipv6_targets=2 ipv6_icmp=1"))
+
+        val unsafe = AdbDiagnosticRecord(
+            stage = "discovery",
+            result = "success",
+            mode = "l06_compatible",
+            detail = "ip=2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5 192.168.1.1"
+        ).format()
+        assertFalse(unsafe.contains(":"))
+        assertFalse(unsafe.contains("."))
     }
 
     private fun network(id: Long, current: Boolean, address: String = "192.0.2.3/24"): AdbLanNetwork {

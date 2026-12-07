@@ -59,9 +59,10 @@ internal class AdbCommandCancellation {
 internal class AdbNetworkRelay(
     targetHost: String,
     private val targetPort: Int,
+    targetInterfaceIndex: Int = 0,
     private val bindOutbound: (Socket) -> Unit
 ) : AdbConnectionRelay {
-    private val target = AdbNetworkPolicy.numericAddress(targetHost)
+    private val target = AdbNetworkPolicy.numericAddress(targetHost, targetInterfaceIndex)
     private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     private val closed = AtomicBoolean(false)
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()

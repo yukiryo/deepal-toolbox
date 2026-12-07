@@ -170,8 +170,18 @@ fun MaterialTextView.updateBadge(label: String, tone: BadgeTone) {
         setTag(R.id.deepal_motion_badge_animator, null)
         text = label
         if (textChanged) {
+            forceLayout()
             requestLayout()
             invalidate()
+            if (previous != null) {
+                post {
+                    if (isAttachedToWindow) {
+                        forceLayout()
+                        requestLayout()
+                        invalidate()
+                    }
+                }
+            }
         }
         setTextColor(targetFg)
         pill.setColor(targetBg)
@@ -185,8 +195,16 @@ fun MaterialTextView.updateBadge(label: String, tone: BadgeTone) {
     (getTag(R.id.deepal_motion_badge_animator) as? ValueAnimator)?.cancel()
     text = label
     if (textChanged) {
+        forceLayout()
         requestLayout()
         invalidate()
+        post {
+            if (isAttachedToWindow) {
+                forceLayout()
+                requestLayout()
+                invalidate()
+            }
+        }
     }
     if (startBg != targetBg || startFg != targetFg) {
         val evaluator = ArgbEvaluator()
