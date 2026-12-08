@@ -1,78 +1,67 @@
 package dev.deepal.toolbox.installer
 
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInstaller
 import android.net.Uri
-import android.os.Build
-import android.os.IBinder
-import android.os.IInterface
-import android.os.Process
 import androidx.core.content.FileProvider
+import dev.deepal.toolbox.adb.AdbVerificationRejectedException
+import dev.deepal.toolbox.adb.AdbVerificationRequiredException
 import dev.deepal.toolbox.adb.LocalAdbInstaller
+import dev.deepal.toolbox.adb.LocalAdbPackageRejectedException
+import dev.deepal.toolbox.adb.LocalAdbRuntime
+import dev.deepal.toolbox.adb.LocalAdbSettings
+import dev.deepal.toolbox.adb.LocalAdbTransportKind
+import dev.deepal.toolbox.adb.LocalAdbUnavailableException
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
-import dev.deepal.toolbox.shizuku.ShizukuGateway
 import dev.deepal.toolbox.update.UpdatePreferences
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeoutOrNull
-import org.lsposed.hiddenapibypass.HiddenApiBypass
-import rikka.shizuku.Shizuku
-import rikka.shizuku.ShizukuBinderWrapper
-import rikka.shizuku.SystemServiceHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.OutputStream
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 object ApkInstaller {
-    private const val INSTALL_REPLACE_EXISTING = 0x00000002
-    private const val SHELL_INSTALLER_PACKAGE = "com.android.shell"
-    private const val BASE_SPLIT_NAME = "base.apk"
-
-    private val directInFlight = AtomicBoolean(false)
-
     fun state(context: Context): InstallerState {
-        val shizuku = ShizukuGateway.state(context)
-        val directCapable = shizuku.running && shizuku.granted && !shizuku.preV11
-        val message = when {
-            directCapable -> "Shizuku 已就绪，可优先直接安装到本机"
-            shizuku.running && shizuku.preV11 -> "Shizuku 服务版本过低（低于 v11），将改用系统安装界面"
-            shizuku.running && !shizuku.granted -> "Shizuku 已启动但尚未授权，授权后可直接安装到本机"
-            shizuku.installed -> "Shizuku 未启动，将改用系统安装界面"
-            else -> "未检测到 Shizuku，将改用系统安装界面"
-        }
+        val status = LocalAdbRuntime.probe(context)
         return InstallerState(
-            shizukuInstalled = shizuku.installed,
-            shizukuRunning = shizuku.running,
-            shizukuReady = shizuku.granted,
-            directInstallCapable = directCapable,
-            message = message
+            localAdbReady = status.ready,
+            transport = status.transport,
+            directPort = status.directPort,
+            message = status.message
         )
     }
 
     suspend fun installUri(
         context: Context,
         apk: Uri,
-        preferShizuku: Boolean = true,
+        preferLocalAdb: Boolean = true,
+        verification: CharArray? = null,
+        allowSystemFallback: Boolean = true,
+        relaunchSelfOnSuccess: Boolean = false,
         onStage: (String) -> Unit = {}
     ): Result<InstallOutcome> {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
         val staged = try {
             onStage("正在准备安装包…")
-            stageUriToCache(appContext, apk)
+            withContext(Dispatchers.IO) {
+                stageUriToCache(appContext, apk)
+            }
         } catch (cancelled: CancellationException) {
+            verification?.fill('\u0000')
             throw cancelled
         } catch (error: Throwable) {
+            verification?.fill('\u0000')
             ToolboxDiagnostics.eventChain("installer", "stage", "读取安装包失败", error)
             return Result.failure(error)
         }
         return installFile(
             context = context,
             apkFile = staged,
-            preferShizuku = preferShizuku,
+            preferLocalAdb = preferLocalAdb,
+            verification = verification,
+            allowSystemFallback = allowSystemFallback,
+            relaunchSelfOnSuccess = relaunchSelfOnSuccess,
             onStage = onStage
         )
     }
@@ -80,11 +69,12 @@ object ApkInstaller {
     suspend fun installFile(
         context: Context,
         apkFile: File,
-        preferShizuku: Boolean = true,
-        onStage: (String) -> Unit = {},
+        preferLocalAdb: Boolean = true,
+        verification: CharArray? = null,
         allowSystemFallback: Boolean = true,
-        relaunchSelfOnSuccess: Boolean = false
-    ): Result<InstallOutcome> {
+        relaunchSelfOnSuccess: Boolean = false,
+        onStage: (String) -> Unit = {}
+    ): Result<InstallOutcome> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
         val apkSize = if (apkFile.isFile) apkFile.length() else 0L
@@ -93,36 +83,99 @@ object ApkInstaller {
             "installer",
             "install",
             DiagnosticResult.START,
-            "开始安装；优先Shizuku=$preferShizuku；允许系统回退=$allowSystemFallback；自更新重开=$relaunchSelf；字节=$apkSize"
+            "开始安装；优先本机ADB=$preferLocalAdb；允许系统回退=$allowSystemFallback；自更新重开=$relaunchSelf；字节=$apkSize"
         )
-        val coordinator = DirectInstallCoordinator(
-            port = AndroidShizukuInstallPort(appContext, relaunchSelf),
-            eventSink = DiagnosticsEventSink {
-                if (relaunchSelf) {
-                    UpdatePreferences.markPendingSelfRelaunch(appContext)
-                }
-            },
-            inFlight = directInFlight
-        )
-        val result = coordinator.install(
-            apkSize = apkSize,
-            openInput = { apkFile.inputStream() },
-            preferShizuku = preferShizuku,
-            launchSystemInstaller = { launchSystemInstaller(context, apkFile) },
-            onStage = onStage,
-            fallbackOnChannelFailure = allowSystemFallback
-        )
-        result.onSuccess { outcome ->
-            ToolboxDiagnostics.event(
-                "installer",
-                "install",
-                DiagnosticResult.SUCCESS,
-                "安装流程结束；通道=${outcome.channel.name}；确认完成=${outcome.confirmedInstalled}；发生回退=${outcome.fallbackFromShizuku}"
-            )
-        }.onFailure { error ->
-            ToolboxDiagnostics.eventChain("installer", "install", "安装流程失败", error)
+
+        var fallbackReason: String? = null
+        var fallbackFromLocalAdb = false
+        if (preferLocalAdb) {
+            if (relaunchSelf) {
+                UpdatePreferences.markPendingSelfRelaunch(appContext)
+            }
+            val adbAttempt = runCatching {
+                LocalAdbInstaller.install(
+                    context = appContext,
+                    apkFile = apkFile,
+                    port = LocalAdbSettings.getPort(appContext),
+                    verification = verification,
+                    relaunchSelfOnSuccess = relaunchSelf,
+                    onStage = onStage
+                )
+            }
+            if (adbAttempt.isSuccess) {
+                val res = adbAttempt.getOrThrow()
+                val outcome = InstallOutcome(
+                    channel = InstallChannel.LOCAL_ADB,
+                    confirmedInstalled = true,
+                    message = res.message
+                )
+                ToolboxDiagnostics.event(
+                    "installer",
+                    "install",
+                    DiagnosticResult.SUCCESS,
+                    "安装流程结束；通道=${outcome.channel.name}；确认完成=true"
+                )
+                return@withContext Result.success(outcome)
+            }
+            val error = adbAttempt.exceptionOrNull()!!
+            if (error is CancellationException) throw error
+            if (error is AdbVerificationRequiredException ||
+                error is AdbVerificationRejectedException ||
+                error is LocalAdbPackageRejectedException ||
+                error !is LocalAdbUnavailableException
+            ) {
+                ToolboxDiagnostics.eventChain("installer", "install", "本机 ADB 安装未完成", error)
+                return@withContext Result.failure(error)
+            }
+            if (relaunchSelf) {
+                UpdatePreferences.consumePendingSelfRelaunch(appContext)
+            }
+            fallbackReason = error.message?.takeIf { it.isNotBlank() } ?: "本机 ADB 未就绪"
+            fallbackFromLocalAdb = true
+            if (!allowSystemFallback) {
+                ToolboxDiagnostics.eventChain("installer", "install", "本机 ADB 未就绪且禁止系统回退", error)
+                return@withContext Result.failure(error)
+            }
+        } else {
+            verification?.fill('\u0000')
         }
-        return result
+
+        if (!allowSystemFallback) {
+            return@withContext Result.failure(IllegalStateException("未启用可用安装通道"))
+        }
+
+        onStage("正在打开系统安装界面…")
+        ToolboxDiagnostics.event(
+            "installer",
+            "system_installer",
+            DiagnosticResult.START,
+            "准备打开系统安装界面；来自本机ADB回退=$fallbackFromLocalAdb"
+        )
+        runCatching { launchSystemInstaller(context, apkFile) }
+            .getOrElse { error ->
+                ToolboxDiagnostics.eventChain("installer", "system_installer", "无法打开系统安装界面", error)
+                return@withContext Result.failure(SystemInstallerUnavailableException("无法打开系统安装界面", error))
+            }
+
+        val message = if (fallbackFromLocalAdb && !fallbackReason.isNullOrBlank()) {
+            "本机 ADB 暂不可用（$fallbackReason），已打开系统安装界面；安装结果由系统回调决定"
+        } else {
+            "已打开系统安装界面；安装结果由系统回调决定，工具箱不提前宣称成功"
+        }
+        val outcome = InstallOutcome(
+            channel = InstallChannel.SYSTEM_INSTALLER,
+            confirmedInstalled = false,
+            message = message,
+            fallbackFromLocalAdb = fallbackFromLocalAdb,
+            fallbackReason = fallbackReason
+        )
+        ToolboxDiagnostics.event(
+            "installer",
+            "install",
+            DiagnosticResult.SUCCESS,
+            "安装流程结束；通道=${outcome.channel.name}；确认完成=false；发生回退=$fallbackFromLocalAdb"
+        )
+        return@withContext Result.success(outcome)
     }
 
     private fun stageUriToCache(context: Context, apk: Uri): File {
@@ -163,216 +216,10 @@ object ApkInstaller {
         files.drop(1).forEach { runCatching { it.delete() } }
     }
 
-    private class DiagnosticsEventSink(
-        private val onBeforeCommit: () -> Unit = {}
-    ) : DirectInstallEventSink {
-        override fun onStageLog(stage: String, success: Boolean, detail: String, error: Throwable?) {
-            if (error != null && !success) {
-                ToolboxDiagnostics.eventChain("installer", stage, detail, error)
-            } else {
-                val result = if (success) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE
-                ToolboxDiagnostics.event("installer", stage, result, detail)
-            }
-        }
-
-        override fun flushBeforeCommit(sessionId: Int, expectedSize: Long) {
-            onBeforeCommit()
-            ToolboxDiagnostics.eventSync(
-                "installer",
-                "direct_commit",
-                DiagnosticResult.START,
-                "提交内置 Shizuku 安装会话；session=$sessionId；字节=$expectedSize"
-            )
-            ToolboxDiagnostics.flush(500L)
-        }
-    }
-
-    private class AndroidShizukuInstallPort(
-        private val appContext: Context,
-        private val relaunchSelf: Boolean = false
-    ) : DirectInstallPort {
-        private var iPackageInstallerClass: Class<*>? = null
-        private var remoteInstaller: Any? = null
-
-        override fun preflight(): DirectInstallPreflight {
-            val shizuku = ShizukuGateway.state(appContext)
-            if (!shizuku.installed) {
-                return DirectInstallPreflight.Unavailable(DirectInstallFailureKind.SHIZUKU_NOT_INSTALLED, "未检测到 Shizuku")
-            }
-            if (!shizuku.running) {
-                return DirectInstallPreflight.Unavailable(DirectInstallFailureKind.SHIZUKU_NOT_RUNNING, "Shizuku 服务未启动")
-            }
-            if (shizuku.preV11) {
-                return DirectInstallPreflight.Unavailable(DirectInstallFailureKind.CHANNEL_UNAVAILABLE, "Shizuku 服务版本低于 v11")
-            }
-            if (!shizuku.granted) {
-                return DirectInstallPreflight.Unavailable(DirectInstallFailureKind.SHIZUKU_NOT_GRANTED, "Shizuku 尚未授权")
-            }
-            val shizukuUid = runCatching { Shizuku.getUid() }.getOrElse { -1 }
-            if (shizukuUid != 0 && shizukuUid != 2000) {
-                return DirectInstallPreflight.Unavailable(
-                    DirectInstallFailureKind.CHANNEL_UNAVAILABLE,
-                    "Shizuku 安装身份不受支持（uid=$shizukuUid）"
-                )
-            }
-            return DirectInstallPreflight.Ready(uid = shizukuUid, userId = Process.myUid() / 100_000)
-        }
-
-        override fun createSession(expectedSize: Long): Int {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val exempted = HiddenApiBypass.addHiddenApiExemptions(
-                    "Landroid/os/ServiceManager;",
-                    "Landroid/content/pm/IPackageManager",
-                    "Landroid/content/pm/IPackageInstaller",
-                    "Landroid/content/pm/IPackageInstallerSession",
-                    "Landroid/content/pm/PackageInstaller;",
-                    "Landroid/content/pm/PackageInstaller\$Session;",
-                    "Landroid/content/pm/PackageInstaller\$SessionParams;"
-                )
-                if (!exempted) {
-                    throw IllegalStateException("系统未开放 Shizuku 直接安装所需接口")
-                }
-            }
-            val packageBinder = SystemServiceHelper.getSystemService("package")
-                ?: throw IllegalStateException("系统包管理服务不可用")
-            val packageManagerStub = Class.forName("android.content.pm.IPackageManager\$Stub")
-            val packageManagerInterface = Class.forName("android.content.pm.IPackageManager")
-            val packageManager = packageManagerStub
-                .getMethod("asInterface", IBinder::class.java)
-                .invoke(null, ShizukuBinderWrapper(packageBinder))
-                ?: throw IllegalStateException("无法连接系统包管理服务")
-            val rawInstaller = packageManagerInterface
-                .getMethod("getPackageInstaller")
-                .invoke(packageManager)
-                ?: throw IllegalStateException("系统未返回安装器服务")
-            val rawInstallerBinder = (rawInstaller as IInterface).asBinder()
-            val installerInterface = Class.forName("android.content.pm.IPackageInstaller")
-            val installerStub = Class.forName("android.content.pm.IPackageInstaller\$Stub")
-            val wrappedInstaller = installerStub
-                .getMethod("asInterface", IBinder::class.java)
-                .invoke(null, ShizukuBinderWrapper(rawInstallerBinder))
-                ?: throw IllegalStateException("无法包装系统安装器服务")
-            iPackageInstallerClass = installerInterface
-            remoteInstaller = wrappedInstaller
-
-            val userId = Process.myUid() / 100_000
-            val installer = createPackageInstaller(installerInterface, wrappedInstaller, userId)
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                setSize(expectedSize)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-                }
-            }
-            val flagsField = PackageInstaller.SessionParams::class.java.getDeclaredField("installFlags")
-            flagsField.isAccessible = true
-            flagsField.setInt(params, flagsField.getInt(params) or INSTALL_REPLACE_EXISTING)
-            return installer.createSession(params)
-        }
-
-        override fun openSession(sessionId: Int): DirectInstallSession {
-            val installerInterface = iPackageInstallerClass
-                ?: throw IllegalStateException("系统安装器未初始化")
-            val installer = remoteInstaller
-                ?: throw IllegalStateException("系统安装器连接不可用")
-            val rawSession = installerInterface
-                .getMethod("openSession", Int::class.javaPrimitiveType)
-                .invoke(installer, sessionId)
-                ?: throw IllegalStateException("系统未返回安装会话")
-            val rawSessionBinder = (rawSession as IInterface).asBinder()
-            val sessionInterface = Class.forName("android.content.pm.IPackageInstallerSession")
-            val sessionStub = Class.forName("android.content.pm.IPackageInstallerSession\$Stub")
-            val wrappedSession = sessionStub
-                .getMethod("asInterface", IBinder::class.java)
-                .invoke(null, ShizukuBinderWrapper(rawSessionBinder))
-                ?: throw IllegalStateException("无法包装安装会话")
-            val session = PackageInstaller.Session::class.java
-                .getConstructor(sessionInterface)
-                .newInstance(wrappedSession)
-            return AndroidDirectSession(appContext, session, relaunchSelf)
-        }
-
-        override fun abandonSession(sessionId: Int) {
-            val installerInterface = iPackageInstallerClass ?: return
-            val installer = remoteInstaller ?: return
-            installerInterface
-                .getMethod("abandonSession", Int::class.javaPrimitiveType)
-                .invoke(installer, sessionId)
-        }
-
-        private fun createPackageInstaller(
-            installerInterface: Class<*>,
-            wrappedInstaller: Any,
-            userId: Int
-        ): PackageInstaller {
-            val fourArgCtor = runCatching {
-                PackageInstaller::class.java.getConstructor(
-                    installerInterface,
-                    String::class.java,
-                    String::class.java,
-                    Int::class.javaPrimitiveType
-                )
-            }.getOrNull()
-            if (fourArgCtor != null) {
-                return fourArgCtor.newInstance(wrappedInstaller, SHELL_INSTALLER_PACKAGE, null, userId)
-            }
-            val threeArgCtor = PackageInstaller::class.java.getConstructor(
-                installerInterface,
-                String::class.java,
-                Int::class.javaPrimitiveType
-            )
-            return threeArgCtor.newInstance(wrappedInstaller, SHELL_INSTALLER_PACKAGE, userId)
-        }
-    }
-
-    private class AndroidDirectSession(
-        private val appContext: Context,
-        private val session: PackageInstaller.Session,
-        private val relaunchSelf: Boolean = false
-    ) : DirectInstallSession {
-        override fun openWrite(expectedSize: Long): OutputStream =
-            session.openWrite(BASE_SPLIT_NAME, 0L, expectedSize)
-
-        override fun fsync(output: OutputStream) {
-            session.fsync(output)
-        }
-
-        override suspend fun commitAndAwait(
-            sessionId: Int,
-            timeoutMs: Long,
-            onCommitStarted: () -> Unit
-        ): DirectInstallCallback? {
-            val requestToken = UUID.randomUUID().toString().replace("-", "").take(16)
-            val deferred = DirectInstallResultReceiver.register(sessionId, requestToken)
-            val intent = Intent(appContext, DirectInstallResultReceiver::class.java).apply {
-                action = DirectInstallResultReceiver.ACTION_INSTALL_RESULT
-                putExtra(DirectInstallResultReceiver.EXTRA_REQUEST_TOKEN, requestToken)
-                if (relaunchSelf) {
-                    putExtra(DirectInstallResultReceiver.EXTRA_RELAUNCH_SELF, true)
-                }
-            }
-            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-            val pendingIntent = PendingIntent.getBroadcast(appContext, sessionId, intent, pendingFlags)
-            return try {
-                onCommitStarted()
-                session.commit(pendingIntent.intentSender)
-                withTimeoutOrNull(timeoutMs) { deferred.await() }
-            } finally {
-                DirectInstallResultReceiver.unregister(sessionId, requestToken)
-                runCatching { pendingIntent.cancel() }
-            }
-        }
-
-        override fun close() {
-            session.close()
-        }
-    }
-
     data class InstallerState(
-        val shizukuInstalled: Boolean,
-        val shizukuRunning: Boolean,
-        val shizukuReady: Boolean,
-        val directInstallCapable: Boolean,
+        val localAdbReady: Boolean,
+        val transport: LocalAdbTransportKind,
+        val directPort: Int,
         val message: String
     )
 }

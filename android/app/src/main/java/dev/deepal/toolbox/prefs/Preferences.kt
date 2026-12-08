@@ -100,14 +100,15 @@ object BootPolicy {
 }
 
 object ToolboxPreferences {
-    const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
     const val DISPLAY = "display"
     const val BACKGROUND_PROTECTION = "background-protection"
     const val BOOT_START = "boot-start"
     const val BOOT_START_DEVICE = "boot-start-device"
     const val FORCE_LANDSCAPE = "force-landscape"
+    // 保留既有的自动缩放偏好文件名，保证从旧版本覆盖升级时无缝继承用户已保存的规则列表。
     const val AUTO_SCALE = "shizuku-auto-scale-v1"
     const val HUD_LYRICS = "hud-lyrics-v1"
+    const val LOCAL_ADB = "local-adb-v1"
     const val ONBOARDING = "onboarding-v1"
 
     fun display(context: Context): SharedPreferences = context.preferences(DISPLAY)
@@ -117,6 +118,7 @@ object ToolboxPreferences {
     fun landscape(context: Context): SharedPreferences = context.preferences(FORCE_LANDSCAPE)
     fun autoScale(context: Context): SharedPreferences = context.preferences(AUTO_SCALE)
     fun hudLyrics(context: Context): SharedPreferences = context.preferences(HUD_LYRICS)
+    fun localAdb(context: Context): SharedPreferences = context.preferences(LOCAL_ADB)
     fun onboarding(context: Context): SharedPreferences = context.preferences(ONBOARDING)
 
     fun isOnboardingCompleted(context: Context): Boolean = runCatching {
@@ -140,6 +142,7 @@ object ToolboxPreferences {
             FORCE_LANDSCAPE to landscape(context),
             AUTO_SCALE to autoScale(context),
             HUD_LYRICS to hudLyrics(context),
+            LOCAL_ADB to localAdb(context),
             MediaCardSettings.PREFS to context.preferences(MediaCardSettings.PREFS),
             SceneIslandSettings.PREFS to context.preferences(SceneIslandSettings.PREFS),
             AmbientRhythmSettings.PREFS to context.preferences(AmbientRhythmSettings.PREFS),

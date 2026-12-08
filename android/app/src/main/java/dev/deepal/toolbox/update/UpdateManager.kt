@@ -11,11 +11,8 @@ import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
-import dev.deepal.toolbox.installer.DirectInstallFailureException
-import dev.deepal.toolbox.installer.DirectInstallStatusPolicy
 import dev.deepal.toolbox.installer.InstallChannel
 import dev.deepal.toolbox.installer.InstallOutcome
-import dev.deepal.toolbox.installer.UpdateInstallMode
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -683,16 +680,16 @@ object UpdateManager {
     suspend fun installApk(
         context: Context,
         apkFile: File,
-        installMode: UpdateInstallMode = UpdatePreferences.getUpdateInstallMode(context),
         adbVerification: CharArray? = null,
         onStage: (String) -> Unit = {}
     ): Result<InstallOutcome> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
         val apkSize = if (apkFile.isFile) apkFile.length() else 0L
         ToolboxDiagnostics.event(
             "update",
             "install",
             DiagnosticResult.START,
-            "准备安装更新包；模式=${installMode.name}；手动密码=${adbVerification != null}；字节=$apkSize"
+            "准备安装更新包；手动密码=${adbVerification != null}；字节=$apkSize"
         )
         if (!apkFile.isFile || apkSize <= 0L) {
             adbVerification?.fill('\u0000')
@@ -701,65 +698,15 @@ object UpdateManager {
             return@withContext Result.failure(error)
         }
 
-        var shizukuFallbackReason: String? = null
         try {
-            if (installMode == UpdateInstallMode.AUTO && adbVerification == null) {
-                val state = ApkInstaller.state(context)
-                if (state.directInstallCapable) {
-                    onStage("下载完成，正在通过内置 Shizuku 安装器更新…")
-                    val shizukuResult = ApkInstaller.installFile(
-                        context = context,
-                        apkFile = apkFile,
-                        preferShizuku = true,
-                        allowSystemFallback = false,
-                        relaunchSelfOnSuccess = true,
-                        onStage = onStage
-                    )
-                    if (shizukuResult.isSuccess) {
-                        val outcome = shizukuResult.getOrThrow()
-                        ToolboxDiagnostics.event(
-                            "update",
-                            "install",
-                            DiagnosticResult.SUCCESS,
-                            UpdateInstallPolicy.formatOutcomeLogDetail(outcome)
-                        )
-                        return@withContext Result.success(outcome)
-                    }
-                    val shizukuError = shizukuResult.exceptionOrNull()
-                    if (shizukuError is CancellationException) throw shizukuError
-                    if (shizukuError is DirectInstallFailureException &&
-                        !DirectInstallStatusPolicy.shouldFallbackToSystemInstaller(shizukuError.kind)
-                    ) {
-                        ToolboxDiagnostics.eventChain("update", "install", "Shizuku 安装更新失败", shizukuError)
-                        return@withContext Result.failure(shizukuError)
-                    }
-                    shizukuFallbackReason = shizukuError?.message?.takeIf { it.isNotBlank() } ?: "Shizuku 直连失败"
-                    ToolboxDiagnostics.event(
-                        "update",
-                        "install_fallback",
-                        DiagnosticResult.FAILURE,
-                        "Shizuku 安装未完成（$shizukuFallbackReason），自动回退本机 ADB"
-                    )
-                } else {
-                    shizukuFallbackReason = state.message
-                    ToolboxDiagnostics.event(
-                        "update",
-                        "install_fallback",
-                        DiagnosticResult.FAILURE,
-                        "Shizuku 未就绪（${state.message}），直接回退本机 ADB"
-                    )
-                }
-            }
-
-            if (installMode == UpdateInstallMode.AUTO && adbVerification == null) {
-                onStage("Shizuku 不可用，正在自动回退本机 ADB 安装…")
-            } else if (adbVerification == null) {
+            if (adbVerification == null) {
                 onStage("正在通过本机 ADB 准备更新…")
             }
+            UpdatePreferences.markPendingSelfRelaunch(appContext)
 
             val adbAttempt = runCatching {
                 LocalAdbInstaller.install(
-                    context = context,
+                    context = appContext,
                     apkFile = apkFile,
                     verification = adbVerification,
                     relaunchSelfOnSuccess = true,
@@ -772,9 +719,7 @@ object UpdateManager {
                 val outcome = InstallOutcome(
                     channel = InstallChannel.LOCAL_ADB,
                     confirmedInstalled = true,
-                    message = adbResult.message,
-                    fallbackFromShizuku = (installMode == UpdateInstallMode.AUTO),
-                    fallbackReason = shizukuFallbackReason
+                    message = adbResult.message
                 )
                 ToolboxDiagnostics.event(
                     "update",
@@ -799,6 +744,7 @@ object UpdateManager {
                 return@withContext Result.failure(adbError)
             }
 
+            UpdatePreferences.consumePendingSelfRelaunch(appContext)
             val adbReason = adbError.message?.takeIf { it.isNotBlank() } ?: "本机 ADB 未就绪"
             ToolboxDiagnostics.event(
                 "update",
@@ -810,16 +756,13 @@ object UpdateManager {
             val systemResult = ApkInstaller.installFile(
                 context = context,
                 apkFile = apkFile,
-                preferShizuku = false,
+                preferLocalAdb = false,
                 onStage = onStage
             )
             return@withContext systemResult.map { rawOutcome ->
-                val combinedReason = listOfNotNull(shizukuFallbackReason, adbReason)
-                    .distinct()
-                    .joinToString("；")
                 rawOutcome.copy(
-                    fallbackFromShizuku = (installMode == UpdateInstallMode.AUTO),
-                    fallbackReason = combinedReason.ifBlank { adbReason }
+                    fallbackFromLocalAdb = true,
+                    fallbackReason = adbReason
                 )
             }.onSuccess { outcome ->
                 ToolboxDiagnostics.event(

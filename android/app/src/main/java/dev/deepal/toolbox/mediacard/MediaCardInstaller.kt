@@ -8,7 +8,6 @@ import dev.deepal.toolbox.installer.ApkInstaller
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -19,7 +18,7 @@ data class MediaCardInstallResult(
     val channel: String
 )
 
-/** [removed] 为 false 表示没有可用 Shizuku 通道，需要用户到应用详情页手动卸载。 */
+/** [removed] 为 false 表示没有可用本机 ADB 通道，需要用户到应用详情页手动卸载。 */
 data class MediaCardUninstallResult(
     val removed: Boolean,
     val channel: String
@@ -31,7 +30,7 @@ data class MediaCardUninstallResult(
  * 换槽位时旧桥必须先卸载：模板把 Provider authority 固定成 `dev.deepal.medicard.bridge`，
  * 两个同时安装会抢同一个 authority。卸载失败就中止，设置保持原样。
  *
- * 安装、卸载结果以 Shizuku 的通道为准：工具箱受包可见性限制，PackageManager 在装完的瞬间
+ * 安装、卸载结果以本机 ADB 通道为准：工具箱受包可见性限制，PackageManager 在装完的瞬间
  * 可能查不到目标槽位包，不能拿它判断成败。
  */
 object MediaCardInstaller {
@@ -85,14 +84,14 @@ object MediaCardInstaller {
                     onStage("正在卸载旧的卡片来源…")
                     val removed = uninstall(appContext, state.installedPackage, onStage).getOrThrow()
                     if (!removed.removed) {
-                        throw IllegalStateException("更换卡片来源前要先卸载旧的桥，请启动并授权 Shizuku。")
+                        throw IllegalStateException("更换卡片来源前要先卸载旧的桥，请确认本机 ADB 已就绪或到应用详情页手动卸载。")
                     }
                 }
                 onStage("正在安装到本机…")
                 val outcome = ApkInstaller.installFile(
                     context = appContext,
                     apkFile = outputFile,
-                    preferShizuku = true,
+                    preferLocalAdb = true,
                     onStage = onStage
                 ).getOrThrow()
                 val confirmed = outcome.confirmedInstalled
@@ -148,8 +147,8 @@ object MediaCardInstaller {
     }
 
     /**
-     * 卸载已装的卡片来源：有 Shizuku 时用 shell 身份 `pm uninstall --user 0`，确认消失后清设置；
-     * 没有 Shizuku 时返回 `removed = false`，由页面引导用户去应用详情页手动卸载。
+     * 卸载已装的卡片来源：本机 ADB 可用时用 shell 身份 `pm uninstall --user 0`，确认消失后清设置；
+     * 本机 ADB 不可用时返回 `removed = false`，由页面引导用户去应用详情页手动卸载。
      */
     suspend fun uninstall(
         context: Context,
@@ -163,18 +162,13 @@ object MediaCardInstaller {
         runCatching {
             if (target.isEmpty()) throw IllegalArgumentException("没有可卸载的卡片来源")
             onStage("正在卸载…")
-            val shizukuUid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
-            val shell = if (shizukuUid == 0 || shizukuUid == 2000) {
-                MediaCardPackageQuery.uninstall(appContext, target)
-            } else {
-                null
-            }
+            val shell = MediaCardPackageQuery.uninstall(appContext, target)
             if (shell == null) {
                 ToolboxDiagnostics.event(
                     MODULE,
                     "uninstall",
                     DiagnosticResult.FAILURE,
-                    "没有可用的 shell 卸载通道（Shizuku uid=$shizukuUid），改为在应用详情页手动卸载=$target"
+                    "本机 ADB 卸载通道未就绪，改为在应用详情页手动卸载=$target"
                 )
                 return@runCatching MediaCardUninstallResult(removed = false, channel = "pm")
             }
@@ -185,7 +179,7 @@ object MediaCardInstaller {
                 MODULE,
                 "uninstall",
                 if (gone) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-                "卡片来源=$target 通道=shizuku 退出码=${shell.exitCode} 已消失=$gone " +
+                "卡片来源=$target 通道=local_adb 退出码=${shell.exitCode} 已消失=$gone " +
                     "pmPath=${MediaCardInstallPolicy.shellLabel(shellPresent)} " +
                     "getPackageInfo=${if (info.isSuccess) "成功" else "未找到"}"
             )
@@ -200,7 +194,7 @@ object MediaCardInstaller {
             if (MediaCardSettings.enabled(appContext)) {
                 MediaCardService.stop(appContext)
             }
-            MediaCardUninstallResult(removed = true, channel = "shizuku")
+            MediaCardUninstallResult(removed = true, channel = "local_adb")
         }.onFailure { error ->
             ToolboxDiagnostics.eventChain(MODULE, "uninstall", "卸载卡片来源失败", error)
             MediaCardSettings.writeError(

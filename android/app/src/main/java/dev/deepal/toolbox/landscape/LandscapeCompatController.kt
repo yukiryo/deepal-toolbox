@@ -3,24 +3,17 @@ package dev.deepal.toolbox.landscape
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.ParcelFileDescriptor
+import dev.deepal.toolbox.adb.LocalAdbRuntime
+import dev.deepal.toolbox.adb.LocalAdbUnavailableException
+import dev.deepal.toolbox.adb.LocalShellSession
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import dev.deepal.toolbox.shizuku.ShizukuGateway
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import moe.shizuku.server.IRemoteProcess
-import moe.shizuku.server.IShizukuService
-import rikka.shizuku.Shizuku
-import java.io.InputStream
-import java.io.InputStreamReader
-import java.nio.charset.StandardCharsets
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.TimeoutException
 
 data class LandscapeSyncResult(
     val ok: Boolean,
@@ -49,7 +42,7 @@ data class LandscapePruneResult(
 enum class BootReconcileOutcome {
     NOT_NEEDED,
     UNSUPPORTED,
-    WAITING_SHIZUKU,
+    WAITING_LOCAL_ADB,
     COMPLETED,
     FAILED
 }
@@ -60,7 +53,7 @@ data class BootReconcileResult(
 )
 
 /**
- * 基于 Shizuku 的 Android 14+ 系统级按包横屏协调器。
+ * 基于本机 ADB 的 Android 14+ 系统级按包横屏协调器。
  *
  * 通过 `am compat enable/disable/reset` 与 `dumpsys platform_compat` 精准管理所选应用，
  * 不启动前台常驻服务，不修改系统全局旋转或显示配置，也不强杀目标应用。
@@ -162,16 +155,16 @@ object LandscapeCompatController {
                 )
             }
 
-            val shizuku = ShizukuGateway.state(appContext)
-            if (!shizuku.running || !shizuku.granted || shizuku.preV11) {
+            val adbStatus = LocalAdbRuntime.probe(appContext)
+            if (!adbStatus.ready) {
                 if (effectiveEnabled && !prefs.getBoolean("desiredEnabled", false) && plan.toApply.isNotEmpty()) {
-                    // 用户首次点击开启时若 Shizuku 未就绪，拒绝开启并保留列表，避免假成功
+                    // 用户首次点击开启时若本机 ADB 未就绪，拒绝开启并保留列表，避免假成功
                     ToolboxPreferences.setLandscapeEnabled(appContext, false)
                     ToolboxDiagnostics.event(
                         MODULE,
                         "sync",
                         DiagnosticResult.FAILURE,
-                        "Shizuku 未就绪，未开启横屏兼容；状态=${shizuku.message}"
+                        "本机 ADB 未就绪，未开启横屏兼容；状态=${adbStatus.transport.name}"
                     )
                     return@withLock LandscapeSyncResult(
                         ok = false,
@@ -181,11 +174,11 @@ object LandscapeCompatController {
                         readbacks = emptyMap(),
                         appliedCount = 0,
                         resetCount = 0,
-                        message = shizuku.message
+                        message = adbStatus.message
                     )
                 }
 
-                // 已启用下修改列表或用户停用但 Shizuku 暂离线：落盘配置并将移出项记为待精准还原
+                // 已启用下修改列表或用户停用但本机 ADB 暂离线：落盘配置并将移出项记为待精准还原
                 ToolboxPreferences.setLandscapeEnabled(appContext, effectiveEnabled)
                 val now = System.currentTimeMillis()
                 val updatedMap = LinkedHashMap<String, LandscapeSyncPolicy.LandscapeLedgerEntry>().apply {
@@ -200,7 +193,7 @@ object LandscapeCompatController {
                     MODULE,
                     "sync",
                     DiagnosticResult.START,
-                    "已保存本地配置（Shizuku 离线待同步）；启用=$effectiveEnabled；列表=${keptSelected.size}；待还原=${plan.toReset.size}"
+                    "已保存本地配置（本机 ADB 离线待同步）；启用=$effectiveEnabled；列表=${keptSelected.size}；待还原=${plan.toReset.size}"
                 )
                 return@withLock LandscapeSyncResult(
                     ok = true,
@@ -210,7 +203,7 @@ object LandscapeCompatController {
                     readbacks = emptyMap(),
                     appliedCount = 0,
                     resetCount = 0,
-                    message = "已保存变更；${shizuku.message}，就绪后将自动同步并精准还原。"
+                    message = "已保存变更；${adbStatus.message}，就绪后将自动同步并精准还原。"
                 )
             }
 
@@ -221,41 +214,59 @@ object LandscapeCompatController {
 
             var resetOkPackages = 0
             var resetFailPackages = 0
-            for (entry in plan.toReset) {
-                val (ok, _) = executePackageReset(appContext, entry, ledgerMap)
-                if (ok) resetOkPackages++ else resetFailPackages++
-            }
-
             var applyOkPackages = 0
             var applyFailPackages = 0
-            for (app in plan.toApply) {
-                val (ok, _) = executePackageApply(app, ledgerMap)
-                if (ok) applyOkPackages++ else applyFailPackages++
+            var readbacks: Map<String, LandscapeDumpParser.PackageReadback> = emptyMap()
+            var sessionError: Throwable? = null
+            try {
+                LocalAdbRuntime.runSession(appContext) { session ->
+                    for (entry in plan.toReset) {
+                        val (ok, _) = executePackageReset(appContext, session, entry, ledgerMap)
+                        if (ok) resetOkPackages++ else resetFailPackages++
+                    }
+                    for (app in plan.toApply) {
+                        val (ok, _) = executePackageApply(appContext, session, app, ledgerMap)
+                        if (ok) applyOkPackages++ else applyFailPackages++
+                    }
+                    val readbackTargets = LinkedHashSet<String>().apply {
+                        keptSelected.forEach { add(it.packageName) }
+                        plan.toReset.forEach { add(it.packageName) }
+                        ledgerMap.keys.forEach { add(it) }
+                    }
+                    if (readbackTargets.isNotEmpty()) {
+                        readbacks = readSystemStateInternal(session, readbackTargets).readbacks
+                    }
+                }
+            } catch (error: Throwable) {
+                sessionError = error
+                ToolboxDiagnostics.eventChain(MODULE, "sync", "本机 ADB 执行横屏同步中断", error)
+                val now = System.currentTimeMillis()
+                plan.toReset.forEach { entry ->
+                    if (ledgerMap.containsKey(entry.packageName)) {
+                        ledgerMap[entry.packageName] = entry.copy(
+                            status = LandscapeSyncPolicy.LedgerStatus.PENDING_RESET,
+                            updatedAtMs = now
+                        )
+                    }
+                }
             }
 
             val finalLedger = ledgerMap.values.toList()
             ToolboxPreferences.writeLandscapeLedger(appContext, finalLedger)
 
-            val readbackTargets = LinkedHashSet<String>().apply {
-                keptSelected.forEach { add(it.packageName) }
-                plan.toReset.forEach { add(it.packageName) }
-                finalLedger.forEach { add(it.packageName) }
-            }
-            val readbacks = if (readbackTargets.isEmpty()) {
-                emptyMap()
+            val allSucceeded = sessionError == null && resetFailPackages == 0 && applyFailPackages == 0
+            val message = if (sessionError != null) {
+                "本机 ADB 会话中断（${sessionError.message ?: sessionError.javaClass.simpleName}），已保存台账待就绪后同步。"
             } else {
-                readSystemStateInternal(readbackTargets).readbacks
+                buildSyncMessage(
+                    enabled = effectiveEnabled,
+                    applyOk = applyOkPackages,
+                    applyFail = applyFailPackages,
+                    resetOk = resetOkPackages,
+                    resetFail = resetFailPackages,
+                    pendingCount = finalLedger.count { it.status == LandscapeSyncPolicy.LedgerStatus.PENDING_RESET }
+                )
             }
-
-            val allSucceeded = resetFailPackages == 0 && applyFailPackages == 0
-            val message = buildSyncMessage(
-                enabled = effectiveEnabled,
-                applyOk = applyOkPackages,
-                applyFail = applyFailPackages,
-                resetOk = resetOkPackages,
-                resetFail = resetFailPackages,
-                pendingCount = finalLedger.count { it.status == LandscapeSyncPolicy.LedgerStatus.PENDING_RESET }
-            )
             ToolboxDiagnostics.event(
                 MODULE,
                 "sync",
@@ -328,8 +339,8 @@ object LandscapeCompatController {
                 )
             }
 
-            val shizuku = ShizukuGateway.state(appContext)
-            if (!shizuku.running || !shizuku.granted || shizuku.preV11) {
+            val adbStatus = LocalAdbRuntime.probe(appContext)
+            if (!adbStatus.ready) {
                 val queued = mergedTargets.values.map {
                     it.copy(status = LandscapeSyncPolicy.LedgerStatus.PENDING_RESET, updatedAtMs = now)
                 }
@@ -338,7 +349,7 @@ object LandscapeCompatController {
                     MODULE,
                     "reset_all",
                     DiagnosticResult.FAILURE,
-                    "Shizuku 未就绪，已登记 ${queued.size} 项待自动精准还原；状态=${shizuku.message}"
+                    "本机 ADB 未就绪，已登记 ${queued.size} 项待自动精准还原；状态=${adbStatus.transport.name}"
                 )
                 return@withLock LandscapeSyncResult(
                     ok = false,
@@ -348,21 +359,38 @@ object LandscapeCompatController {
                     readbacks = emptyMap(),
                     appliedCount = 0,
                     resetCount = 0,
-                    message = "${shizuku.message}，已保留台账待就绪后自动精准还原。"
+                    message = "${adbStatus.message}，已保留台账待就绪后自动精准还原。"
                 )
             }
 
             val ledgerMap = LinkedHashMap(mergedTargets)
             var resetOk = 0
             var resetFail = 0
-            for (entry in mergedTargets.values) {
-                val (ok, _) = executePackageReset(appContext, entry, ledgerMap)
-                if (ok) resetOk++ else resetFail++
+            var readbacks: Map<String, LandscapeDumpParser.PackageReadback> = emptyMap()
+            var sessionError: Throwable? = null
+            try {
+                LocalAdbRuntime.runSession(appContext) { session ->
+                    for (entry in mergedTargets.values) {
+                        val (ok, _) = executePackageReset(appContext, session, entry, ledgerMap)
+                        if (ok) resetOk++ else resetFail++
+                    }
+                    readbacks = readSystemStateInternal(session, mergedTargets.keys).readbacks
+                }
+            } catch (error: Throwable) {
+                sessionError = error
+                ToolboxDiagnostics.eventChain(MODULE, "reset_all", "本机 ADB 精准还原中断", error)
+                mergedTargets.values.forEach { entry ->
+                    if (ledgerMap.containsKey(entry.packageName)) {
+                        ledgerMap[entry.packageName] = entry.copy(
+                            status = LandscapeSyncPolicy.LedgerStatus.PENDING_RESET,
+                            updatedAtMs = now
+                        )
+                    }
+                }
             }
             val finalLedger = ledgerMap.values.toList()
             ToolboxPreferences.writeLandscapeLedger(appContext, finalLedger)
-            val readbacks = readSystemStateInternal(mergedTargets.keys).readbacks
-            val okAll = resetFail == 0 && finalLedger.isEmpty()
+            val okAll = sessionError == null && resetFail == 0 && finalLedger.isEmpty()
             ToolboxDiagnostics.event(
                 MODULE,
                 "reset_all",
@@ -377,10 +405,13 @@ object LandscapeCompatController {
                 readbacks = readbacks,
                 appliedCount = 0,
                 resetCount = resetOk,
-                message = if (okAll) {
-                    "已精准还原全部 $resetOk 个应用，台账已清空。"
-                } else {
-                    "已还原 $resetOk 个应用，仍有 ${finalLedger.size} 个失败保留在台账。"
+                message = when {
+                    sessionError != null ->
+                        "本机 ADB 会话中断（${sessionError.message ?: sessionError.javaClass.simpleName}），仍有 ${finalLedger.size} 个保留在台账。"
+                    okAll ->
+                        "已精准还原全部 $resetOk 个应用，台账已清空。"
+                    else ->
+                        "已还原 $resetOk 个应用，仍有 ${finalLedger.size} 个失败保留在台账。"
                 }
             )
         }
@@ -399,12 +430,19 @@ object LandscapeCompatController {
         if (!isPlatformSupported()) {
             return@withContext LandscapeReadbackResult(false, emptyMap(), "需要 Android 14 及以上系统。")
         }
-        val shizuku = ShizukuGateway.state(appContext)
-        if (!shizuku.running || !shizuku.granted || shizuku.preV11) {
-            return@withContext LandscapeReadbackResult(false, emptyMap(), shizuku.message)
+        val adbStatus = LocalAdbRuntime.probe(appContext)
+        if (!adbStatus.ready) {
+            return@withContext LandscapeReadbackResult(false, emptyMap(), adbStatus.message)
         }
         mutex.withLock {
-            readSystemStateInternal(targets)
+            runCatching {
+                LocalAdbRuntime.runSession(appContext) { session ->
+                    readSystemStateInternal(session, targets)
+                }
+            }.getOrElse { error ->
+                ToolboxDiagnostics.eventChain(MODULE, "readback", "本机 ADB 回读失败", error)
+                LandscapeReadbackResult(false, emptyMap(), error.message ?: "回读系统状态失败。")
+            }
         }
     }
 
@@ -443,18 +481,27 @@ object LandscapeCompatController {
             }
             var pendingQueued = false
             if (staleLedgerEntries.isNotEmpty()) {
-                val shizuku = ShizukuGateway.state(appContext)
-                if (isPlatformSupported() && shizuku.running && shizuku.granted && !shizuku.preV11) {
-                    for (entry in staleLedgerEntries) {
-                        executePackageReset(appContext, entry, ledgerMap)
-                    }
-                } else {
+                val adbStatus = LocalAdbRuntime.probe(appContext)
+                var doneBySession = false
+                if (isPlatformSupported() && adbStatus.ready) {
+                    doneBySession = runCatching {
+                        LocalAdbRuntime.runSession(appContext) { session ->
+                            for (entry in staleLedgerEntries) {
+                                executePackageReset(appContext, session, entry, ledgerMap)
+                            }
+                        }
+                        true
+                    }.onFailure { error ->
+                        ToolboxDiagnostics.eventChain(MODULE, "prune_uninstalled", "本机 ADB 清理卸载项中断", error)
+                    }.getOrDefault(false)
+                }
+                if (!doneBySession) {
                     val now = System.currentTimeMillis()
                     for (entry in staleLedgerEntries) {
-                        // 对确认已不在本机的包可直接移出台账；若只是列表变化等待 Shizuku 则入队 PENDING_RESET
+                        // 对确认已不在本机的包可直接移出台账；若仍在机则等待本机 ADB 就绪时精准还原
                         if (!isPackageInstalled(appContext, entry.packageName)) {
                             ledgerMap.remove(entry.packageName)
-                        } else {
+                        } else if (ledgerMap.containsKey(entry.packageName)) {
                             ledgerMap[entry.packageName] = entry.copy(
                                 status = LandscapeSyncPolicy.LedgerStatus.PENDING_RESET,
                                 updatedAtMs = now
@@ -527,86 +574,98 @@ object LandscapeCompatController {
                 return@withLock BootReconcileResult(BootReconcileOutcome.UNSUPPORTED, "系统低于 Android 14，跳过")
             }
 
-            val shizuku = ShizukuGateway.state(appContext)
-            if (!shizuku.running || !shizuku.granted || shizuku.preV11) {
-                return@withLock BootReconcileResult(BootReconcileOutcome.WAITING_SHIZUKU, shizuku.message)
+            val adbStatus = LocalAdbRuntime.probe(appContext)
+            if (!adbStatus.ready) {
+                return@withLock BootReconcileResult(BootReconcileOutcome.WAITING_LOCAL_ADB, adbStatus.message)
             }
 
             val inspectTargets = LinkedHashSet<String>().apply {
                 keptSelected.forEach { add(it.packageName) }
                 ledgerMap.keys.forEach { add(it) }
             }
-            val initialReadback = readSystemStateInternal(inspectTargets)
-            if (!initialReadback.ok) {
-                ToolboxDiagnostics.event(MODULE, "boot_reconcile", DiagnosticResult.FAILURE, "开机回读失败：${initialReadback.message}")
-                return@withLock BootReconcileResult(BootReconcileOutcome.FAILED, initialReadback.message)
-            }
-
-            var resetOk = 0
-            var resetFail = 0
-            val toResetEntries = if (desiredEnabled && keptSelected.isNotEmpty()) {
-                ledgerMap.values.filter { it.packageName !in selectedSet }
-            } else {
-                ledgerMap.values.toList()
-            }
-            for (entry in toResetEntries) {
-                val rb = initialReadback.readbacks[entry.packageName]
-                if (rb != null && rb.isClean) {
-                    ledgerMap.remove(entry.packageName)
-                    resetOk++
-                } else {
-                    val (ok, _) = executePackageReset(appContext, entry, ledgerMap)
-                    if (ok) resetOk++ else resetFail++
-                }
-            }
-
-            var applyOk = 0
-            var applyFail = 0
-            if (desiredEnabled && keptSelected.isNotEmpty()) {
-                val now = System.currentTimeMillis()
-                for (app in keptSelected) {
-                    val rb = initialReadback.readbacks[app.packageName]
-                    if (rb != null && rb.isFullyApplied) {
-                        ledgerMap[app.packageName] = LandscapeSyncPolicy.LandscapeLedgerEntry(
-                            packageName = app.packageName,
-                            label = app.label,
-                            status = LandscapeSyncPolicy.LedgerStatus.APPLIED,
-                            updatedAtMs = now
-                        )
-                        continue
+            try {
+                LocalAdbRuntime.runSession(appContext) { session ->
+                    val initialReadback = readSystemStateInternal(session, inspectTargets)
+                    if (!initialReadback.ok) {
+                        ToolboxDiagnostics.event(MODULE, "boot_reconcile", DiagnosticResult.FAILURE, "开机回读失败：${initialReadback.message}")
+                        return@runSession BootReconcileResult(BootReconcileOutcome.FAILED, initialReadback.message)
                     }
-                    val (ok, _) = executePackageApply(app, ledgerMap)
-                    if (ok) applyOk++ else applyFail++
-                }
-            }
 
-            ToolboxPreferences.writeLandscapeLedger(appContext, ledgerMap.values.toList())
-            val summary = "横屏开机校对完成：补写=$applyOk(失败=$applyFail)，清理=$resetOk(失败=$resetFail)"
-            ToolboxDiagnostics.event(
-                MODULE,
-                "boot_reconcile",
-                if (applyFail == 0 && resetFail == 0) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-                summary
-            )
-            BootReconcileResult(
-                outcome = if (applyFail == 0 && resetFail == 0) BootReconcileOutcome.COMPLETED else BootReconcileOutcome.FAILED,
-                message = summary
-            )
+                    var resetOk = 0
+                    var resetFail = 0
+                    val toResetEntries = if (desiredEnabled && keptSelected.isNotEmpty()) {
+                        ledgerMap.values.filter { it.packageName !in selectedSet }
+                    } else {
+                        ledgerMap.values.toList()
+                    }
+                    for (entry in toResetEntries) {
+                        val rb = initialReadback.readbacks[entry.packageName]
+                        if (rb != null && rb.isClean) {
+                            ledgerMap.remove(entry.packageName)
+                            resetOk++
+                        } else {
+                            val (ok, _) = executePackageReset(appContext, session, entry, ledgerMap)
+                            if (ok) resetOk++ else resetFail++
+                        }
+                    }
+
+                    var applyOk = 0
+                    var applyFail = 0
+                    if (desiredEnabled && keptSelected.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        for (app in keptSelected) {
+                            val rb = initialReadback.readbacks[app.packageName]
+                            if (rb != null && rb.isFullyApplied) {
+                                ledgerMap[app.packageName] = LandscapeSyncPolicy.LandscapeLedgerEntry(
+                                    packageName = app.packageName,
+                                    label = app.label,
+                                    status = LandscapeSyncPolicy.LedgerStatus.APPLIED,
+                                    updatedAtMs = now
+                                )
+                                continue
+                            }
+                            val (ok, _) = executePackageApply(appContext, session, app, ledgerMap)
+                            if (ok) applyOk++ else applyFail++
+                        }
+                    }
+
+                    ToolboxPreferences.writeLandscapeLedger(appContext, ledgerMap.values.toList())
+                    val summary = "横屏开机校对完成：补写=$applyOk(失败=$applyFail)，清理=$resetOk(失败=$resetFail)"
+                    ToolboxDiagnostics.event(
+                        MODULE,
+                        "boot_reconcile",
+                        if (applyFail == 0 && resetFail == 0) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                        summary
+                    )
+                    BootReconcileResult(
+                        outcome = if (applyFail == 0 && resetFail == 0) BootReconcileOutcome.COMPLETED else BootReconcileOutcome.FAILED,
+                        message = summary
+                    )
+                }
+            } catch (unavailable: LocalAdbUnavailableException) {
+                BootReconcileResult(BootReconcileOutcome.WAITING_LOCAL_ADB, unavailable.message ?: "本机 ADB 未就绪")
+            } catch (error: Throwable) {
+                ToolboxPreferences.writeLandscapeLedger(appContext, ledgerMap.values.toList())
+                ToolboxDiagnostics.eventChain(MODULE, "boot_reconcile", "本机 ADB 开机校对异常", error)
+                BootReconcileResult(BootReconcileOutcome.FAILED, error.message ?: "开机校对异常")
+            }
         }
     }
 
     private fun executePackageApply(
+        context: Context,
+        session: LocalShellSession,
         app: LandscapeApp,
         ledgerMap: MutableMap<String, LandscapeSyncPolicy.LandscapeLedgerEntry>
     ): Pair<Boolean, Int> {
-        val commands = runCatching { LandscapeCompatRules.enableCommands(app.packageName) }
+        val commands = runCatching { LandscapeCompatRules.enableCommands(app.packageName, context.packageName) }
             .getOrElse { error ->
                 ToolboxDiagnostics.eventChain(MODULE, "apply_pkg", "生成横屏写入命令失败", error)
                 return false to 0
             }
         var succeeded = 0
         for (argv in commands) {
-            val res = runShizukuCommand(argv, dumpTargets = emptySet())
+            val res = runLocalCommand(session, argv, dumpTargets = emptySet())
             if (res.exitCode == 0 && !res.timedOut) {
                 succeeded++
             } else {
@@ -629,17 +688,18 @@ object LandscapeCompatController {
 
     private fun executePackageReset(
         context: Context,
+        session: LocalShellSession,
         entry: LandscapeSyncPolicy.LandscapeLedgerEntry,
         ledgerMap: MutableMap<String, LandscapeSyncPolicy.LandscapeLedgerEntry>
     ): Pair<Boolean, Int> {
-        val commands = runCatching { LandscapeCompatRules.resetCommands(entry.packageName) }
+        val commands = runCatching { LandscapeCompatRules.resetCommands(entry.packageName, context.packageName) }
             .getOrElse { error ->
                 ToolboxDiagnostics.eventChain(MODULE, "reset_pkg", "生成精准还原命令失败", error)
                 return false to 0
             }
         var succeeded = 0
         for (argv in commands) {
-            val res = runShizukuCommand(argv, dumpTargets = emptySet())
+            val res = runLocalCommand(session, argv, dumpTargets = emptySet())
             if (res.exitCode == 0 && !res.timedOut) {
                 succeeded++
             } else {
@@ -667,8 +727,11 @@ object LandscapeCompatController {
         return ok to succeeded
     }
 
-    private fun readSystemStateInternal(targets: Set<String>): LandscapeReadbackResult {
-        val res = runShizukuCommand(LandscapeCompatRules.DUMP_COMMAND, dumpTargets = targets)
+    private fun readSystemStateInternal(
+        session: LocalShellSession,
+        targets: Set<String>
+    ): LandscapeReadbackResult {
+        val res = runLocalCommand(session, LandscapeCompatRules.DUMP_COMMAND, dumpTargets = targets)
         if (res.exitCode != 0 || res.timedOut) {
             val detail = "dumpsys platform_compat 失败；exit=${res.exitCode}；timeout=${res.timedOut}；err=${res.stderr.take(160)}"
             ToolboxDiagnostics.event(MODULE, "readback", DiagnosticResult.FAILURE, detail)
@@ -694,127 +757,45 @@ object LandscapeCompatController {
         val readerError: Throwable? = null
     )
 
-    private fun runShizukuCommand(
+    private fun runLocalCommand(
+        session: LocalShellSession,
         argv: List<String>,
         dumpTargets: Set<String>
     ): CommandResult {
-        var process: IRemoteProcess? = null
+        val command = argv.joinToString(" ") { shellQuote(it) }
+        val timeoutMs = (COMMAND_TIMEOUT_SECONDS * 1_000L).toInt()
         return try {
-            val binder = Shizuku.getBinder()
-            val service = IShizukuService.Stub.asInterface(binder)
-                ?: return CommandResult(-1, "", "Shizuku binder 不可用", false)
-            process = service.newProcess(argv.toTypedArray(), null, null)
-                ?: return CommandResult(-1, "", "Shizuku 未创建子进程", false)
-
-            val stdoutDescriptor = process.inputStream
-            val stderrDescriptor = process.errorStream
-            val latch = CountDownLatch(2)
-            val stdoutRef = AtomicReference("")
-            val stderrRef = AtomicReference("")
-            val readbackRef = AtomicReference<Map<String, LandscapeDumpParser.PackageReadback>>(emptyMap())
-            val readerErrRef = AtomicReference<Throwable?>()
-
-            val outThread = Thread {
-                try {
-                    ParcelFileDescriptor.AutoCloseInputStream(stdoutDescriptor).use { stream ->
-                        if (dumpTargets.isNotEmpty()) {
-                            val filter = drainDump(stream, dumpTargets)
-                            readbackRef.set(filter.results())
-                        } else {
-                            stdoutRef.set(readUtf8Bounded(stream, MAX_STDOUT_CHARS))
-                        }
-                    }
-                } catch (t: Throwable) {
-                    readerErrRef.compareAndSet(null, t)
-                } finally {
-                    latch.countDown()
+            if (dumpTargets.isNotEmpty()) {
+                val filter = LandscapeDumpParser.MultiPackageDumpFilter(dumpTargets)
+                val exitCode = session.stream(command, timeoutMs = timeoutMs.coerceAtLeast(15_000)) { line ->
+                    filter.accept(if (line.length > MAX_DUMP_LINE_CHARS) line.take(MAX_DUMP_LINE_CHARS) else line)
                 }
-            }.apply {
-                name = "landscape-stdout"
-                isDaemon = true
-            }
-
-            val errThread = Thread {
-                try {
-                    ParcelFileDescriptor.AutoCloseInputStream(stderrDescriptor).use { stream ->
-                        stderrRef.set(readUtf8Bounded(stream, MAX_STDERR_CHARS))
-                    }
-                } catch (t: Throwable) {
-                    readerErrRef.compareAndSet(null, t)
-                } finally {
-                    latch.countDown()
-                }
-            }.apply {
-                name = "landscape-stderr"
-                isDaemon = true
-            }
-
-            // 两个读线程必须在 waitForTimeout 之前启动，避免管道满导致子进程死锁
-            outThread.start()
-            errThread.start()
-
-            val finished = process.waitForTimeout(COMMAND_TIMEOUT_SECONDS, "SECONDS")
-            if (!finished) {
-                runCatching { process.destroy() }
-            }
-            latch.await(2L, TimeUnit.SECONDS)
-            val timedOut = !finished
-            val exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1
-            CommandResult(
-                exitCode = exitCode,
-                stdout = stdoutRef.get(),
-                stderr = stderrRef.get(),
-                timedOut = timedOut,
-                readbacks = readbackRef.get(),
-                readerError = readerErrRef.get()
-            )
-        } catch (t: Throwable) {
-            runCatching { process?.destroy() }
-            ToolboxDiagnostics.eventChain(MODULE, "command_error", "Shizuku 命令执行异常", t)
-            CommandResult(-1, "", t.javaClass.simpleName, false, readerError = t)
-        }
-    }
-
-    private fun readUtf8Bounded(input: InputStream, maxChars: Int): String {
-        val reader = InputStreamReader(input, StandardCharsets.UTF_8)
-        val out = StringBuilder(minOf(maxChars, 1024))
-        val buf = CharArray(1024)
-        var read: Int
-        while (reader.read(buf).also { read = it } != -1) {
-            val remaining = maxChars - out.length
-            if (remaining > 0) {
-                out.append(buf, 0, minOf(read, remaining))
-            }
-        }
-        return out.toString()
-    }
-
-    private fun drainDump(input: InputStream, targets: Set<String>): LandscapeDumpParser.MultiPackageDumpFilter {
-        val filter = LandscapeDumpParser.MultiPackageDumpFilter(targets)
-        val reader = InputStreamReader(input, StandardCharsets.UTF_8)
-        val line = StringBuilder(512)
-        var overlong = false
-        var chVal: Int
-        while (reader.read().also { chVal = it } != -1) {
-            val ch = chVal.toChar()
-            if (ch == '\n') {
-                filter.accept(line.toString())
-                line.setLength(0)
-                overlong = false
-                continue
-            }
-            if (ch == '\r') continue
-            if (line.length < MAX_DUMP_LINE_CHARS) {
-                line.append(ch)
+                CommandResult(
+                    exitCode = exitCode,
+                    stdout = "",
+                    stderr = "",
+                    timedOut = false,
+                    readbacks = filter.results()
+                )
             } else {
-                overlong = true
+                val res = session.exec(command, timeoutMs = timeoutMs)
+                CommandResult(
+                    exitCode = res.exitCode,
+                    stdout = res.stdout.take(MAX_STDOUT_CHARS),
+                    stderr = res.stderr.take(MAX_STDERR_CHARS),
+                    timedOut = false
+                )
             }
+        } catch (timeout: TimeoutException) {
+            throw timeout
+        } catch (t: Throwable) {
+            ToolboxDiagnostics.eventChain(MODULE, "command_error", "本机 ADB 命令执行异常", t)
+            throw t
         }
-        if (line.isNotEmpty() || overlong) {
-            filter.accept(line.toString())
-        }
-        return filter
     }
+
+    private fun shellQuote(arg: String): String =
+        "'" + arg.replace("'", "'\"'\"'") + "'"
 
     private fun isPackageInstalled(context: Context, packageName: String): Boolean =
         runCatching { context.packageManager.getApplicationInfo(packageName, 0) }.isSuccess

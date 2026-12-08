@@ -23,8 +23,9 @@ android {
         applicationId = "dev.deepal.toolbox"
         minSdk = 26
         targetSdk = 36
-        versionCode = 77
-        versionName = "1.4.0"
+        versionCode = 78
+        versionName = "2.0.0-alpha.1"
+        manifestPlaceholders["appLabel"] = "深蓝L06工具箱"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -48,6 +49,14 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+        }
+        create("lab") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".lab"
+            versionNameSuffix = "-lab"
+            isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
+            manifestPlaceholders["appLabel"] = "深蓝L06工具箱(实验)"
         }
         release {
             isMinifyEnabled = false
@@ -84,10 +93,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    implementation(files("../deps/shizuku/api-13.1.5.aar"))
-    implementation(files("../deps/shizuku/provider-13.1.5.aar"))
-    implementation(files("../deps/shizuku/aidl-13.1.5.aar"))
-    implementation(files("../deps/shizuku/shared-13.1.5.aar"))
     implementation(files("../deps/hiddenapibypass/hiddenapibypass-6.1.aar"))
 
     testImplementation("junit:junit:4.13.2")

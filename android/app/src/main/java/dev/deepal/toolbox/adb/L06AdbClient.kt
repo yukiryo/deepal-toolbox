@@ -170,7 +170,9 @@ internal class AdbHostIdentity(private val privateEncoded: ByteArray, private va
             0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14
         )
 
-        fun load(directory: File): AdbHostIdentity {
+        private val loadLock = Any()
+
+        fun load(directory: File): AdbHostIdentity = synchronized(loadLock) {
             directory.mkdirs()
             val privateFile = File(directory, "identity.pk8")
             val publicFile = File(directory, "identity.der")
@@ -183,7 +185,7 @@ internal class AdbHostIdentity(private val privateEncoded: ByteArray, private va
                 publicFile.writeBytes(pair.public.encoded)
             }
             val privateEncoded = privateFile.readBytes()
-            return AdbHostIdentity(privateEncoded, factory.generatePublic(X509EncodedKeySpec(publicFile.readBytes())) as RSAPublicKey)
+            AdbHostIdentity(privateEncoded, factory.generatePublic(X509EncodedKeySpec(publicFile.readBytes())) as RSAPublicKey)
         }
     }
 }
@@ -442,6 +444,167 @@ internal class L06AdbClient(
         }
     }
 
+    fun authorizeShell(
+        verification: CharArray? = null,
+        autoSubmitDefaultOnPrompt: Boolean = true
+    ): Int {
+        check(connected && !closed) { "请先连接本机 ADB。" }
+        authorizedShellChannel?.let {
+            verification?.fill('\u0000')
+            return it
+        }
+        val shell = pendingVerificationChannel ?: openChannel("shell:")
+        val retryVerification = verification?.copyOf()
+        var success = false
+        try {
+            val promptText = readQuiet(shell, 350, stopOnPasswordPrompt = true)
+            if (!autoSubmitDefaultOnPrompt && AdbPasswordPrompt.isPrompt(promptText) && verification == null) {
+                pendingVerificationPromptObserved = true
+                pendingVerificationChannel = shell
+                throw AdbVerificationRequiredException(promptObserved = true)
+            }
+            val shellPort = createShellAuthPort(shell, "设备连接已失效，未执行命令。")
+            val maxAuthAttempts = if (autoSubmitDefaultOnPrompt) 2 else 1
+            for (attempt in 1..maxAuthAttempts) {
+                val promptObservedBeforeAttempt = pendingVerificationPromptObserved || AdbPasswordPrompt.isPrompt(promptText)
+                val attemptVerification = if (attempt == 1) verification else retryVerification
+                try {
+                    L06AuthorizationGate(defaultVerification).authorize(
+                        promptText = promptText,
+                        selectedDevice = selected(),
+                        connectedSession = connected,
+                        selectedSessionId = sessionId,
+                        currentSessionId = currentSession(),
+                        port = shellPort,
+                        previousPromptObserved = pendingVerificationPromptObserved,
+                        suppliedVerification = attemptVerification
+                    )
+                    pendingVerificationPromptObserved = false
+                    pendingVerificationChannel = null
+                    authorizedShellChannel = shell
+                    success = true
+                    return shell
+                } catch (error: AdbVerificationRequiredException) {
+                    pendingVerificationPromptObserved = error.promptObserved || pendingVerificationPromptObserved
+                    pendingVerificationChannel = shell
+                    authorizedShellChannel = null
+                    val canRetryDelayedPrompt = autoSubmitDefaultOnPrompt &&
+                        attempt == 1 &&
+                        !promptObservedBeforeAttempt &&
+                        error.promptObserved
+                    if (!canRetryDelayedPrompt) throw error
+                } catch (error: AdbVerificationRejectedException) {
+                    pendingVerificationChannel = shell
+                    authorizedShellChannel = null
+                    throw error
+                }
+            }
+            throw AdbVerificationRequiredException(promptObserved = pendingVerificationPromptObserved)
+        } finally {
+            retryVerification?.fill('\u0000')
+            verification?.fill('\u0000')
+            if (!success && authorizedShellChannel != shell && pendingVerificationChannel != shell) {
+                runCatching { closeChannel(shell) }
+            }
+        }
+    }
+
+    fun execShell(
+        shellCommand: String,
+        timeoutMs: Int = 15_000,
+        verification: CharArray? = null,
+        autoSubmitDefaultOnPrompt: Boolean = true
+    ): LocalShellResult {
+        val output = StringBuilder()
+        val exitCode = streamShell(
+            shellCommand = shellCommand,
+            timeoutMs = timeoutMs,
+            verification = verification,
+            autoSubmitDefaultOnPrompt = autoSubmitDefaultOnPrompt
+        ) { line ->
+            if (output.isNotEmpty()) output.append('\n')
+            output.append(line)
+        }
+        return LocalShellResult(
+            exitCode = exitCode,
+            stdout = output.toString().trimEnd('\n'),
+            transport = LocalAdbTransportKind.DIRECT_5555
+        )
+    }
+
+    fun streamShell(
+        shellCommand: String,
+        timeoutMs: Int = 20_000,
+        verification: CharArray? = null,
+        autoSubmitDefaultOnPrompt: Boolean = true,
+        onLine: (String) -> Unit
+    ): Int {
+        val shell = authorizeShell(verification, autoSubmitDefaultOnPrompt)
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val startMarker = "__DEEPAL_S_$token"
+        val endMarker = "__DEEPAL_E_$token"
+        val wrapped = LocalAdbPolicy.buildMarkedShellCommand(shellCommand, startMarker, endMarker)
+        writeChannel(shell, wrapped.toByteArray(Charsets.UTF_8))
+
+        val lineBytes = ByteArrayOutputStream(512)
+        var capturing = false
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
+        while (System.nanoTime() < deadline) {
+            val remaining = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
+            val chunk = readChannelBytesAvailable(shell, remaining)
+            for (b in chunk) {
+                if (b == '\n'.code.toByte()) {
+                    val rawLine = lineBytes.toByteArray().toString(Charsets.UTF_8).trimEnd('\r')
+                    lineBytes.reset()
+                    if (!capturing) {
+                        if (rawLine == startMarker) capturing = true
+                    } else if (rawLine.startsWith("$endMarker:")) {
+                        val code = rawLine.substring(endMarker.length + 1).trim().toIntOrNull()
+                            ?: throw IllegalStateException("本机 ADB 命令返回了无效退出码。")
+                        return code
+                    } else {
+                        onLine(rawLine)
+                    }
+                } else {
+                    lineBytes.write(b.toInt() and 0xff)
+                }
+            }
+            if (!capturing && lineBytes.size() > 0) {
+                val partial = lineBytes.toByteArray().toString(Charsets.UTF_8)
+                if (AdbPasswordPrompt.isPrompt(partial)) {
+                    pendingVerificationPromptObserved = true
+                    pendingVerificationChannel = shell
+                    authorizedShellChannel = null
+                    throw AdbVerificationRequiredException(promptObserved = true)
+                }
+            }
+        }
+        throw java.util.concurrent.TimeoutException("等待本机 ADB 执行命令超时。")
+    }
+
+    private fun createShellAuthPort(shell: Int, staleMessage: String): L06ShellAuthorizationPort =
+        object : L06ShellAuthorizationPort {
+            override fun submitVerification(value: CharArray): String {
+                checkCurrentSession(staleMessage)
+                val encoded = Charsets.UTF_8.encode(CharBuffer.wrap(value))
+                val payload = ByteArray(encoded.remaining() + 1)
+                encoded.get(payload, 0, payload.size - 1)
+                payload[payload.lastIndex] = 10
+                try {
+                    writeChannel(shell, payload)
+                } finally {
+                    payload.fill(0)
+                }
+                return readQuiet(shell, 1500, stopOnPasswordPrompt = true)
+            }
+
+            override fun proveShellAuthorization(): Boolean {
+                checkCurrentSession(staleMessage)
+                val result = command(shell, ":", 3000)
+                return AdbShellProof.isSuccessful(result.output, result.marker)
+            }
+        }
+
     fun cancelInstall() {
         close()
     }
@@ -481,7 +644,7 @@ internal class L06AdbClient(
         acknowledgedChannels.remove(local)
     }
 
-    private fun readChannel(local: Int, timeout: Int): String {
+    private fun readChannelBytesAvailable(local: Int, timeout: Int): ByteArray {
         val output = ByteArrayOutputStream()
         val buffered = pendingPayloads.remove(local)
         if (buffered != null) output.write(buffered.toByteArray())
@@ -494,16 +657,23 @@ internal class L06AdbClient(
             pendingPayloads.remove(local)?.let { output.write(it.toByteArray()) }
         }
         if (output.size() == 0) throw java.net.SocketTimeoutException("设备没有返回 shell 内容。")
-        return output.toByteArray().toString(Charsets.UTF_8)
+        return output.toByteArray()
     }
 
-    private fun readQuiet(local: Int, timeout: Int): String {
+    private fun readChannel(local: Int, timeout: Int): String =
+        readChannelBytesAvailable(local, timeout).toString(Charsets.UTF_8)
+
+    private fun readQuiet(local: Int, timeout: Int, stopOnPasswordPrompt: Boolean = false): String {
         val output = StringBuilder()
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
         while (System.nanoTime() < deadline) {
             val remaining = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
-            try { output.append(readChannel(local, remaining)) }
-            catch (_: java.net.SocketTimeoutException) { break }
+            try {
+                output.append(readChannel(local, remaining))
+                if (stopOnPasswordPrompt && AdbPasswordPrompt.isPrompt(output.toString())) break
+            } catch (_: java.net.SocketTimeoutException) {
+                break
+            }
         }
         return output.toString()
     }

@@ -33,7 +33,7 @@ import dev.deepal.toolbox.ui.updateBadge
 
 /**
  * 「媒体增强」页内的「桌面灵动岛」独立卡片面板。
- * 免 Shizuku、免安装桥，通过车机 SystemUI 标准场景窗在顶部灵动岛展示歌名或实时歌词。
+ * 免 root、免安装桥，通过车机 SystemUI 标准场景窗在顶部灵动岛展示歌名或实时歌词。
  */
 class SceneIslandPanel(
     private val context: Context,
@@ -87,7 +87,7 @@ class SceneIslandPanel(
         context.addSpace(content, 6)
         content.addView(
             context.text(
-                "免 Shizuku 在车机顶部灵动岛展示正在播放的音乐歌名或实时歌词，点开可直接拉起对应音乐应用。自动避让通话、蓝牙音乐及原车 QQ 音乐，暂停立即收起。",
+                "直接通过车机顶部灵动岛展示正在播放的音乐歌名或实时歌词，点开可直接拉起对应音乐应用。自动避让通话、蓝牙音乐及原车 QQ 音乐，暂停立即收起。",
                 TextStyles.BodyMedium,
                 TextTone.SECONDARY
             )

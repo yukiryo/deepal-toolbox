@@ -179,54 +179,90 @@ internal class PrivateAdbServer(context: Context) {
         arguments: List<String>,
         stdin: CharArray? = null,
         timeoutSeconds: Long = 30,
-        expectedGeneration: Long? = null
-    ): AdbCommandResult =
-        synchronized(lock) {
-            val generation = expectedGeneration ?: commandCancellation.begin()
-            check(commandCancellation.canContinue(generation)) { "无线 ADB 操作已取消。" }
-            ensureServer()
-            check(commandCancellation.canContinue(generation)) { "无线 ADB 操作已取消。" }
-            val command = ProcessBuilder(
-                listOf(binary.absolutePath, "-H", loopbackAddress, "-P", localPort.toString()) + arguments
-            ).directory(stateDirectory).redirectErrorStream(true).apply { configureEnvironment() }.start()
-            check(commandCancellation.attach(generation, command)) { "无线 ADB 操作已取消。" }
-            try {
-                val output = StringBuilder()
-                val reader = Thread {
-                    runCatching {
-                        BufferedReader(InputStreamReader(command.inputStream)).useLines { lines ->
-                            lines.forEach { output.appendLine(redactNativeOutput(it)) }
-                        }
-                    }
-                }.apply { isDaemon = true; start() }
-                command.outputStream.use { stream ->
-                    if (!commandCancellation.canContinue(generation)) {
-                        command.destroyForcibly()
-                        throw java.util.concurrent.CancellationException("无线 ADB 操作已取消。")
-                    }
-                    stdin?.let { value ->
-                        val writer = OutputStreamWriter(stream, Charsets.UTF_8)
-                        try {
-                            writer.write(value)
-                            writer.write('\n'.code)
-                            writer.flush()
-                        } finally {
-                            value.fill('\u0000')
+        expectedGeneration: Long? = null,
+        redactOutput: Boolean = true
+    ): AdbCommandResult {
+        val output = StringBuilder()
+        val exitCode = executeProcess(
+            arguments = arguments,
+            stdin = stdin,
+            timeoutSeconds = timeoutSeconds,
+            expectedGeneration = expectedGeneration,
+            redactOutput = redactOutput,
+            onLine = { line -> output.appendLine(line) }
+        )
+        return AdbCommandResult(exitCode, output.toString())
+    }
+
+    fun stream(
+        arguments: List<String>,
+        timeoutSeconds: Long = 30,
+        expectedGeneration: Long? = null,
+        redactOutput: Boolean = false,
+        onLine: (String) -> Unit
+    ): Int = executeProcess(
+        arguments = arguments,
+        stdin = null,
+        timeoutSeconds = timeoutSeconds,
+        expectedGeneration = expectedGeneration,
+        redactOutput = redactOutput,
+        onLine = onLine
+    )
+
+    private fun executeProcess(
+        arguments: List<String>,
+        stdin: CharArray?,
+        timeoutSeconds: Long,
+        expectedGeneration: Long?,
+        redactOutput: Boolean,
+        onLine: (String) -> Unit
+    ): Int = synchronized(lock) {
+        val generation = expectedGeneration ?: commandCancellation.begin()
+        check(commandCancellation.canContinue(generation)) { "无线 ADB 操作已取消。" }
+        ensureServer()
+        check(commandCancellation.canContinue(generation)) { "无线 ADB 操作已取消。" }
+        val command = ProcessBuilder(
+            listOf(binary.absolutePath, "-H", loopbackAddress, "-P", localPort.toString()) + arguments
+        ).directory(stateDirectory).redirectErrorStream(true).apply { configureEnvironment() }.start()
+        check(commandCancellation.attach(generation, command)) { "无线 ADB 操作已取消。" }
+        try {
+            val reader = Thread {
+                runCatching {
+                    BufferedReader(InputStreamReader(command.inputStream, Charsets.UTF_8)).useLines { lines ->
+                        lines.forEach { raw ->
+                            onLine(if (redactOutput) redactNativeOutput(raw) else raw)
                         }
                     }
                 }
-                if (!command.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+            }.apply { isDaemon = true; start() }
+            command.outputStream.use { stream ->
+                if (!commandCancellation.canContinue(generation)) {
                     command.destroyForcibly()
-                    reader.join(500)
-                    throw java.util.concurrent.TimeoutException("无线 ADB 操作超时。")
+                    throw java.util.concurrent.CancellationException("无线 ADB 操作已取消。")
                 }
-                check(commandCancellation.canContinue(generation)) { "无线 ADB 操作已取消。" }
-                reader.join(1000)
-                AdbCommandResult(command.exitValue(), output.toString())
-            } finally {
-                commandCancellation.detach(command)
+                stdin?.let { value ->
+                    val writer = OutputStreamWriter(stream, Charsets.UTF_8)
+                    try {
+                        writer.write(value)
+                        writer.write('\n'.code)
+                        writer.flush()
+                    } finally {
+                        value.fill('\u0000')
+                    }
+                }
             }
+            if (!command.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                command.destroyForcibly()
+                reader.join(500)
+                throw java.util.concurrent.TimeoutException("无线 ADB 操作超时。")
+            }
+            check(commandCancellation.canContinue(generation)) { "无线 ADB 操作已取消。" }
+            reader.join(1000)
+            command.exitValue()
+        } finally {
+            commandCancellation.detach(command)
         }
+    }
 
     fun cancelCommands() = commandCancellation.cancel()
 

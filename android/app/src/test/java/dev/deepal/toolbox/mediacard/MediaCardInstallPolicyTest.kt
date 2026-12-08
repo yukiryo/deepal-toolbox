@@ -48,8 +48,8 @@ class MediaCardInstallPolicyTest {
     }
 
     @Test
-    fun installResultNeverDependsOnPackageLookupWhenShizukuConfirmed() {
-        // 实车现象：Shizuku 已确认安装完成，但 getPackageInfo 因包可见性查不到，旧实现因此报错。
+    fun installResultNeverDependsOnPackageLookupWhenLocalAdbConfirmed() {
+        // 实车现象：本机 ADB 已确认安装完成，但 getPackageInfo 因包可见性查不到，旧实现因此报错。
         assertFalse(MediaCardInstallPolicy.needsInstallWait(confirmedInstalled = true))
         assertTrue(MediaCardInstallPolicy.installReached(confirmedInstalled = true, waited = false))
         assertTrue(MediaCardInstallPolicy.installReached(confirmedInstalled = true, waited = true))

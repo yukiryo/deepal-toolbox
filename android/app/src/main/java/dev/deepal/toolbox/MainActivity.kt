@@ -73,6 +73,7 @@ import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.ConditionalScrollView
 import dev.deepal.toolbox.ui.DisplayScalePolicy
+import dev.deepal.toolbox.ui.LocalAdbConfigDialog
 import dev.deepal.toolbox.ui.MotionPolicy
 import dev.deepal.toolbox.ui.OnboardingDialog
 import dev.deepal.toolbox.ui.OnboardingPolicy
@@ -129,9 +130,9 @@ private data class ToolDefinition(
 private val TOOLS = listOf(
     ToolDefinition("split-apk", "修改 APK", "为应用加入分屏兼容或应用内 DPI 工具", R.drawable.ic_split, ::SplitApkPage),
     ToolDefinition("auto-scale", "应用自动缩放", "按应用设置缩放比例，打开时自动生效", R.drawable.ic_text_size, ::AutoScalePage),
-    ToolDefinition("force-landscape", "强制锁定横屏", "通过 Shizuku 为指定应用启用系统级横屏兼容，零后台常驻", R.drawable.ic_landscape, ::ForceLandscapePage),
+    ToolDefinition("force-landscape", "强制锁定横屏", "通过本机 ADB 为指定应用启用系统级横屏兼容，零后台常驻", R.drawable.ic_landscape, ::ForceLandscapePage),
     ToolDefinition("hud-lyrics", "媒体增强", "同步歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics, ::HudLyricsPage),
-    ToolDefinition("adb-install", "安装 APK", "支持本机 Shizuku、本机 ADB 或无线 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it) },
+    ToolDefinition("adb-install", "安装 APK", "支持本机 ADB、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it) },
     ToolDefinition("background-boot", "后台与开机", "保持后台运行，开机或唤醒后自动恢复功能", R.drawable.ic_background, ::BackgroundBootPage)
 )
 
@@ -398,6 +399,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        LocalAdbConfigDialog.dismissIfShowing()
         OnboardingDialog.dismissIfShowing()
         cancelSidebarAnimation()
         cancelThemeTransition()

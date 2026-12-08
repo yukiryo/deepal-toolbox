@@ -1,12 +1,9 @@
 package dev.deepal.toolbox.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -21,15 +18,19 @@ import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
+import dev.deepal.toolbox.adb.LocalAdbRuntime
+import dev.deepal.toolbox.adb.LocalAdbSettings
+import dev.deepal.toolbox.adb.LocalAdbStatus
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import dev.deepal.toolbox.shizuku.ShizukuGateway
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 private data class GuideToolSummary(
@@ -40,10 +41,10 @@ private data class GuideToolSummary(
 
 private val GUIDE_TOOLS = listOf(
     GuideToolSummary("修改 APK", "为应用加入 L06 分屏兼容或应用内 DPI 组件", R.drawable.ic_split),
-    GuideToolSummary("应用自动缩放", "按应用单独设置缩放比例，打开时自动生效（需 Shizuku）", R.drawable.ic_text_size),
-    GuideToolSummary("强制锁定横屏", "系统级按应用横屏兼容，零后台常驻（需 Shizuku）", R.drawable.ic_landscape),
+    GuideToolSummary("应用自动缩放", "按应用单独设置缩放比例，打开时自动生效（基于本机 ADB）", R.drawable.ic_text_size),
+    GuideToolSummary("强制锁定横屏", "系统级按应用横屏兼容，零后台常驻（基于本机 ADB）", R.drawable.ic_landscape),
     GuideToolSummary("媒体增强", "同步逐句歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics),
-    GuideToolSummary("安装 APK", "支持本机 Shizuku、本机 ADB 与无线 ADB 远程安装", R.drawable.ic_adb_install),
+    GuideToolSummary("安装 APK", "支持本机 ADB、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install),
     GuideToolSummary("后台与开机", "保持后台稳定运行，开机或唤醒后自动恢复功能", R.drawable.ic_background)
 )
 
@@ -52,11 +53,15 @@ object OnboardingDialog {
     private const val DIALOG_MAX_WIDTH_DP = 560f
     private var activeDialog: AlertDialog? = null
     private var activeRefreshJob: Job? = null
+    private var activeProbeJob: Job? = null
     private var suppressDismissAction = false
 
     fun dismissIfShowing() {
         activeRefreshJob?.cancel()
         activeRefreshJob = null
+        activeProbeJob?.cancel()
+        activeProbeJob = null
+        LocalAdbConfigDialog.dismissIfShowing()
         val dialog = activeDialog
         activeDialog = null
         if (dialog != null && dialog.isShowing) {
@@ -188,9 +193,10 @@ object OnboardingDialog {
         var currentStep = OnboardingPolicy.STEP_WELCOME
         var finishReason: String? = null
         var dialogRef: AlertDialog? = null
-        var shizukuActionBusy = false
+        var localAdbStatus: LocalAdbStatus? = LocalAdbRuntime.cachedStatus()
+        var localAdbChecking = false
+        var lastAdbProbeAtMs = 0L
         var lastStep3Signature: String? = null
-        var lastFallbackMessage: String? = null
 
         val actionRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -233,53 +239,44 @@ object OnboardingDialog {
         fun stopRefreshLoop() {
             activeRefreshJob?.cancel()
             activeRefreshJob = null
+            activeProbeJob?.cancel()
+            activeProbeJob = null
         }
 
-        fun badgeToneForShizuku(kind: OnboardingPolicy.ShizukuStatusKind): BadgeTone = when (kind) {
-            OnboardingPolicy.ShizukuStatusKind.READY -> BadgeTone.SUCCESS
-            OnboardingPolicy.ShizukuStatusKind.UNAUTHORIZED,
-            OnboardingPolicy.ShizukuStatusKind.STOPPED -> BadgeTone.WARNING
-            OnboardingPolicy.ShizukuStatusKind.UNINSTALLED -> BadgeTone.NEUTRAL
+        fun badgeToneForLocalAdb(kind: OnboardingPolicy.LocalAdbCheckKind): BadgeTone = when (kind) {
+            OnboardingPolicy.LocalAdbCheckKind.READY_DIRECT,
+            OnboardingPolicy.LocalAdbCheckKind.READY_WIRELESS -> BadgeTone.SUCCESS
+            OnboardingPolicy.LocalAdbCheckKind.CHECKING -> BadgeTone.ACTIVE
+            OnboardingPolicy.LocalAdbCheckKind.NOT_READY -> BadgeTone.WARNING
         }
 
-        fun openExternalUrl(label: String, url: String, onFallbackChanged: () -> Unit) {
-            runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                activity.startActivity(intent)
-                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.SUCCESS, "引导页打开外部链接：$label")
-            }.onFailure { error ->
-                ToolboxDiagnostics.eventChain(MODULE, "action", "引导页打开链接失败，回退复制剪贴板：$label", error)
-                val copied = runCatching {
-                    val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(label, url))
-                    clipboard != null
-                }.getOrDefault(false)
-                lastFallbackMessage = if (copied) {
-                    "车机未检测到可用浏览器，已将「$label」链接复制到剪贴板，可在手机下载后传入车机：\n$url"
-                } else {
-                    "车机未检测到可用浏览器，请手动记下「$label」地址：\n$url"
+        lateinit var renderStep3Ref: (Boolean) -> Unit
+
+        fun triggerAdbProbe(force: Boolean) {
+            if (localAdbChecking) return
+            val now = SystemClock.elapsedRealtime()
+            if (!force && localAdbStatus != null && now - lastAdbProbeAtMs < 4_000L) return
+            localAdbChecking = true
+            renderStep3Ref(false)
+            activeProbeJob?.cancel()
+            activeProbeJob = activity.lifecycleScope.launch {
+                val probed = withContext(Dispatchers.IO) {
+                    runCatching { LocalAdbRuntime.probe(activity.applicationContext) }.getOrNull()
                 }
-                activity.showMessage(
-                    if (copied) "此设备未检测到浏览器，已复制链接到剪贴板" else "此设备未检测到可用浏览器"
-                )
-                onFallbackChanged()
-            }
-        }
-
-        fun openShizukuApp() {
-            val intent = activity.packageManager.getLaunchIntentForPackage(ToolboxPreferences.SHIZUKU_PACKAGE)
-            if (intent == null) {
-                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.FAILURE, "引导页未找到 Shizuku 启动入口")
-                activity.showMessage("未能打开 Shizuku，可点击下载或查看官网教程")
-                return
-            }
-            runCatching {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                activity.startActivity(intent)
-                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.SUCCESS, "引导页打开 Shizuku 应用")
-            }.onFailure { error ->
-                ToolboxDiagnostics.eventChain(MODULE, "action", "引导页打开 Shizuku 失败", error)
-                activity.showMessage("无法打开 Shizuku，请在桌面手动启动")
+                localAdbChecking = false
+                lastAdbProbeAtMs = SystemClock.elapsedRealtime()
+                if (probed != null) {
+                    localAdbStatus = probed
+                    ToolboxDiagnostics.event(
+                        MODULE,
+                        "local_adb_probe",
+                        if (probed.ready) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                        "引导页本机 ADB 探测：ready=${probed.ready} transport=${probed.transport.name}"
+                    )
+                }
+                if (dialogRef?.isShowing == true && currentStep == OnboardingPolicy.STEP_PREREQS) {
+                    renderStep3Ref(true)
+                }
             }
         }
 
@@ -464,20 +461,21 @@ object OnboardingDialog {
 
         fun renderStep3(force: Boolean) {
             if (currentStep != OnboardingPolicy.STEP_PREREQS) return
-            val szState = ShizukuGateway.state(activity)
+            val adbSnapshot = localAdbStatus
+            val directPort = adbSnapshot?.directPort ?: LocalAdbSettings.getPort(activity)
             val hudState = HudGateway.state(activity)
             val batteryExempt = isBatteryExempt()
             val notifGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
             val signature = listOf(
-                szState.installed,
-                szState.running,
-                szState.granted,
-                szState.preV11,
-                shizukuActionBusy,
+                adbSnapshot != null,
+                adbSnapshot?.ready == true,
+                adbSnapshot?.transport?.name ?: "NONE",
+                adbSnapshot?.message.orEmpty(),
+                directPort,
+                localAdbChecking,
                 hudState.notificationAccess,
                 batteryExempt,
-                notifGranted,
-                lastFallbackMessage.orEmpty()
+                notifGranted
             ).joinToString("|")
             if (!force && signature == lastStep3Signature) return
             lastStep3Signature = signature
@@ -485,7 +483,7 @@ object OnboardingDialog {
             stepContainer.removeAllViews()
             stepContainer.addView(
                 context.text(
-                    "以下权限按需准备即可，现在不设置也能直接开始使用，之后在对应工具页随时可补设。",
+                    "以下权限与调试能力按需准备即可，现在不设置也能直接开始使用，之后在对应工具页随时可补设。",
                     TextStyles.BodyMedium,
                     TextTone.SECONDARY
                 ),
@@ -493,98 +491,47 @@ object OnboardingDialog {
             )
             context.addSpace(stepContainer, 10)
 
-            val szSpec = OnboardingPolicy.resolveShizukuDisplay(
-                installed = szState.installed,
-                running = szState.running,
-                granted = szState.granted,
-                preV11 = szState.preV11
+            val adbSpec = OnboardingPolicy.resolveLocalAdbDisplay(
+                checked = adbSnapshot != null && !localAdbChecking,
+                ready = adbSnapshot?.ready == true,
+                transportName = adbSnapshot?.transport?.name ?: "NONE",
+                directPort = directPort,
+                statusMessage = adbSnapshot?.message.orEmpty()
             )
-            val szButtons = buildList {
-                szSpec.primaryActionLabel?.let { label ->
-                    val btn = context.button(label, style = ButtonStyle.FILLED) {
-                        when (szSpec.primaryAction) {
-                            OnboardingPolicy.ShizukuAction.DOWNLOAD -> {
-                                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "点击下载 Shizuku")
-                                openExternalUrl("Shizuku 官方下载页", OnboardingPolicy.SHIZUKU_RELEASES_URL) {
-                                    renderStep3(force = true)
-                                }
-                            }
-                            OnboardingPolicy.ShizukuAction.OPEN_APP -> {
-                                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "点击打开 Shizuku")
-                                openShizukuApp()
-                            }
-                            OnboardingPolicy.ShizukuAction.AUTHORIZE -> {
-                                if (shizukuActionBusy) return@button
-                                shizukuActionBusy = true
-                                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页申请 Shizuku 授权")
-                                renderStep3(force = true)
-                                activity.lifecycleScope.launch {
-                                    val granted = ShizukuGateway.requestPermissionAndAwait(activity).getOrDefault(false)
-                                    shizukuActionBusy = false
-                                    ToolboxDiagnostics.event(
-                                        MODULE,
-                                        "action",
-                                        if (granted) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-                                        "引导页 Shizuku 授权结果=$granted"
-                                    )
-                                    renderStep3(force = true)
-                                }
-                            }
-                            OnboardingPolicy.ShizukuAction.NONE -> Unit
-                        }
-                    }.apply {
-                        if (szSpec.primaryAction == OnboardingPolicy.ShizukuAction.AUTHORIZE) {
-                            isEnabled = !shizukuActionBusy
-                            if (shizukuActionBusy) text = "等待授权…"
+            val adbButtons = listOf(
+                context.button(
+                    if (localAdbChecking) "检测中…" else "重新检测",
+                    style = ButtonStyle.TONAL
+                ) {
+                    ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页重新检测本机 ADB")
+                    triggerAdbProbe(force = true)
+                }.apply {
+                    isEnabled = !localAdbChecking
+                },
+                context.button("配置本机 ADB", style = ButtonStyle.OUTLINED) {
+                    ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页打开本机 ADB 配置弹窗")
+                    LocalAdbConfigDialog.show(activity) { status ->
+                        localAdbStatus = status
+                        lastAdbProbeAtMs = SystemClock.elapsedRealtime()
+                        if (dialogRef?.isShowing == true && currentStep == OnboardingPolicy.STEP_PREREQS) {
+                            renderStep3Ref(true)
                         }
                     }
-                    add(btn)
                 }
-                if (szSpec.showGuideLink) {
-                    add(
-                        context.button("官网与教程", style = ButtonStyle.TONAL) {
-                            ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "点击 Shizuku 官网与教程")
-                            openExternalUrl("Shizuku 中文官网", OnboardingPolicy.SHIZUKU_GUIDE_URL) {
-                                renderStep3(force = true)
-                            }
-                        }
-                    )
-                }
-            }
-            val urlNote = context.text(
-                "官方下载：${OnboardingPolicy.SHIZUKU_RELEASES_DISPLAY} · 教程：${OnboardingPolicy.SHIZUKU_GUIDE_DISPLAY}",
+            )
+            val adbNote = context.text(
+                "车机通常默认开放本机 5555 端口（开箱即用）；普通设备可点「配置本机 ADB」使用无线调试。",
                 TextStyles.BodySmall,
                 TextTone.SECONDARY
-            ).apply { setTextIsSelectable(true) }
-            val fallbackCard = lastFallbackMessage?.let { msg ->
-                LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    val pad = context.dp(10f)
-                    setPadding(pad, pad, pad, pad)
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = context.dp(12f).toFloat()
-                        setColor(context.colorOf(R.color.deepal_warning_container))
-                    }
-                    addView(
-                        MaterialTextView(context).apply {
-                            setTextAppearance(TextStyles.BodySmall)
-                            setTextColor(context.colorOf(R.color.deepal_on_warning_container))
-                            text = msg
-                            setTextIsSelectable(true)
-                        }
-                    )
-                }
-            }
+            )
             stepContainer.addView(
                 buildCheckCard(
-                    title = "Shizuku（自动缩放 / 强制横屏 / 静默安装）",
-                    badgeText = szSpec.badgeLabel,
-                    badgeTone = badgeToneForShizuku(szSpec.kind),
-                    description = "使用应用自动缩放、系统级强制横屏或静默安装 APK 时需要先安装并启动。",
-                    buttons = szButtons,
-                    footerView = urlNote,
-                    fallbackView = fallbackCard
+                    title = "本机 ADB（自动缩放 / 强制横屏 / 静默安装）",
+                    badgeText = adbSpec.badgeLabel,
+                    badgeTone = badgeToneForLocalAdb(adbSpec.kind),
+                    description = adbSpec.detailText,
+                    buttons = adbButtons,
+                    footerView = adbNote
                 ),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = context.dp(8f)
@@ -648,13 +595,17 @@ object OnboardingDialog {
             )
         }
 
+        renderStep3Ref = ::renderStep3
+
         fun startRefreshLoop() {
             stopRefreshLoop()
+            triggerAdbProbe(force = localAdbStatus == null)
             activeRefreshJob = activity.lifecycleScope.launch {
                 while (dialogRef?.isShowing == true && currentStep == OnboardingPolicy.STEP_PREREQS) {
                     delay(1_000L)
                     if (activity.isFinishing || activity.isDestroyed) break
                     if (currentStep == OnboardingPolicy.STEP_PREREQS && dialogRef?.isShowing == true) {
+                        triggerAdbProbe(force = false)
                         renderStep3(force = false)
                     }
                 }

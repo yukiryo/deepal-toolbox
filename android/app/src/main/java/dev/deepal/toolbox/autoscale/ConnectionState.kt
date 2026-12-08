@@ -13,26 +13,18 @@ internal class ConnectionState(private val clock: Clock) {
     private var failure = ""
 
     @Synchronized
-    fun begin(version: Int): Long {
+    fun begin(): Long {
         generation++
         startedAt = clock.now()
         phase = WAITING
         failure = ""
-        if (version < 13) {
-            phase = FAILED
-            failure = if (version > 0) {
-                "Shizuku 服务版本过旧（API $version），需要 v13 或更高版本。请更新并重新启动 Shizuku，然后点击“重新连接监测服务”。"
-            } else {
-                "暂时无法读取 Shizuku 服务版本。请重新启动 Shizuku，然后点击“重新连接监测服务”。"
-            }
-        }
         return generation
     }
 
     private fun expire() {
         if (phase == WAITING && clock.now() - startedAt >= TIMEOUT_MS) {
             phase = FAILED
-            failure = "独立监测服务在 35 秒内未能连接。请在 Shizuku 中重新启动服务，然后点击“重新连接监测服务”。"
+            failure = "独立监测服务在 25 秒内未能连接，请检查本机 ADB 状态后点击“重新连接监测服务”。"
         }
     }
 
@@ -99,7 +91,7 @@ internal class ConnectionState(private val clock: Clock) {
     }
 
     companion object {
-        const val TIMEOUT_MS = 35_000L
+        const val TIMEOUT_MS = 25_000L
         private const val IDLE = 0
         private const val WAITING = 1
         private const val CONNECTED = 2

@@ -26,12 +26,11 @@ import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
 import dev.deepal.toolbox.adb.LocalAdbInstaller
+import dev.deepal.toolbox.adb.LocalAdbRuntime
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
 import dev.deepal.toolbox.installer.SystemInstallerUnavailableException
-import dev.deepal.toolbox.installer.UpdateInstallMode
-import dev.deepal.toolbox.installer.UpdateInstallPlan
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
@@ -116,15 +115,11 @@ object UpdateDialog {
             }
         )
 
-        val initialInstallMode = UpdatePreferences.getUpdateInstallMode(activity)
-        val initialInstallerState = ApkInstaller.state(activity)
+        val cachedAdb = LocalAdbRuntime.cachedStatus()
         val channelHint = context.text(
             UpdateInstallPolicy.dialogChannelHint(
-                mode = initialInstallMode,
-                installed = initialInstallerState.shizukuInstalled,
-                running = initialInstallerState.shizukuRunning,
-                granted = initialInstallerState.shizukuReady,
-                directCapable = initialInstallerState.directInstallCapable
+                adbReady = cachedAdb?.ready == true,
+                statusMessage = cachedAdb?.message ?: "正在检测本机 ADB 状态…"
             ),
             TextStyles.BodySmall,
             TextTone.SECONDARY
@@ -331,17 +326,26 @@ object UpdateDialog {
             updateButton.text = buttonText
             ignoreButton.isEnabled = true
             githubButton.isEnabled = true
-            val refreshedMode = UpdatePreferences.getUpdateInstallMode(activity)
-            val refreshedState = ApkInstaller.state(activity)
+            val refreshedCached = LocalAdbRuntime.cachedStatus()
             channelHint.setTextAnimated(
                 UpdateInstallPolicy.dialogChannelHint(
-                    mode = refreshedMode,
-                    installed = refreshedState.shizukuInstalled,
-                    running = refreshedState.shizukuRunning,
-                    granted = refreshedState.shizukuReady,
-                    directCapable = refreshedState.directInstallCapable
+                    adbReady = refreshedCached?.ready == true,
+                    statusMessage = refreshedCached?.message ?: "正在检测本机 ADB 状态…"
                 )
             )
+            activity.lifecycleScope.launch(Dispatchers.IO) {
+                val probed = runCatching { LocalAdbRuntime.probe(activity.applicationContext) }.getOrNull() ?: return@launch
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true) {
+                        channelHint.setTextAnimated(
+                            UpdateInstallPolicy.dialogChannelHint(
+                                adbReady = probed.ready,
+                                statusMessage = probed.message
+                            )
+                        )
+                    }
+                }
+            }
             if (activity is MainActivity) {
                 openInstallerButton.setVisibilityAnimated(true, progressLayout)
             }
@@ -418,38 +422,36 @@ object UpdateDialog {
             progressBar.visibility = View.VISIBLE
             progressBar.isIndeterminate = true
             try {
-                val installMode = UpdatePreferences.getUpdateInstallMode(activity)
-                val installerState = ApkInstaller.state(activity)
-                val plan = UpdateInstallPolicy.decidePlan(
-                    mode = installMode,
-                    installed = installerState.shizukuInstalled,
-                    running = installerState.shizukuRunning,
-                    granted = installerState.shizukuReady,
-                    directCapable = installerState.directInstallCapable
+                val installerState = withContext(Dispatchers.IO) {
+                    ApkInstaller.state(activity)
+                }
+                channelHint.setTextAnimated(
+                    UpdateInstallPolicy.dialogChannelHint(
+                        adbReady = installerState.localAdbReady,
+                        statusMessage = installerState.message
+                    )
                 )
                 ToolboxDiagnostics.event(
                     "update",
                     "install_route",
                     DiagnosticResult.START,
-                    UpdateInstallPolicy.formatRouteLogDetail(plan, installerState.message)
+                    UpdateInstallPolicy.formatRouteLogDetail(installerState.localAdbReady, installerState.message)
                 )
                 if (adbVerification != null) {
                     updateProgressText("正在使用输入的调试密码连接本机 ADB…")
                 } else {
-                    when (plan) {
-                        UpdateInstallPlan.SHIZUKU_DIRECT ->
-                            updateProgressText("下载完成，正在通过内置 Shizuku 安装器更新…")
-                        UpdateInstallPlan.LOCAL_ADB_FALLBACK ->
-                            updateProgressText("内置 Shizuku 未就绪，正在自动切换本机 ADB 安装…")
-                        UpdateInstallPlan.LOCAL_ADB_ONLY ->
-                            updateProgressText("下载完成，正在通过本机 ADB 准备更新…")
-                    }
+                    updateProgressText(
+                        if (installerState.localAdbReady) {
+                            "下载完成，正在通过本机 ADB 更新…"
+                        } else {
+                            "下载完成，正在尝试本机 ADB 更新（不可用时将打开系统安装界面）…"
+                        }
+                    )
                 }
 
                 val installResult = UpdateManager.installApk(
                     context = activity,
                     apkFile = apkFile,
-                    installMode = installMode,
                     adbVerification = adbVerification
                 ) { stage ->
                     activity.runOnUiThread {

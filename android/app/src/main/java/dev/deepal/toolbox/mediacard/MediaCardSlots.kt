@@ -131,7 +131,7 @@ object MediaCardSlots {
     }
 
     /**
-     * 是否已经装着这个包。PackageManager 受包可见性限制，看不见时再用 Shizuku 的 `pm path` 复核，
+     * 是否已经装着这个包。PackageManager 受包可见性限制，看不见时再用本机 ADB 的 `pm path` 复核，
      * 避免把“已经装好但查不到”的槽位当成可用。
      */
     fun isInstalled(context: Context, packageName: String?): Boolean {

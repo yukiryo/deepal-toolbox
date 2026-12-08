@@ -1,10 +1,7 @@
 package dev.deepal.toolbox.autoscale
 
-import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
@@ -12,14 +9,18 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
+import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
+import dev.deepal.toolbox.adb.LocalAdbRuntime
+import dev.deepal.toolbox.adb.LocalAdbSettings
+import dev.deepal.toolbox.adb.LocalAdbStatus
+import dev.deepal.toolbox.adb.LocalAdbTransportKind
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import org.json.JSONArray
 import org.json.JSONObject
-import rikka.shizuku.Shizuku
 import java.util.TreeMap
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -29,7 +30,6 @@ import java.util.concurrent.TimeUnit
 /** Small static ABI. All service connection/IPC and recovery work runs off the UI thread. */
 object AutoScaleBridge {
     private const val SERVICE_VERSION = 38
-    private const val USER_SERVICE_TAG = "deepal-auto-scale-v1"
     private const val PREFS = "shizuku-auto-scale-v1"
 
     private val LOCK = Any()
@@ -46,23 +46,23 @@ object AutoScaleBridge {
     @Volatile
     internal var prefs: SharedPreferences? = null
     @Volatile
-    internal var remote: IBinder? = null
-    @Volatile
-    internal var running = false
-    @Volatile
-    internal var granted = false
-
-    internal class ServiceSnapshot(val generation: Long, val json: String)
-
-    @Volatile
     internal var cached = ServiceSnapshot(-1L, "{}")
     @Volatile
     internal var lastError = ""
     @Volatile
     internal var sent = ""
     @Volatile
-    internal var connection: ClientConnection? = null
-    internal var serviceArgs: Shizuku.UserServiceArgs? = null
+    private var localAdbStatus: LocalAdbStatus? = null
+    @Volatile
+    private var lastProbeAtMs = 0L
+    @Volatile
+    private var activeGeneration = 0L
+    @Volatile
+    private var expectedToken = ""
+    @Volatile
+    private var expectedTokenGeneration = -1L
+    @Volatile
+    private var daemonDeath: IBinder.DeathRecipient? = null
     private val diagnosticValues = HashMap<String, String>()
     @Volatile
     internal var restoreRevision = ""
@@ -81,10 +81,10 @@ object AutoScaleBridge {
     }
 
     private fun failure(name: String, error: Throwable) {
-        val attempt = connection
+        val generation = activeGeneration
         if (changed(
                 name,
-                (attempt?.generation ?: 0L).toString() + ":" + error.javaClass.name + ":" + error.message
+                generation.toString() + ":" + error.javaClass.name + ":" + error.message
             )
         ) {
             ToolboxDiagnostics.error("autoscale", name, error)
@@ -94,11 +94,11 @@ object AutoScaleBridge {
     private fun shortRevision(value: String?): String =
         if (value == null) "" else value.substring(0, Math.min(8, value.length))
 
-    private fun reportConnectionError(error: String, attempt: ClientConnection?) {
+    private fun reportConnectionError(error: String, generation: Long) {
         if (error.isEmpty()) return
         change(
-            if (error.startsWith("独立监测服务在 35 秒")) "bind_timeout" else "connection_failed",
-            "attempt=" + (attempt?.generation ?: 0L) + " error=" + error
+            if (error.startsWith("独立监测服务在 25 秒")) "bind_timeout" else "connection_failed",
+            "attempt=$generation error=$error"
         )
     }
 
@@ -108,129 +108,176 @@ object AutoScaleBridge {
             val app = c.applicationContext
             context = app
             prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            localAdbStatus = LocalAdbRuntime.cachedStatus()
             ToolboxDiagnostics.init(app)
             event(
                 "bridge_initialized",
                 "android_api=" + Build.VERSION.SDK_INT + " service_version=" + SERVICE_VERSION
             )
-            serviceArgs = Shizuku.UserServiceArgs(ComponentName(app, AutoScaleUserService::class.java))
-                .daemon(true)
-                .tag(USER_SERVICE_TAG)
-                .version(SERVICE_VERSION)
-                .processNameSuffix("auto_scale")
-                .debuggable(false)
-            Shizuku.addBinderReceivedListenerSticky {
-                event("shizuku_binder_received", "")
-                worker.execute { refresh() }
+            worker.scheduleWithFixedDelay({ refresh(false) }, 0, 1200, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    fun clientBinder(): IBinder = life
+
+    fun onDaemonRegistered(
+        context: Context,
+        token: String?,
+        serviceVersion: Int,
+        daemonPid: Int,
+        daemonBinder: IBinder?
+    ): IBinder? {
+        ensure(context)
+        if (serviceVersion != SERVICE_VERSION || daemonBinder == null || !daemonBinder.pingBinder()) {
+            event("daemon_register_rejected", "reason=invalid_params version=$serviceVersion")
+            return null
+        }
+        val matchedGeneration: Long
+        synchronized(LOCK) {
+            if (!AutoScaleDaemonProtocol.matchesToken(expectedToken, token) ||
+                expectedTokenGeneration <= 0L ||
+                expectedTokenGeneration != activeGeneration ||
+                !connectionState.canBind(expectedTokenGeneration)
+            ) {
+                event("daemon_register_rejected", "reason=token_or_generation version=$serviceVersion")
+                return null
             }
-            Shizuku.addBinderDeadListener {
-                worker.execute {
-                    event("shizuku_binder_died", "")
-                    running = false
-                    granted = false
-                    connectionState.reset()
-                    clearRemote()
-                    lastError = "Shizuku 已断开；待连接后检查恢复"
+            matchedGeneration = expectedTokenGeneration
+            expectedToken = ""
+            expectedTokenGeneration = -1L
+        }
+        val deathRecipient = IBinder.DeathRecipient {
+            worker.execute { handleDaemonDied(matchedGeneration) }
+        }
+        try {
+            daemonBinder.linkToDeath(deathRecipient, 0)
+        } catch (error: Throwable) {
+            failure("daemon_link_death_failed", error)
+            connectionState.fail(
+                matchedGeneration,
+                "监测服务连接失败：" + AutoScaleUserService.message(error) + "。请点击“重新连接监测服务”。"
+            )
+            return null
+        }
+        synchronized(LOCK) {
+            if (activeGeneration != matchedGeneration || !connectionState.connected(matchedGeneration)) {
+                runCatching { daemonBinder.unlinkToDeath(deathRecipient, 0) }
+                event("daemon_register_stale", "attempt=$matchedGeneration")
+                return null
+            }
+            val previousRemote = remote
+            val previousDeath = daemonDeath
+            if (previousRemote != null && previousDeath != null) {
+                runCatching { previousRemote.unlinkToDeath(previousDeath, 0) }
+            }
+            remote = daemonBinder
+            daemonDeath = deathRecipient
+            cached = ServiceSnapshot(-1L, "{}")
+            sent = ""
+            lastError = ""
+        }
+        event("daemon_connected", "attempt=$matchedGeneration pid=$daemonPid version=$serviceVersion")
+        worker.execute { refresh(false) }
+        return life
+    }
+
+    private fun handleDaemonDied(generation: Long) {
+        synchronized(LOCK) {
+            if (generation != activeGeneration && remote != null) return
+        }
+        if (connectionState.lost(generation, "监测服务已断开，请检查本机 ADB 后点击“重新连接监测服务”。")) {
+            event("service_binder_died", "attempt=$generation")
+            clearRemote()
+            lastError = ""
+        }
+    }
+
+    private fun clearRemote(destroyPrevious: Boolean = false) {
+        val previous: IBinder?
+        val death: IBinder.DeathRecipient?
+        synchronized(LOCK) {
+            previous = remote
+            death = daemonDeath
+            remote = null
+            daemonDeath = null
+            cached = ServiceSnapshot(-1L, "{}")
+            sent = ""
+        }
+        if (previous != null) {
+            if (destroyPrevious && runCatching { previous.isBinderAlive() }.getOrDefault(false)) {
+                runCatching {
+                    val data = Parcel.obtain()
+                    val reply = Parcel.obtain()
+                    try {
+                        data.writeInterfaceToken(AutoScaleUserService.DESCRIPTOR)
+                        previous.transact(AutoScaleUserService.DESTROY, data, reply, 0)
+                        reply.readException()
+                    } finally {
+                        data.recycle()
+                        reply.recycle()
+                    }
                 }
             }
-            Shizuku.addRequestPermissionResultListener { request, result ->
-                event("permission_result", "request=$request result=$result")
-                worker.execute { refresh() }
+            if (death != null) {
+                runCatching { previous.unlinkToDeath(death, 0) }
             }
-            worker.scheduleWithFixedDelay({ refresh() }, 0, 1200, TimeUnit.MILLISECONDS)
         }
     }
 
-    private fun clearRemote() {
-        remote = null
-        cached = ServiceSnapshot(-1L, "{}")
-        sent = ""
-    }
-
-    internal class ClientConnection(val generation: Long) : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            worker.execute { connected(this, binder) }
+    private fun beginConnection(adbStatus: LocalAdbStatus, reason: String) {
+        val app = context ?: return
+        if (Build.VERSION.SDK_INT < 34 || !adbStatus.ready) return
+        clearRemote(destroyPrevious = true)
+        val generation = connectionState.begin()
+        val token = UUID.randomUUID().toString()
+        synchronized(LOCK) {
+            activeGeneration = generation
+            expectedToken = token
+            expectedTokenGeneration = generation
         }
-
-        private fun connected(attempt: ClientConnection, binder: IBinder?) {
-            if (connection !== attempt || !connectionState.canBind(generation)) return
-            event("bind_callback", "attempt=$generation binder_null=" + (binder == null))
-            try {
-                if (binder == null) throw IllegalStateException("监测服务未返回 Binder")
-                event("link_to_death", "attempt=$generation")
-                binder.linkToDeath(
-                    IBinder.DeathRecipient {
-                        worker.execute {
-                            event("service_binder_died", "attempt=$generation")
-                            lost("监测服务中断，待恢复记录将在重连后检查")
-                        }
-                    },
-                    0
-                )
-                if (!connectionState.connected(generation)) return
-                event("bind_connected", "attempt=$generation")
-                cached = ServiceSnapshot(-1L, "{}")
-                remote = binder
-                sent = ""
-                lastError = ""
-                refresh()
-            } catch (error: Throwable) {
-                failure("bind_failed", error)
-                val message = "监测服务连接失败：" + AutoScaleUserService.message(error) +
-                    "。请点击“重新连接监测服务”。"
-                if (connection === attempt && connectionState.fail(generation, message)) {
-                    clearRemote()
-                }
-            }
-        }
-
-        fun lost(why: String) {
-            if (connection === this && connectionState.lost(generation, why)) {
-                event("connection_lost", "attempt=$generation reason=$why")
-                clearRemote()
-                lastError = ""
-            }
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            worker.execute { lost("监测服务已断开，请点击“重新连接监测服务”。") }
-        }
-    }
-
-    private fun beginConnection(serverVersion: Int) {
-        val previous = connection
-        val generation = connectionState.begin(serverVersion)
-        val next = ClientConnection(generation)
-        connection = next
-        clearRemote()
         lastError = ""
         if (!connectionState.canBind(generation)) {
-            reportConnectionError(connectionState.error(), next)
+            reportConnectionError(connectionState.error(), generation)
             return
         }
         try {
-            val args = serviceArgs
-                ?: throw IllegalStateException("自动缩放桥尚未初始化")
-            // Remove only this client's old callbacks; never destroy the daemon or its journal.
-            if (previous != null) {
-                event("unbind_callbacks", "attempt=" + previous.generation + " remove=false")
-                Shizuku.unbindUserService(args, previous, false)
-            }
-            if (connectionState.canBind(generation)) {
-                event(
-                    "bind_request",
-                    "attempt=$generation server_api=$serverVersion service_version=$SERVICE_VERSION"
-                )
-                Shizuku.bindUserService(args, next)
-                event("bind_returned", "attempt=$generation")
+            val authority = "${app.packageName}.autoscale.daemon"
+            val cmd = AutoScaleDaemonProtocol.buildLaunchCommand(
+                packageName = app.packageName,
+                ownerUid = Process.myUid(),
+                authority = authority,
+                token = token,
+                serviceVersion = SERVICE_VERSION
+            )
+            event(
+                "daemon_launch",
+                "attempt=$generation reason=$reason transport=${adbStatus.transport.name} service_version=$SERVICE_VERSION"
+            )
+            val result = LocalAdbRuntime.execShell(app, cmd, timeoutMs = 15_000)
+            if (result.exitCode != 0) {
+                synchronized(LOCK) {
+                    if (expectedTokenGeneration == generation) {
+                        expectedToken = ""
+                        expectedTokenGeneration = -1L
+                    }
+                }
+                val message = "本机 ADB 启动监测服务失败（退出码 ${result.exitCode}）。请确认本机 ADB 授权后点击“重新连接监测服务”。"
+                connectionState.fail(generation, message)
+                reportConnectionError(message, generation)
+            } else {
+                event("daemon_launch_dispatched", "attempt=$generation transport=${adbStatus.transport.name}")
             }
         } catch (error: Throwable) {
-            failure("bind_failed", error)
-            connectionState.fail(
-                generation,
-                "监测服务连接失败：" + AutoScaleUserService.message(error) +
-                    "。请点击“重新连接监测服务”。"
-            )
+            synchronized(LOCK) {
+                if (expectedTokenGeneration == generation) {
+                    expectedToken = ""
+                    expectedTokenGeneration = -1L
+                }
+            }
+            failure("daemon_launch_failed", error)
+            val message = "本机 ADB 启动监测服务失败：" + AutoScaleUserService.message(error) + "。请点击“重新连接监测服务”。"
+            connectionState.fail(generation, message)
+            reportConnectionError(message, generation)
         }
     }
 
@@ -286,7 +333,6 @@ object AutoScaleBridge {
             if (code == AutoScaleUserService.CONFIGURE) {
                 data.writeString(json)
                 data.writeStrongBinder(life)
-                data.writeStrongBinder(Shizuku.getBinder())
             }
             if (!target.transact(code, data, reply, 0)) {
                 throw RemoteException("Unknown autoscale IPC")
@@ -299,80 +345,95 @@ object AutoScaleBridge {
         }
     }
 
-    private fun refresh() {
-        if (context == null || Build.VERSION.SDK_INT < 34) return
+    @Volatile
+    internal var remote: IBinder? = null
+
+    internal class ServiceSnapshot(val generation: Long, val json: String)
+
+    private fun refresh(forceProbe: Boolean = false) {
+        val app = context ?: return
+        if (Build.VERSION.SDK_INT < 34) return
         try {
-            running = Shizuku.pingBinder()
-            granted = running && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-            change("permission_state", "running=$running granted=$granted")
-            if (!granted) {
-                val target = remote
-                if (target != null) {
-                    try {
-                        event("restore_request", "reason=permission_lost")
-                        transact(AutoScaleUserService.RESTORE, null)
-                        event("restore_sent", "reason=permission_lost")
-                    } catch (error: Exception) {
-                        failure("restore_failed", error)
+            val currentRemote = remote
+            if (currentRemote != null) {
+                if (!currentRemote.isBinderAlive()) {
+                    handleDaemonDied(activeGeneration)
+                    return
+                }
+                localAdbStatus = LocalAdbRuntime.cachedStatus() ?: localAdbStatus
+                val generation = activeGeneration
+                val config = configJson()
+                if (config != sent) {
+                    transact(AutoScaleUserService.CONFIGURE, config)
+                    sent = config
+                    event("configure_sent", "attempt=$generation")
+                }
+                val snapshot = transact(AutoScaleUserService.STATE, null)
+                cached = ServiceSnapshot(generation, snapshot)
+                val json = JSONObject(snapshot)
+                val preferences = store()
+                preferences.edit()
+                    .putBoolean("pendingRestore", json.optBoolean("pendingRestore", true))
+                    .apply()
+                synchronized(LOCK) {
+                    if (json.optString("revision") == preferences.getString("revision", "initial") &&
+                        json.optBoolean("stopped", false)
+                    ) {
+                        preferences.edit().putBoolean("enabled", false).apply()
                     }
                 }
-                connectionState.reset()
-                clearRemote()
-                return
-            }
-            if (remote == null) {
-                if (connectionState.needsStart()) beginConnection(Shizuku.getVersion())
-                reportConnectionError(connectionState.error(), connection)
-                return
-            }
-            val config = configJson()
-            if (config != sent) {
-                transact(AutoScaleUserService.CONFIGURE, config)
-                sent = config
-                event("configure_sent", "attempt=" + (connection?.generation ?: 0L))
-            }
-            val snapshot = transact(AutoScaleUserService.STATE, null)
-            cached = ServiceSnapshot(connection?.generation ?: -1L, snapshot)
-            val json = JSONObject(snapshot)
-            val preferences = store()
-            preferences.edit()
-                .putBoolean("pendingRestore", json.optBoolean("pendingRestore", true))
-                .apply()
-            synchronized(LOCK) {
-                if (json.optString("revision") == preferences.getString("revision", "initial") &&
-                    json.optBoolean("stopped", false)
-                ) {
-                    preferences.edit().putBoolean("enabled", false).apply()
+                val revision = json.optString("revision")
+                if (revision == preferences.getString("revision", "initial")) {
+                    change(
+                        "configure_confirmed",
+                        "attempt=$generation revision=" + shortRevision(revision)
+                    )
+                    if (revision == restoreRevision && !json.optBoolean("enabled", false) &&
+                        !json.optBoolean("pendingRestore", true)
+                    ) {
+                        change("restore_confirmed", "revision=" + shortRevision(revision))
+                    }
                 }
-            }
-            val revision = json.optString("revision")
-            if (revision == preferences.getString("revision", "initial")) {
                 change(
-                    "configure_confirmed",
-                    "attempt=" + (connection?.generation ?: 0L) + " revision=" + shortRevision(revision)
+                    "service_state",
+                    "revision=" + shortRevision(revision) +
+                        " enabled=" + json.optBoolean("enabled", false) +
+                        " active=" + json.optBoolean("active", false) +
+                        " pending_restore=" + json.optBoolean("pendingRestore", true) +
+                        " status=" + json.optString("status") +
+                        " error=" + json.optString("error")
                 )
-                if (revision == restoreRevision && !json.optBoolean("enabled", false) &&
-                    !json.optBoolean("pendingRestore", true)
-                ) {
-                    change("restore_confirmed", "revision=" + shortRevision(revision))
-                }
+                lastError = ""
+                return
             }
+
+            // 未连接时触发一次超时检查；并将自动探测节流至 5 秒一次。
+            val connectionFailure = connectionState.error()
+            reportConnectionError(connectionFailure, activeGeneration)
+            val now = SystemClock.elapsedRealtime()
+            val shouldProbe = forceProbe || localAdbStatus == null || now - lastProbeAtMs >= 5_000L
+            val adbStatus = if (shouldProbe) {
+                LocalAdbRuntime.probe(app).also {
+                    localAdbStatus = it
+                    lastProbeAtMs = now
+                }
+            } else {
+                localAdbStatus
+            }
+            val adbReady = adbStatus?.ready == true
             change(
-                "service_state",
-                "revision=" + shortRevision(revision) +
-                    " enabled=" + json.optBoolean("enabled", false) +
-                    " active=" + json.optBoolean("active", false) +
-                    " pending_restore=" + json.optBoolean("pendingRestore", true) +
-                    " status=" + json.optString("status") +
-                    " error=" + json.optString("error")
+                "local_adb_state",
+                "ready=$adbReady transport=${adbStatus?.transport?.name ?: "NONE"}"
             )
-            lastError = ""
+            if (adbStatus != null && adbStatus.ready && connectionState.needsStart()) {
+                beginConnection(adbStatus, reason = if (forceProbe) "force" else "auto")
+            }
         } catch (error: Throwable) {
             failure("refresh_failed", error)
             lastError = AutoScaleUserService.message(error)
             val target = remote
             if (target != null && !target.isBinderAlive()) {
-                connection?.lost("监测服务已断开，待恢复记录将在重连后检查")
+                handleDaemonDied(activeGeneration)
             }
         }
     }
@@ -381,41 +442,36 @@ object AutoScaleBridge {
         ensure(c)
         val app = context ?: c.applicationContext
         try {
-            val current = connection
+            val generation = activeGeneration
             val snapshot = cached
             val target = remote
             val service = JSONObject(
-                if (current != null && snapshot.generation == current.generation) snapshot.json else "{}"
+                if (generation > 0L && snapshot.generation == generation) snapshot.json else "{}"
             )
-            val json = JSONObject()
-            val connected = current != null && connectionState.ready(current.generation) &&
-                target != null && running && granted && target.isBinderAlive()
-            var installed = false
-            try {
-                app.packageManager.getApplicationInfo("moe.shizuku.privileged.api", 0)
-                installed = true
-            } catch (ignored: Exception) {
-            }
+            val adbStatus = localAdbStatus ?: LocalAdbRuntime.cachedStatus()
+            val adbReady = adbStatus?.ready == true
+            val connected = generation > 0L && connectionState.ready(generation) &&
+                target != null && target.isBinderAlive()
             val requested = settings()
             val rules = AutoScaleRules.parse(requested.rulesJson)
             val first = rules.first()
             val acknowledged = connected && service.optString("revision") == requested.revision
             val enabled = if (acknowledged) service.optBoolean("enabled", false) else requested.enabled
-            val active = connected && acknowledged && granted && service.optBoolean("active", false)
+            val active = connected && acknowledged && service.optBoolean("active", false)
+            val connectionFailure = connectionState.error()
+            reportConnectionError(connectionFailure, generation)
             val status = when {
                 Build.VERSION.SDK_INT < 34 -> "需要 Android 14 或更高版本"
-                !installed && !running -> "请先安装并启动 Shizuku"
-                !running -> "请先启动 Shizuku"
-                !granted -> "请授权 Shizuku"
-                !connected -> "正在连接独立监测服务"
-                else -> service.optString("status", "正在连接")
+                connected -> service.optString("status", "正在连接")
+                adbStatus == null -> "正在检测本机 ADB 服务"
+                !adbReady -> "请先开启或配置本机 ADB"
+                connectionFailure.isNotEmpty() -> "独立监测服务连接失败"
+                else -> "正在通过本机 ADB 启动监测服务"
             }
-            val connectionFailure = connectionState.error()
-            reportConnectionError(connectionFailure, current)
-            val shownStatus = if (running && granted && !connected && connectionFailure.isNotEmpty()) {
-                "独立监测服务连接失败"
-            } else {
-                status
+            val errorText = when {
+                !connected && adbStatus != null && !adbReady && lastError.isBlank() -> adbStatus.message
+                !connected && adbReady && connectionFailure.isNotEmpty() -> connectionFailure
+                else -> lastError
             }
             val feedback = StateFeedback.select(
                 connected,
@@ -423,24 +479,25 @@ object AutoScaleBridge {
                 service.optBoolean("runtimeReady", false),
                 service.optBoolean("pendingRestore", true),
                 enabled,
-                shownStatus,
+                status,
                 service.optString("error", ""),
-                if (running && granted && !connected && connectionFailure.isNotEmpty()) {
-                    connectionFailure
-                } else {
-                    lastError
-                }
+                errorText
             )
-            return json
+            return JSONObject()
                 .put(
                     "supported",
                     Build.VERSION.SDK_INT >= 34 && !(connected &&
                         service.optBoolean("capabilityChecked", false) &&
                         !service.optBoolean("runtimeReady", false))
                 )
-                .put("shizukuInstalled", installed || running)
-                .put("shizukuRunning", running)
-                .put("permissionGranted", granted)
+                .put("localAdbReady", adbReady || connected)
+                .put(
+                    "localAdbTransport",
+                    adbStatus?.transport?.name ?: if (connected) LocalAdbTransportKind.DIRECT_5555.name else LocalAdbTransportKind.NONE.name
+                )
+                .put("localAdbMessage", adbStatus?.message ?: "正在检测本机 ADB 服务…")
+                .put("localAdbPort", adbStatus?.directPort ?: LocalAdbSettings.getPort(app))
+                .put("permissionGranted", adbReady || connected)
                 .put("enabled", enabled)
                 .put("connected", connected)
                 .put("acknowledged", acknowledged)
@@ -518,76 +575,60 @@ object AutoScaleBridge {
         return result.toString()
     }
 
-    fun requestPermission(activity: Activity) {
-        ensure(activity)
-        event("permission_action", "android_api=" + Build.VERSION.SDK_INT)
+    fun requestReconnect(c: Context) {
+        ensure(c)
+        val app = context ?: c.applicationContext
+        event("reconnect_action", "android_api=" + Build.VERSION.SDK_INT)
         if (Build.VERSION.SDK_INT < 34) {
             lastError = "需要 Android 14 或更高版本"
             return
         }
-        try {
-            if (!Shizuku.pingBinder()) {
-                lastError = "请先启动 Shizuku"
-                return
-            }
-            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                worker.execute {
-                    try {
-                        running = Shizuku.pingBinder()
-                        granted = running &&
-                            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-                        val current = connection
-                        if (!granted) {
-                            refresh()
-                            return@execute
-                        }
-                        val target = remote
-                        if (current != null && connectionState.ready(current.generation) &&
-                            target != null && target.isBinderAlive()
-                        ) {
-                            refresh()
-                            return@execute
-                        }
-                        beginConnection(Shizuku.getVersion())
-                    } catch (error: Throwable) {
-                        failure("permission_failed", error)
-                        lastError = AutoScaleUserService.message(error)
-                    }
+        worker.execute {
+            try {
+                lastError = ""
+                connectionState.reset()
+                clearRemote(destroyPrevious = true)
+                val adbStatus = LocalAdbRuntime.probe(app, forceWirelessDiscovery = false)
+                localAdbStatus = adbStatus
+                lastProbeAtMs = SystemClock.elapsedRealtime()
+                if (!adbStatus.ready) {
+                    lastError = adbStatus.message
+                    change("reconnect_adb_unavailable", "transport=${adbStatus.transport.name}")
+                    return@execute
                 }
-            } else {
-                event("permission_request", "request=6104")
-                Shizuku.requestPermission(6104)
+                beginConnection(adbStatus, reason = "reconnect")
+            } catch (error: Throwable) {
+                failure("reconnect_failed", error)
+                lastError = AutoScaleUserService.message(error)
             }
-        } catch (error: Exception) {
-            failure("permission_failed", error)
-            lastError = AutoScaleUserService.message(error)
         }
     }
 
     fun bootRetry(c: Context) {
         ensure(c)
+        val app = context ?: c.applicationContext
         worker.execute {
             try {
-                running = Shizuku.pingBinder()
-                granted = running && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-                val current = connection
                 val target = remote
-                if (!running || !granted) {
-                    change("boot_wait", "running=$running granted=$granted")
+                if (target != null && target.isBinderAlive() && connectionState.ready(activeGeneration)) {
+                    refresh(false)
                     return@execute
                 }
-                if (current != null && target != null && target.isBinderAlive() &&
-                    connectionState.ready(current.generation)
-                ) {
+                val adbStatus = LocalAdbRuntime.probe(app)
+                localAdbStatus = adbStatus
+                lastProbeAtMs = SystemClock.elapsedRealtime()
+                if (!adbStatus.ready) {
+                    change("boot_wait", "adb_ready=false transport=${adbStatus.transport.name}")
                     return@execute
                 }
-                // Only a terminal connection failure is reset here. An in-flight
-                // bind keeps its original generation and 35-second deadline.
-                if (connectionState.error().isEmpty()) return@execute
-                event("boot_retry", "attempt=" + (current?.generation ?: 0L))
-                connectionState.reset()
-                clearRemote()
-                beginConnection(Shizuku.getVersion())
+                if (connectionState.error().isNotEmpty()) {
+                    event("boot_retry", "attempt=$activeGeneration")
+                    connectionState.reset()
+                    clearRemote()
+                }
+                if (connectionState.needsStart()) {
+                    beginConnection(adbStatus, reason = "boot_retry")
+                }
             } catch (error: Throwable) {
                 failure("boot_retry_failed", error)
                 lastError = AutoScaleUserService.message(error)
@@ -669,10 +710,11 @@ object AutoScaleBridge {
                 if (Build.VERSION.SDK_INT < 34) {
                     throw IllegalStateException("需要 Android 14 或更高版本")
                 }
-                if (!Shizuku.pingBinder() ||
-                    Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
-                ) {
-                    throw IllegalStateException("请先启动并授权 Shizuku")
+                val currentRemote = remote
+                val adbReady = (currentRemote != null && runCatching { currentRemote.pingBinder() }.getOrDefault(false)) ||
+                    LocalAdbRuntime.probe(app).ready
+                if (!adbReady) {
+                    throw IllegalStateException("请先确保本机 ADB 已就绪")
                 }
             }
             val first = rules.first()
@@ -714,7 +756,7 @@ object AutoScaleBridge {
                 "revision=" + shortRevision(newRevision)
             )
             lastError = ""
-            worker.execute { refresh() }
+            worker.execute { refresh(true) }
         } catch (error: Exception) {
             failure("configure_failed", error)
             lastError = AutoScaleUserService.message(error)
@@ -745,7 +787,7 @@ object AutoScaleBridge {
                 lastError = AutoScaleUserService.message(error)
             }
             sent = ""
-            refresh()
+            refresh(true)
         }
         return state(c)
     }

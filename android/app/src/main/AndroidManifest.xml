@@ -8,7 +8,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -18,7 +17,6 @@
         这里显式列出全部 26 个卡片槽位与桥模板包；不使用 QUERY_ALL_PACKAGES。
     -->
     <queries>
-        <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.tinnove.launcher" />
         <package android:name="com.ximalaya.ting.android.car" />
         <package android:name="com.ximalaya.ting.android.carkids" />
@@ -58,7 +56,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="深蓝L06工具箱"
+        android:label="${appLabel}"
         android:resizeableActivity="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Deepal">
@@ -162,21 +160,15 @@
             </intent-filter>
         </receiver>
 
-        <receiver
-            android:name=".installer.DirectInstallResultReceiver"
-            android:exported="false" />
-
         <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="dev.deepal.toolbox.shizuku"
-            android:multiprocess="false"
-            android:enabled="true"
+            android:name=".autoscale.AutoScaleDaemonProvider"
+            android:authorities="${applicationId}.autoscale.daemon"
             android:exported="true"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+            android:multiprocess="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="dev.deepal.toolbox.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

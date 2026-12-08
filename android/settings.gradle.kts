@@ -15,7 +15,6 @@ dependencyResolutionManagement {
         maven { url = uri("https://maven.aliyun.com/repository/public") }
         flatDir {
             dirs(
-                file("deps/shizuku"),
                 file("deps/hiddenapibypass")
             )
         }

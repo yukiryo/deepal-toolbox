@@ -64,13 +64,13 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     private var ambientRestoreBadge: MaterialTextView? = null
     private var batteryBadge: MaterialTextView? = null
     private var notifBadge: MaterialTextView? = null
-    private var shizuku: MaterialTextView? = null
+    private var localAdbStatusText: MaterialTextView? = null
     private var history: MaterialTextView? = null
     private var backgroundToggle: MaterialSwitch? = null
     private var bootToggle: MaterialSwitch? = null
     private var requestPermissions: com.google.android.material.button.MaterialButton? = null
     private var notificationSettings: com.google.android.material.button.MaterialButton? = null
-    private var openShizuku: com.google.android.material.button.MaterialButton? = null
+    private var configLocalAdb: com.google.android.material.button.MaterialButton? = null
     private var stopHost: com.google.android.material.button.MaterialButton? = null
 
     init {
@@ -122,8 +122,8 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             logAction("boot", "toggle", "开机自动恢复=$value", DiagnosticResult.SUCCESS)
             update()
             if (value) activity.requestBackgroundPermissions()
-        }.apply { contentDescription = "开机后恢复已开启功能并重连 Shizuku" }
-        context.addListRow(protectCard, "开机自动恢复", "开机后恢复已开启功能并重连 Shizuku。", trailing = bootToggle)
+        }.apply { contentDescription = "开机后恢复已开启功能并自动同步本机 ADB 规则" }
+        context.addListRow(protectCard, "开机自动恢复", "开机后恢复已开启功能，并在本机 ADB 就绪时自动恢复监测与横屏规则。", trailing = bootToggle)
 
         val restoreCard = context.addPaneCard(focus, "将恢复的功能")
         bgRestoreBadge = context.statusBadge("未开启")
@@ -167,29 +167,33 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         )
     }
 
-    /** 支持窗格：Shizuku 自动重连、最近恢复记录与运行边界说明（无嵌套卡片）。 */
+    /** 支持窗格：本机 ADB 同步状态、最近恢复记录与运行边界说明（无嵌套卡片）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
-        val shizukuSec = context.addSupportingSection(supporting, "Shizuku 自动重连")
-        context.addSpace(shizukuSec, 12)
-        shizuku = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+        val adbSec = context.addSupportingSection(supporting, "本机 ADB 开机恢复")
+        context.addSpace(adbSec, 12)
+        localAdbStatusText = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setTextIsSelectable(true)
         }
-        shizukuSec.addView(shizuku)
-        context.addSpace(shizukuSec, 12)
-        openShizuku = context.button("打开 Shizuku", style = ButtonStyle.TONAL) { openShizukuApp() }
-        shizukuSec.addView(
-            openShizuku,
+        adbSec.addView(localAdbStatusText)
+        context.addSpace(adbSec, 12)
+        configLocalAdb = context.button("配置本机 ADB", style = ButtonStyle.TONAL) {
+            dev.deepal.toolbox.ui.LocalAdbConfigDialog.show(activity) {
+                if (!disposed) update()
+            }
+        }
+        adbSec.addView(
+            configLocalAdb,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        context.addSpace(shizukuSec, 8)
+        context.addSpace(adbSec, 8)
         stopHost = context.button("停止本次开机等待", style = ButtonStyle.OUTLINED) {
             BootRestoreService.stop(activity)
             logAction("boot", "stop", "用户停止本次开机等待", DiagnosticResult.SUCCESS)
             update()
         }
-        shizukuSec.addView(
+        adbSec.addView(
             stopHost,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
@@ -203,7 +207,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             supporting,
             "运行边界说明",
             listOf(
-                "工具箱会自动连接已启动的 Shizuku，但无法代替它启动服务或重新授权。",
+                "开机后工具箱会最长等待 60 秒本机 ADB 就绪并自动同步「应用自动缩放」与「强制锁定横屏」。",
                 "系统强制停止、厂商深度清理或车机自启动限制仍可能中断后台与恢复流程。"
             )
         )
@@ -245,22 +249,22 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
                         if (bootEnabled) BadgeTone.SUCCESS else BadgeTone.WARNING
                     )
                 snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty() ->
-                    updateFeatureBadge(landscapeRestoreBadge, bootEnabled, true, "将校对并连 Shizuku")
+                    updateFeatureBadge(landscapeRestoreBadge, bootEnabled, true, "将连 ADB 校对")
                 else ->
-                    updateFeatureBadge(landscapeRestoreBadge, bootEnabled, false, "将校对并连 Shizuku")
+                    updateFeatureBadge(landscapeRestoreBadge, bootEnabled, false, "将连 ADB 校对")
             }
-            val landscapeNeedsShizuku = (snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty()) ||
+            val landscapeNeedsAdb = (snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty()) ||
                 snapshot.landscapePendingResetCount > 0
-            val anyNeedsShizuku = snapshot.bootAutoScaleDesired || landscapeNeedsShizuku
-            updateFeatureBadge(autoScaleRestoreBadge, bootEnabled, snapshot.autoScaleEnabled || snapshot.bootAutoScaleDesired, "将恢复并连 Shizuku")
+            val anyNeedsAdb = snapshot.bootAutoScaleDesired || landscapeNeedsAdb
+            updateFeatureBadge(autoScaleRestoreBadge, bootEnabled, snapshot.autoScaleEnabled || snapshot.bootAutoScaleDesired, "将连 ADB 恢复")
             updateFeatureBadge(hudRestoreBadge, bootEnabled, snapshot.hudLyricsEnabled, "将恢复")
             updateFeatureBadge(mediaCardRestoreBadge, bootEnabled, MediaCardSettings.enabled(activity), "将恢复")
             updateFeatureBadge(islandRestoreBadge, bootEnabled, SceneIslandSettings.enabled(activity), "将恢复")
             updateFeatureBadge(ambientRestoreBadge, bootEnabled, AmbientRhythmSettings.enabled(activity), "将恢复")
-            shizuku?.text = snapshot.bootLiveStatus ?: if (anyNeedsShizuku) {
-                "开机后会等待 Shizuku 并自动同步（自动缩放 / 强制横屏）。Shizuku 必须先运行。"
-            } else "开启自动缩放或强制横屏后，这里会显示开机自动重连与校对状态。"
-            openShizuku?.setVisibilityAnimated(anyNeedsShizuku)
+            localAdbStatusText?.text = snapshot.bootLiveStatus ?: if (anyNeedsAdb) {
+                "开机后会等待本机 ADB 就绪并自动同步（自动缩放 / 强制横屏）。"
+            } else "开启自动缩放或强制横屏后，这里会显示开机本机 ADB 自动同步与校对状态。"
+            configLocalAdb?.setVisibilityAnimated(anyNeedsAdb)
             stopHost?.setVisibilityAnimated(BootRestoreService.isRunning)
             val batteryExempt = isIgnoringBatteryOptimizations(activity)
             val notificationsGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
@@ -283,18 +287,6 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             startOnBoot -> badge?.updateBadge(restoreText, BadgeTone.SUCCESS)
             else -> badge?.updateBadge("已开 · 未自启", BadgeTone.WARNING)
         }
-    }
-
-    private fun openShizukuApp() {
-        val intent = activity.packageManager.getLaunchIntentForPackage(ToolboxPreferences.SHIZUKU_PACKAGE)
-        if (intent == null) {
-            activity.showError("未找到 Shizuku，请先安装 Shizuku。")
-            return
-        }
-        runCatching {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            activity.startActivity(intent)
-        }.onFailure { activity.showError("无法打开 Shizuku，请在桌面启动它。") }
     }
 
     private fun isIgnoringBatteryOptimizations(context: Context): Boolean = runCatching {

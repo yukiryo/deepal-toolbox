@@ -294,12 +294,12 @@ class AutoScaleRuntimeTest {
         val clock = TestClock()
         val state = ConnectionState(clock)
         assertTrue(state.needsStart())
-        val attempt = state.begin(13)
+        val attempt = state.begin()
         assertTrue(state.canBind(attempt))
-        clock.now = 34999L
+        clock.now = 24999L
         assertTrue(state.error().isEmpty())
-        clock.now = 35000L
-        assertTrue(state.error().contains("35 秒"))
+        clock.now = 25000L
+        assertTrue(state.error().contains("25 秒"))
         assertFalse(state.canBind(attempt))
         assertFalse(state.needsStart())
         assertFalse(state.connected(attempt))
@@ -312,13 +312,13 @@ class AutoScaleRuntimeTest {
     fun connectionStateReusesServiceAndRejectsStaleCallbacks() {
         val clock = TestClock()
         val state = ConnectionState(clock)
-        val first = state.begin(13)
-        clock.now = 35000L
+        val first = state.begin()
+        clock.now = 25000L
         state.error()
-        val retry = state.begin(13)
+        val retry = state.begin()
         assertNotEquals(first, retry)
         assertTrue(state.canBind(retry))
-        clock.now = 69999L
+        clock.now = 49999L
         assertTrue(state.connected(retry))
         clock.now = 1000000L
         assertTrue(state.ready(retry) && state.error().isEmpty())
@@ -326,8 +326,8 @@ class AutoScaleRuntimeTest {
 
         val staleClock = TestClock()
         val stale = ConnectionState(staleClock)
-        val old = stale.begin(13)
-        val current = stale.begin(13)
+        val old = stale.begin()
+        val current = stale.begin()
         assertFalse(stale.connected(old))
         assertFalse(stale.fail(old, "old failure"))
         assertFalse(stale.lost(old, "old death"))
@@ -337,36 +337,23 @@ class AutoScaleRuntimeTest {
     }
 
     @Test
-    fun connectionStateVersionGateAndDeathHandling() {
-        val clock = TestClock()
-        val state = ConnectionState(clock)
-        val old = state.begin(12)
-        assertFalse(state.canBind(old))
-        assertTrue(state.error().contains("v13"))
-        assertFalse(state.needsStart())
-        val unknown = state.begin(-1)
-        assertFalse(state.canBind(unknown))
-        assertTrue(state.error().contains("无法读取"))
-        assertFalse(state.error().contains("过旧"))
-        val current = state.begin(13)
-        assertTrue(state.canBind(current) && state.connected(current))
-
+    fun connectionStateFailureDeathAndResetHandling() {
         val deathClock = TestClock()
         val death = ConnectionState(deathClock)
-        val first = death.begin(13)
+        val first = death.begin()
         assertTrue(death.fail(first, "linkToDeath failed"))
         assertTrue(death.error().contains("linkToDeath failed"))
         assertFalse(death.connected(first) || death.needsStart())
-        val retry = death.begin(13)
+        val retry = death.begin()
         death.connected(retry)
         assertTrue(death.lost(retry, "Binder died"))
         assertTrue(!death.ready(retry) && death.needsStart())
-        val replacement = death.begin(13)
+        val replacement = death.begin()
         assertTrue(death.connected(replacement) && death.error().isEmpty())
         death.reset()
         assertFalse(death.ready(replacement) || death.connected(replacement))
         assertTrue(death.needsStart())
-        val starting = death.begin(13)
+        val starting = death.begin()
         assertTrue(death.lost(starting, "Startup failed"))
         assertFalse(death.needsStart())
         assertTrue(death.error().contains("Startup failed"))

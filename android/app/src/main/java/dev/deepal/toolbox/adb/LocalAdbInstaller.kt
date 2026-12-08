@@ -43,6 +43,7 @@ object LocalAdbInstaller {
 
     fun cancelProbe() {
         probeCancelled.set(true)
+        LocalAdbRuntime.cancelProbe()
         runCatching { activeProbeSocket.getAndSet(null)?.close() }
         ToolboxDiagnostics.event(MODULE, "probe_cancel", DiagnosticResult.FAILURE, "已停止本机 ADB 探测")
     }
@@ -50,6 +51,7 @@ object LocalAdbInstaller {
     fun cancel() {
         cancelled.set(true)
         probeCancelled.set(true)
+        LocalAdbRuntime.cancelOperations()
         runCatching { activeProbeSocket.getAndSet(null)?.close() }
         runCatching { activeClient.get()?.cancelInstall() }
         ToolboxDiagnostics.event(MODULE, "cancel", DiagnosticResult.FAILURE, "已请求取消本机 ADB 操作")
@@ -142,7 +144,7 @@ object LocalAdbInstaller {
     fun install(
         context: Context,
         apkFile: File,
-        port: Int = LocalAdbPolicy.DEFAULT_PORT,
+        port: Int = LocalAdbSettings.getPort(context),
         verification: CharArray? = null,
         relaunchSelfOnSuccess: Boolean = true,
         onStage: (String) -> Unit = {}
@@ -188,7 +190,32 @@ object LocalAdbInstaller {
                 throw CancellationException("已取消本机 ADB 安装")
             }
             val candidate = probeResult.candidate
-                ?: throw LocalAdbUnavailableException(probeResult.message)
+            if (candidate == null) {
+                if (verification == null && LocalAdbSettings.isWirelessEnabled(app)) {
+                    val wirelessResult = runCatching {
+                        LocalAdbRuntime.installOverWireless(app, apkFile, relaunchComponent, onStage)
+                    }
+                    if (wirelessResult.isSuccess) {
+                        val res = wirelessResult.getOrThrow()
+                        matchedKind = res.matchedKind
+                        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                        ToolboxDiagnostics.event(
+                            MODULE,
+                            "install",
+                            DiagnosticResult.SUCCESS,
+                            LocalAdbPolicy.formatDiagnosticDetail("success_wireless", res.port, res.matchedKind, selfUpdate, elapsedMs)
+                        )
+                        return res
+                    }
+                    val wirelessErr = wirelessResult.exceptionOrNull()
+                    if (wirelessErr is CancellationException ||
+                        wirelessErr is LocalAdbPackageRejectedException
+                    ) {
+                        throw wirelessErr
+                    }
+                }
+                throw LocalAdbUnavailableException(probeResult.message)
+            }
             matchedKind = candidate.kindLabel
 
             val keyDirectory = File(app.filesDir, "adb/l06-keys")

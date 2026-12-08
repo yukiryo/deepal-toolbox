@@ -1,7 +1,6 @@
 package dev.deepal.toolbox.background
 
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -37,8 +36,8 @@ class BootRestoreService : Service() {
         private const val NOTIFICATION_ID = 4301
         private const val RESTORE_DELAY_MS = 1_500L
         private const val UNLOCK_POLL_MS = 1_500L
-        private const val SHIZUKU_RETRY_MS = 3_000L
-        private const val SHIZUKU_WAIT_LIMIT_MS = 5 * 60_000L
+        private const val LOCAL_ADB_RETRY_MS = 3_000L
+        private const val LOCAL_ADB_WAIT_LIMIT_MS = 60_000L
 
         @Volatile
         var isRunning: Boolean = false
@@ -69,9 +68,9 @@ class BootRestoreService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var restoreRunnable: Runnable? = null
-    private var shizukuWaitRunnable: Runnable? = null
+    private var localAdbWaitRunnable: Runnable? = null
     private var landscapeReconcileJob: Job? = null
-    private var shizukuWaitStarted = 0L
+    private var localAdbWaitStarted = 0L
     private var autoScaleWaitSignature = ""
     private var autoScaleReapplyAttempts = 0
     private var autoScaleDone = false
@@ -114,7 +113,7 @@ class BootRestoreService : Service() {
                 target = BootRestoreService::class.java,
                 notificationId = NOTIFICATION_ID,
                 stopLabel = "停止本次等待",
-                extraAction = if (unlocked) buildShizukuAction() else null
+                extraAction = null
             )
             ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
             isRunning = true
@@ -157,7 +156,7 @@ class BootRestoreService : Service() {
     }
 
     private fun restore(signal: String, startId: Int) {
-        cancelShizukuWait()
+        cancelLocalAdbWait()
         val results = mutableListOf<String>()
         var needAutoScaleWait = false
         var needLandscapeWait = false
@@ -187,9 +186,9 @@ class BootRestoreService : Service() {
             } else if (landscapeNeedsWork) {
                 needLandscapeWait = true
                 results += if (snapshot.landscapePendingResetCount > 0 && !snapshot.landscapeEnabled) {
-                    "强制横屏=待精准还原，等待 Shizuku"
+                    "强制横屏=待精准还原，等待本机 ADB"
                 } else {
-                    "强制横屏=等待 Shizuku 校对"
+                    "强制横屏=等待本机 ADB 校对"
                 }
             }
             if (snapshot.bootAutoScaleDesired) {
@@ -201,7 +200,7 @@ class BootRestoreService : Service() {
                     val saved = ToolboxPreferences.writeAutoScaleRules(this, rules, true)
                     if (saved) {
                         AutoScaleController.bootRetry(this)
-                        results += "自动缩放=已写入启用意图，等待 Shizuku"
+                        results += "自动缩放=已写入启用意图，等待本机 ADB"
                         needAutoScaleWait = true
                     } else {
                         results += "自动缩放=启用意图写入失败"
@@ -277,17 +276,17 @@ class BootRestoreService : Service() {
                     )
                 }
             }
-            val waitingShizuku = needAutoScaleWait || needLandscapeWait
+            val waitingLocalAdb = needAutoScaleWait || needLandscapeWait
             val summary = results.joinToString("；").ifEmpty { "无已开启功能" }
             ToolboxPreferences.recordLiveStatus(
                 this,
-                if (waitingShizuku) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
+                if (waitingLocalAdb) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
             )
             ToolboxPreferences.boot(this).edit().putString("lastReport", summary).apply()
-            ToolboxPreferences.recordBootStage(this, if (waitingShizuku) "shizuku_waiting" else "restore_completed")
+            ToolboxPreferences.recordBootStage(this, if (waitingLocalAdb) "local_adb_waiting" else "restore_completed")
             ToolboxDiagnostics.event(
                 "boot-start",
-                if (waitingShizuku) "restore_waiting_shizuku" else "restore_completed",
+                if (waitingLocalAdb) "restore_waiting_local_adb" else "restore_completed",
                 DiagnosticResult.SUCCESS,
                 "信号=$signal；未启动界面；$summary"
             )
@@ -298,20 +297,20 @@ class BootRestoreService : Service() {
             return
         }
         if (needAutoScaleWait || needLandscapeWait) {
-            startShizukuWait(signal, startId, needAutoScaleWait, needLandscapeWait)
+            startLocalAdbWait(signal, startId, needAutoScaleWait, needLandscapeWait)
         } else {
             finish(startId)
         }
     }
 
-    private fun startShizukuWait(
+    private fun startLocalAdbWait(
         signal: String,
         startId: Int,
         needAutoScale: Boolean,
         needLandscape: Boolean
     ) {
-        cancelShizukuWait()
-        shizukuWaitStarted = SystemClock.elapsedRealtime()
+        cancelLocalAdbWait()
+        localAdbWaitStarted = SystemClock.elapsedRealtime()
         autoScaleWaitSignature = ""
         autoScaleReapplyAttempts = 0
         autoScaleDone = !needAutoScale
@@ -321,17 +320,17 @@ class BootRestoreService : Service() {
         val runnable = object : Runnable {
             override fun run() {
                 if (!ToolboxPreferences.shouldStartThisBoot(this@BootRestoreService)) {
-                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机 Shizuku 等待已停止。")
+                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机本机 ADB 等待已停止。")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "shizuku_wait_cancelled",
+                        "local_adb_wait_cancelled",
                         DiagnosticResult.SUCCESS,
                         "用户关闭开机自启或停止本次等待"
                     )
                     finish(startId)
                     return
                 }
-                val elapsed = SystemClock.elapsedRealtime() - shizukuWaitStarted
+                val elapsed = SystemClock.elapsedRealtime() - localAdbWaitStarted
                 var autoStatusText = ""
 
                 if (!autoScaleDone) {
@@ -402,7 +401,7 @@ class BootRestoreService : Service() {
                                     "outcome=${res.outcome.name}；${res.message}"
                                 )
                             }
-                            BootReconcileOutcome.WAITING_SHIZUKU -> Unit
+                            BootReconcileOutcome.WAITING_LOCAL_ADB -> Unit
                         }
                     }
                 }
@@ -411,12 +410,12 @@ class BootRestoreService : Service() {
                     val doneMsg = buildList {
                         if (needAutoScale) add("自动缩放已连接并启用")
                         if (needLandscape && landscapeLastMessage.isNotBlank()) add(landscapeLastMessage)
-                    }.joinToString("；").ifBlank { "开机 Shizuku 功能已恢复" }
+                    }.joinToString("；").ifBlank { "开机特权功能已恢复" }
                     ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机恢复完成：$doneMsg。")
                     ToolboxPreferences.recordBootStage(this@BootRestoreService, "restore_completed")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "shizuku_restore_ready",
+                        "local_adb_restore_ready",
                         DiagnosticResult.SUCCESS,
                         "耗时=${elapsed}ms；信号=$signal；$doneMsg"
                     )
@@ -424,13 +423,13 @@ class BootRestoreService : Service() {
                     return
                 }
 
-                if (elapsed >= SHIZUKU_WAIT_LIMIT_MS) {
-                    val timeoutText = "开机等待 Shizuku 超时；启动并授权 Shizuku 后打开工具箱会自动完成同步/还原。"
+                if (elapsed >= LOCAL_ADB_WAIT_LIMIT_MS) {
+                    val timeoutText = "开机等待本机 ADB 超时；请确认车机调试开关或本机无线调试可用后打开工具箱完成同步/还原。"
                     ToolboxPreferences.recordLiveStatus(this@BootRestoreService, timeoutText)
                     ToolboxPreferences.recordBootStage(this@BootRestoreService, "restore_wait_timeout")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "shizuku_wait_timeout",
+                        "local_adb_wait_timeout",
                         DiagnosticResult.FAILURE,
                         "已等待=${elapsed}ms；autoDone=$autoScaleDone；landscapeDone=$landscapeDone；status=$autoStatusText"
                     )
@@ -440,10 +439,10 @@ class BootRestoreService : Service() {
 
                 val hint = autoStatusText.ifBlank { landscapeLastMessage }
                 updateWaitNotification(elapsed, hint, needAutoScale && !autoScaleDone, needLandscape && !landscapeDone)
-                handler.postDelayed(this, SHIZUKU_RETRY_MS)
+                handler.postDelayed(this, LOCAL_ADB_RETRY_MS)
             }
         }
-        shizukuWaitRunnable = runnable
+        localAdbWaitRunnable = runnable
         handler.post(runnable)
     }
 
@@ -458,7 +457,7 @@ class BootRestoreService : Service() {
             waitingLandscape -> "强制横屏"
             else -> "自动缩放"
         }
-        val text = "正在等待 Shizuku 并恢复$targetText（已等待 ${elapsedMs / 1000} 秒）" +
+        val text = "正在等待本机 ADB 并恢复$targetText（已等待 ${elapsedMs / 1000} 秒）" +
             if (status.isBlank()) "" else "：${status.take(80)}"
         val notification = ServiceNotifications.build(
             context = this,
@@ -469,29 +468,16 @@ class BootRestoreService : Service() {
             target = BootRestoreService::class.java,
             notificationId = NOTIFICATION_ID,
             stopLabel = "停止本次等待",
-            extraAction = buildShizukuAction()
+            extraAction = null
         )
         runCatching {
             getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
         }
     }
 
-    private fun buildShizukuAction(): Pair<String, PendingIntent>? = runCatching {
-        val shizukuIntent = packageManager?.getLaunchIntentForPackage(ToolboxPreferences.SHIZUKU_PACKAGE)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            ?: return@runCatching null
-        val pending = PendingIntent.getActivity(
-            this,
-            NOTIFICATION_ID + 2,
-            shizukuIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        "打开 Shizuku" to pending
-    }.getOrNull()
-
-    private fun cancelShizukuWait() {
-        shizukuWaitRunnable?.let(handler::removeCallbacks)
-        shizukuWaitRunnable = null
+    private fun cancelLocalAdbWait() {
+        localAdbWaitRunnable?.let(handler::removeCallbacks)
+        localAdbWaitRunnable = null
         landscapeReconcileJob?.cancel()
         landscapeReconcileJob = null
         landscapeInFlight = false
@@ -500,7 +486,7 @@ class BootRestoreService : Service() {
     override fun onDestroy() {
         isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
-        cancelShizukuWait()
+        cancelLocalAdbWait()
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (ToolboxPreferences.isUserUnlocked(this)) {
@@ -515,7 +501,7 @@ class BootRestoreService : Service() {
         isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
         restoreRunnable = null
-        cancelShizukuWait()
+        cancelLocalAdbWait()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
     }

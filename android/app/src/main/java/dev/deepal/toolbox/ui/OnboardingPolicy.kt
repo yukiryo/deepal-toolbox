@@ -6,11 +6,6 @@ object OnboardingPolicy {
     const val STEP_TOOLS = 2
     const val STEP_PREREQS = 3
 
-    const val SHIZUKU_RELEASES_URL = "https://github.com/RikkaApps/Shizuku/releases"
-    const val SHIZUKU_GUIDE_URL = "https://shizuku.rikka.app/zh-hans/"
-    const val SHIZUKU_RELEASES_DISPLAY = "github.com/RikkaApps/Shizuku/releases"
-    const val SHIZUKU_GUIDE_DISPLAY = "shizuku.rikka.app/zh-hans/"
-
     const val REASON_COMPLETED = "completed"
     const val REASON_SKIPPED = "skipped"
     const val REASON_CANCELLED = "cancelled"
@@ -25,26 +20,19 @@ object OnboardingPolicy {
         SKIP_EXISTING_USER_UPGRADE
     }
 
-    enum class ShizukuStatusKind {
-        READY,
-        UNAUTHORIZED,
-        STOPPED,
-        UNINSTALLED
+    enum class LocalAdbCheckKind {
+        CHECKING,
+        READY_DIRECT,
+        READY_WIRELESS,
+        NOT_READY
     }
 
-    enum class ShizukuAction {
-        NONE,
-        DOWNLOAD,
-        OPEN_APP,
-        AUTHORIZE
-    }
-
-    data class ShizukuDisplaySpec(
-        val kind: ShizukuStatusKind,
+    data class LocalAdbDisplaySpec(
+        val kind: LocalAdbCheckKind,
         val badgeLabel: String,
-        val primaryAction: ShizukuAction,
-        val primaryActionLabel: String?,
-        val showGuideLink: Boolean
+        val detailText: String,
+        val showRetryButton: Boolean = true,
+        val showConfigButton: Boolean = true
     )
 
     data class BackgroundDisplaySpec(
@@ -100,46 +88,38 @@ object OnboardingPolicy {
     fun toolGridColumns(dialogWidthDp: Float, scalePercent: Int): Int =
         if (scalePercent >= 175 || dialogWidthDp < 480f) 1 else 2
 
-    fun resolveShizukuDisplay(
-        installed: Boolean,
-        running: Boolean,
-        granted: Boolean,
-        preV11: Boolean
-    ): ShizukuDisplaySpec = when {
-        running && granted && !preV11 -> ShizukuDisplaySpec(
-            kind = ShizukuStatusKind.READY,
+    fun resolveLocalAdbDisplay(
+        checked: Boolean,
+        ready: Boolean,
+        transportName: String,
+        directPort: Int,
+        statusMessage: String
+    ): LocalAdbDisplaySpec = when {
+        !checked -> LocalAdbDisplaySpec(
+            kind = LocalAdbCheckKind.CHECKING,
+            badgeLabel = "检查中",
+            detailText = "正在检测本机 ADB 服务（默认端口 $directPort）…"
+        )
+        ready && transportName == "WIRELESS_DEBUG" -> LocalAdbDisplaySpec(
+            kind = LocalAdbCheckKind.READY_WIRELESS,
+            badgeLabel = "无线就绪",
+            detailText = statusMessage.ifBlank {
+                "本机无线调试已就绪，可用于应用自动缩放、强制横屏与静默安装。"
+            }
+        )
+        ready -> LocalAdbDisplaySpec(
+            kind = LocalAdbCheckKind.READY_DIRECT,
             badgeLabel = "已就绪",
-            primaryAction = ShizukuAction.NONE,
-            primaryActionLabel = null,
-            showGuideLink = false
+            detailText = statusMessage.ifBlank {
+                "本机 ADB 已就绪（端口 $directPort），可用于应用自动缩放、强制横屏与静默安装。"
+            }
         )
-        running && preV11 -> ShizukuDisplaySpec(
-            kind = ShizukuStatusKind.UNAUTHORIZED,
-            badgeLabel = "版本过低",
-            primaryAction = ShizukuAction.DOWNLOAD,
-            primaryActionLabel = "下载 Shizuku",
-            showGuideLink = true
-        )
-        running && !granted -> ShizukuDisplaySpec(
-            kind = ShizukuStatusKind.UNAUTHORIZED,
-            badgeLabel = "待授权",
-            primaryAction = ShizukuAction.AUTHORIZE,
-            primaryActionLabel = "授权 Shizuku",
-            showGuideLink = true
-        )
-        installed && !running -> ShizukuDisplaySpec(
-            kind = ShizukuStatusKind.STOPPED,
-            badgeLabel = "未启动",
-            primaryAction = ShizukuAction.OPEN_APP,
-            primaryActionLabel = "打开 Shizuku",
-            showGuideLink = true
-        )
-        else -> ShizukuDisplaySpec(
-            kind = ShizukuStatusKind.UNINSTALLED,
-            badgeLabel = "未安装",
-            primaryAction = ShizukuAction.DOWNLOAD,
-            primaryActionLabel = "下载 Shizuku",
-            showGuideLink = true
+        else -> LocalAdbDisplaySpec(
+            kind = LocalAdbCheckKind.NOT_READY,
+            badgeLabel = "未就绪",
+            detailText = statusMessage.ifBlank {
+                "未检测到本机 ADB（默认端口 $directPort）。可在确认车机调试可用后点「重新检测」，或点「配置本机 ADB」使用无线调试。"
+            }
         )
     }
 

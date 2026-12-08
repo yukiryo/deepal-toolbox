@@ -41,7 +41,7 @@ class ToolboxApplication : Application() {
                 "autoscale",
                 "app_start_restore",
                 DiagnosticResult.START,
-                "检测到开机恢复意图，已确保启用状态并请求 Shizuku 重连"
+                "检测到开机恢复意图，已确保启用状态并请求同步本机 ADB 监测服务"
             )
             AutoScaleController.bootRetry(applicationContext)
         }

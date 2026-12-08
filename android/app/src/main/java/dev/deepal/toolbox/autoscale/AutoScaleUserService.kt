@@ -1,6 +1,5 @@
 package dev.deepal.toolbox.autoscale
 
-import android.content.Context
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -10,8 +9,11 @@ import android.os.Parcel
 import android.os.SystemClock
 import org.json.JSONObject
 
-/** Shizuku daemon UserService: Activity navigation does not own this service. */
-class AutoScaleUserService(context: Context) : Binder() {
+/** 本机 ADB 拉起的独立监测守护进程服务：Activity 导航不拥有此服务。 */
+class AutoScaleUserService(
+    val ownerPackage: String,
+    val ownerUid: Int
+) : Binder() {
 
     companion object {
         const val DESCRIPTOR = "dev.deepal.toolbox.autoscale.UserService.v1"
@@ -31,8 +33,6 @@ class AutoScaleUserService(context: Context) : Binder() {
         }
     }
 
-    val ownerUid: Int = context.applicationInfo.uid
-    val ownerPackage: String = context.packageName
     val handler: Handler
     internal var port: AndroidTaskPort? = null
     var engine: TransactionEngine? = null
@@ -61,10 +61,8 @@ class AutoScaleUserService(context: Context) : Binder() {
     var startupConflict = false
     var missingSince = 0L
     var client: IBinder? = null
-    var shizuku: IBinder? = null
 
     private val clientDeath: IBinder.DeathRecipient
-    private val shizukuDeath: IBinder.DeathRecipient
     val tick: Runnable
 
     init {
@@ -72,10 +70,10 @@ class AutoScaleUserService(context: Context) : Binder() {
         workerThread.start()
         handler = Handler(workerThread.looper)
         clientDeath = IBinder.DeathRecipient {
-            handler.post { stop("工具箱进程结束，已请求恢复") }
-        }
-        shizukuDeath = IBinder.DeathRecipient {
-            handler.post { stop("Shizuku 已停止，已请求恢复") }
+            handler.post {
+                stop("工具箱进程结束，已请求恢复")
+                System.exit(0)
+            }
         }
         attachInterface(null, DESCRIPTOR)
         tick = object : Runnable {
@@ -209,7 +207,27 @@ class AutoScaleUserService(context: Context) : Binder() {
         publish()
     }
 
-    private fun configure(json: String?, clientBinder: IBinder?, shizukuBinder: IBinder?) {
+    fun attachClient(clientBinder: IBinder?) {
+        handler.post {
+            if (clientBinder == null) {
+                stop("工具箱连接身份缺失，已请求恢复")
+                System.exit(0)
+                return@post
+            }
+            if (clientBinder !== client) {
+                runCatching { client?.unlinkToDeath(clientDeath, 0) }
+                client = clientBinder
+                try {
+                    clientBinder.linkToDeath(clientDeath, 0)
+                } catch (_: Throwable) {
+                    stop("工具箱连接已失效，已请求恢复")
+                    System.exit(0)
+                }
+            }
+        }
+    }
+
+    private fun configure(json: String?, clientBinder: IBinder?) {
         try {
             val root = JSONObject(json!!)
             val rev = root.getString("revision")
@@ -225,14 +243,9 @@ class AutoScaleUserService(context: Context) : Binder() {
             nextRules.rejectOwner(ownerPackage)
             val requestedEnabled = root.getBoolean("enabled") && !nextRules.isEmpty()
             if (clientBinder !== client) {
-                client?.unlinkToDeath(clientDeath, 0)
+                runCatching { client?.unlinkToDeath(clientDeath, 0) }
                 client = clientBinder
                 clientBinder?.linkToDeath(clientDeath, 0)
-            }
-            if (shizukuBinder !== shizuku) {
-                shizuku?.unlinkToDeath(shizukuDeath, 0)
-                shizuku = shizukuBinder
-                shizukuBinder?.linkToDeath(shizukuDeath, 0)
             }
             if (rev == revision && !stopped) return
             revision = rev
@@ -244,7 +257,7 @@ class AutoScaleUserService(context: Context) : Binder() {
                 return
             }
             val engineValue = engine
-                ?: throw IllegalStateException("安全初始化未完成，请重新连接 Shizuku")
+                ?: throw IllegalStateException("安全初始化未完成，请重新连接监测服务")
             if (!restoreOwned()) {
                 stopped = true
                 status = engineValue.status
@@ -263,7 +276,7 @@ class AutoScaleUserService(context: Context) : Binder() {
             stopped = false
             ready = true
             error = ""
-            if (enabled && (client == null || shizuku == null)) {
+            if (enabled && client == null) {
                 throw IllegalStateException("连接身份不可用")
             }
             missingSince = 0L
@@ -435,8 +448,7 @@ class AutoScaleUserService(context: Context) : Binder() {
         if (code == CONFIGURE) {
             val json = data.readString()
             val clientBinder = data.readStrongBinder()
-            val shizukuBinder = data.readStrongBinder()
-            handler.post { configure(json, clientBinder, shizukuBinder) }
+            handler.post { configure(json, clientBinder) }
             reply?.writeNoException()
             return true
         }
