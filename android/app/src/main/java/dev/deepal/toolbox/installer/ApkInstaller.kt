@@ -10,9 +10,11 @@ import android.os.IBinder
 import android.os.IInterface
 import android.os.Process
 import androidx.core.content.FileProvider
+import dev.deepal.toolbox.adb.LocalAdbInstaller
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.shizuku.ShizukuGateway
+import dev.deepal.toolbox.update.UpdatePreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lsposed.hiddenapibypass.HiddenApiBypass
@@ -67,27 +69,39 @@ object ApkInstaller {
             ToolboxDiagnostics.eventChain("installer", "stage", "读取安装包失败", error)
             return Result.failure(error)
         }
-        return installFile(context, staged, preferShizuku, onStage)
+        return installFile(
+            context = context,
+            apkFile = staged,
+            preferShizuku = preferShizuku,
+            onStage = onStage
+        )
     }
 
     suspend fun installFile(
         context: Context,
         apkFile: File,
         preferShizuku: Boolean = true,
-        onStage: (String) -> Unit = {}
+        onStage: (String) -> Unit = {},
+        allowSystemFallback: Boolean = true,
+        relaunchSelfOnSuccess: Boolean = false
     ): Result<InstallOutcome> {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
         val apkSize = if (apkFile.isFile) apkFile.length() else 0L
+        val relaunchSelf = relaunchSelfOnSuccess && LocalAdbInstaller.isSelfPackageApk(appContext, apkFile)
         ToolboxDiagnostics.event(
             "installer",
             "install",
             DiagnosticResult.START,
-            "开始安装；优先Shizuku=$preferShizuku；字节=$apkSize"
+            "开始安装；优先Shizuku=$preferShizuku；允许系统回退=$allowSystemFallback；自更新重开=$relaunchSelf；字节=$apkSize"
         )
         val coordinator = DirectInstallCoordinator(
-            port = AndroidShizukuInstallPort(appContext),
-            eventSink = DiagnosticsEventSink,
+            port = AndroidShizukuInstallPort(appContext, relaunchSelf),
+            eventSink = DiagnosticsEventSink {
+                if (relaunchSelf) {
+                    UpdatePreferences.markPendingSelfRelaunch(appContext)
+                }
+            },
             inFlight = directInFlight
         )
         val result = coordinator.install(
@@ -95,7 +109,8 @@ object ApkInstaller {
             openInput = { apkFile.inputStream() },
             preferShizuku = preferShizuku,
             launchSystemInstaller = { launchSystemInstaller(context, apkFile) },
-            onStage = onStage
+            onStage = onStage,
+            fallbackOnChannelFailure = allowSystemFallback
         )
         result.onSuccess { outcome ->
             ToolboxDiagnostics.event(
@@ -148,7 +163,9 @@ object ApkInstaller {
         files.drop(1).forEach { runCatching { it.delete() } }
     }
 
-    private object DiagnosticsEventSink : DirectInstallEventSink {
+    private class DiagnosticsEventSink(
+        private val onBeforeCommit: () -> Unit = {}
+    ) : DirectInstallEventSink {
         override fun onStageLog(stage: String, success: Boolean, detail: String, error: Throwable?) {
             if (error != null && !success) {
                 ToolboxDiagnostics.eventChain("installer", stage, detail, error)
@@ -159,6 +176,7 @@ object ApkInstaller {
         }
 
         override fun flushBeforeCommit(sessionId: Int, expectedSize: Long) {
+            onBeforeCommit()
             ToolboxDiagnostics.eventSync(
                 "installer",
                 "direct_commit",
@@ -169,7 +187,10 @@ object ApkInstaller {
         }
     }
 
-    private class AndroidShizukuInstallPort(private val appContext: Context) : DirectInstallPort {
+    private class AndroidShizukuInstallPort(
+        private val appContext: Context,
+        private val relaunchSelf: Boolean = false
+    ) : DirectInstallPort {
         private var iPackageInstallerClass: Class<*>? = null
         private var remoteInstaller: Any? = null
 
@@ -267,7 +288,7 @@ object ApkInstaller {
             val session = PackageInstaller.Session::class.java
                 .getConstructor(sessionInterface)
                 .newInstance(wrappedSession)
-            return AndroidDirectSession(appContext, session)
+            return AndroidDirectSession(appContext, session, relaunchSelf)
         }
 
         override fun abandonSession(sessionId: Int) {
@@ -305,7 +326,8 @@ object ApkInstaller {
 
     private class AndroidDirectSession(
         private val appContext: Context,
-        private val session: PackageInstaller.Session
+        private val session: PackageInstaller.Session,
+        private val relaunchSelf: Boolean = false
     ) : DirectInstallSession {
         override fun openWrite(expectedSize: Long): OutputStream =
             session.openWrite(BASE_SPLIT_NAME, 0L, expectedSize)
@@ -324,6 +346,9 @@ object ApkInstaller {
             val intent = Intent(appContext, DirectInstallResultReceiver::class.java).apply {
                 action = DirectInstallResultReceiver.ACTION_INSTALL_RESULT
                 putExtra(DirectInstallResultReceiver.EXTRA_REQUEST_TOKEN, requestToken)
+                if (relaunchSelf) {
+                    putExtra(DirectInstallResultReceiver.EXTRA_RELAUNCH_SELF, true)
+                }
             }
             val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0

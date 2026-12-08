@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.text.InputType
 import android.text.method.LinkMovementMethod
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -17,16 +19,20 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.adb.AdbVerificationRejectedException
+import dev.deepal.toolbox.adb.AdbVerificationRequiredException
+import dev.deepal.toolbox.adb.LocalAdbInstaller
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
 import dev.deepal.toolbox.installer.SystemInstallerUnavailableException
+import dev.deepal.toolbox.installer.UpdateInstallMode
 import dev.deepal.toolbox.installer.UpdateInstallPlan
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
-import dev.deepal.toolbox.shizuku.ShizukuGateway
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
@@ -34,8 +40,11 @@ import dev.deepal.toolbox.ui.MarkdownRenderer
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.button
+import dev.deepal.toolbox.ui.cappedScroll
 import dev.deepal.toolbox.ui.card
+import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.dp
+import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.markMotionRoot
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setTextImmediate
@@ -65,6 +74,7 @@ object UpdateDialog {
         val context = uiContext
         var downloadJob: Job? = null
         var dialog: AlertDialog? = null
+        var passwordDialog: AlertDialog? = null
         var downloadedApkFile: File? = null
         var installing = false
 
@@ -106,9 +116,11 @@ object UpdateDialog {
             }
         )
 
+        val initialInstallMode = UpdatePreferences.getUpdateInstallMode(activity)
         val initialInstallerState = ApkInstaller.state(activity)
         val channelHint = context.text(
             UpdateInstallPolicy.dialogChannelHint(
+                mode = initialInstallMode,
                 installed = initialInstallerState.shizukuInstalled,
                 running = initialInstallerState.shizukuRunning,
                 granted = initialInstallerState.shizukuReady,
@@ -302,11 +314,201 @@ object UpdateDialog {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
         val cancelButton = context.button("稍后再说", style = ButtonStyle.OUTLINED) {
+            if (installing) LocalAdbInstaller.cancel()
             downloadJob?.cancel()
             dialog?.dismiss()
         }.apply { minimumHeight = context.dp(48f) }
         val updateButton = context.button("立即更新", style = ButtonStyle.FILLED) {}.apply {
             minimumHeight = context.dp(48f)
+        }
+
+        fun restoreRetryState(message: String, buttonText: String = "重试安装") {
+            progressBar.isIndeterminate = false
+            progressBar.setProgressCompat(0, true)
+            updateProgressText(message)
+            dialog?.setCanceledOnTouchOutside(true)
+            updateButton.isEnabled = true
+            updateButton.text = buttonText
+            ignoreButton.isEnabled = true
+            githubButton.isEnabled = true
+            val refreshedMode = UpdatePreferences.getUpdateInstallMode(activity)
+            val refreshedState = ApkInstaller.state(activity)
+            channelHint.setTextAnimated(
+                UpdateInstallPolicy.dialogChannelHint(
+                    mode = refreshedMode,
+                    installed = refreshedState.shizukuInstalled,
+                    running = refreshedState.shizukuRunning,
+                    granted = refreshedState.shizukuReady,
+                    directCapable = refreshedState.directInstallCapable
+                )
+            )
+            if (activity is MainActivity) {
+                openInstallerButton.setVisibilityAnimated(true, progressLayout)
+            }
+        }
+
+        lateinit var startInstallFlow: (apkFile: File, adbVerification: CharArray?) -> Unit
+
+        fun promptAdbPassword(apkFile: File, rejectedManualPassword: Boolean) {
+            if (activity.isFinishing || activity.isDestroyed || dialog?.isShowing != true) return
+            val builder = MaterialAlertDialogBuilder(context)
+            val horizontalPad = resolveDialogPreferredPaddingPx(builder.context)
+            val inputContainer = context.cardColumn().apply {
+                setPaddingRelative(horizontalPad, context.dp(12f), horizontalPad, context.dp(4f))
+            }
+            val passwordInput = context.input(
+                inputContainer,
+                "本机 ADB 调试密码",
+                "",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            ) { }
+            val inputLayout = passwordInput.parent?.parent as? TextInputLayout
+            val promptView = context.cappedScroll(240f, inputContainer)
+            val message = if (rejectedManualPassword) {
+                "输入的调试密码未被车机接受，请重新输入；验证通过前不会上传安装包。"
+            } else {
+                "车机未接受默认调试密码，请输入本机 ADB 自定义调试密码；验证通过前不会上传安装包。"
+            }
+            val pwdDialog = builder
+                .setTitle("需要本机 ADB 调试密码")
+                .setMessage(message)
+                .setView(promptView)
+                .setCancelable(false)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("继续", null)
+                .create()
+            passwordDialog = pwdDialog
+            pwdDialog.setOnShowListener {
+                pwdDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+                    passwordInput.text?.clear()
+                    pwdDialog.dismiss()
+                    if (passwordDialog === pwdDialog) passwordDialog = null
+                    restoreRetryState("已取消调试密码验证，更新包尚未安装")
+                }
+                pwdDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                    val raw = passwordInput.text?.toString().orEmpty()
+                    if (raw.isEmpty()) {
+                        inputLayout?.error = "请输入自定义调试密码"
+                        return@setOnClickListener
+                    }
+                    inputLayout?.error = null
+                    val entered = raw.toCharArray()
+                    passwordInput.text?.clear()
+                    pwdDialog.dismiss()
+                    if (passwordDialog === pwdDialog) passwordDialog = null
+                    startInstallFlow(apkFile, entered)
+                }
+            }
+            pwdDialog.setOnDismissListener {
+                passwordInput.text?.clear()
+                if (passwordDialog === pwdDialog) passwordDialog = null
+            }
+            pwdDialog.show()
+            (activity as? MainActivity)?.fitDialogWindow(pwdDialog)
+            ToolboxDiagnostics.event(
+                "update",
+                "local_adb_password_dialog",
+                DiagnosticResult.SUCCESS,
+                "显示更新本机 ADB 调试密码弹窗；手输被拒=$rejectedManualPassword"
+            )
+        }
+
+        suspend fun runInstall(apkFile: File, adbVerification: CharArray?) {
+            installing = true
+            progressBar.visibility = View.VISIBLE
+            progressBar.isIndeterminate = true
+            try {
+                val installMode = UpdatePreferences.getUpdateInstallMode(activity)
+                val installerState = ApkInstaller.state(activity)
+                val plan = UpdateInstallPolicy.decidePlan(
+                    mode = installMode,
+                    installed = installerState.shizukuInstalled,
+                    running = installerState.shizukuRunning,
+                    granted = installerState.shizukuReady,
+                    directCapable = installerState.directInstallCapable
+                )
+                ToolboxDiagnostics.event(
+                    "update",
+                    "install_route",
+                    DiagnosticResult.START,
+                    UpdateInstallPolicy.formatRouteLogDetail(plan, installerState.message)
+                )
+                if (adbVerification != null) {
+                    updateProgressText("正在使用输入的调试密码连接本机 ADB…")
+                } else {
+                    when (plan) {
+                        UpdateInstallPlan.SHIZUKU_DIRECT ->
+                            updateProgressText("下载完成，正在通过内置 Shizuku 安装器更新…")
+                        UpdateInstallPlan.LOCAL_ADB_FALLBACK ->
+                            updateProgressText("内置 Shizuku 未就绪，正在自动切换本机 ADB 安装…")
+                        UpdateInstallPlan.LOCAL_ADB_ONLY ->
+                            updateProgressText("下载完成，正在通过本机 ADB 准备更新…")
+                    }
+                }
+
+                val installResult = UpdateManager.installApk(
+                    context = activity,
+                    apkFile = apkFile,
+                    installMode = installMode,
+                    adbVerification = adbVerification
+                ) { stage ->
+                    activity.runOnUiThread {
+                        if (!activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true) {
+                            progressText.setTextImmediate(stage)
+                        }
+                    }
+                }
+                installing = false
+                installResult.fold(
+                    onSuccess = { outcome ->
+                        dialog?.dismiss()
+                        (activity as? MainActivity)?.showMessage(
+                            UpdateInstallPolicy.formatUpdateCompleteMessage(outcome)
+                        )
+                    },
+                    onFailure = { error ->
+                        val main = activity as? MainActivity
+                        if (error is AdbVerificationRequiredException || error is AdbVerificationRejectedException) {
+                            progressBar.isIndeterminate = false
+                            progressBar.setProgressCompat(0, true)
+                            updateProgressText("等待输入本机 ADB 自定义调试密码…")
+                            promptAdbPassword(apkFile, error is AdbVerificationRejectedException)
+                            return@fold
+                        }
+                        if (error is SystemInstallerUnavailableException && main != null) {
+                            dialog?.dismiss()
+                            val handoff = main.openInstallFromUpdate(apkFile, release.versionName)
+                            if (handoff.isSuccess) {
+                                main.showMessage("系统安装界面不可用，已将更新包载入「安装 APK」页")
+                            } else {
+                                main.showMessage("无法打开安装界面：${error.message ?: "未知错误"}")
+                            }
+                            return@fold
+                        }
+                        restoreRetryState("安装未完成：${error.message ?: "未知错误"}")
+                    }
+                )
+            } catch (_: CancellationException) {
+                val wasInstalling = installing
+                installing = false
+                if (wasInstalling) {
+                    (activity as? MainActivity)?.showMessage("已取消等待；若安装已提交，系统可能仍在后台完成")
+                }
+            }
+        }
+
+        startInstallFlow = { apkFile, adbVerification ->
+            openInstallerButton.visibility = View.GONE
+            progressLayout.setVisibilityAnimated(true, root)
+            progressBar.visibility = View.VISIBLE
+            progressBar.isIndeterminate = true
+            updateButton.isEnabled = false
+            ignoreButton.isEnabled = false
+            githubButton.isEnabled = false
+            dialog?.setCanceledOnTouchOutside(false)
+            downloadJob = activity.lifecycleScope.launch {
+                runInstall(apkFile, adbVerification)
+            }
         }
 
         updateButton.setOnClickListener {
@@ -362,109 +564,7 @@ object UpdateDialog {
                 } catch (_: CancellationException) {
                     return@launch
                 }
-
-                installing = true
-                progressBar.isIndeterminate = true
-                try {
-                    val installerState = ApkInstaller.state(activity)
-                    val plan = UpdateInstallPolicy.decidePlan(
-                        installed = installerState.shizukuInstalled,
-                        running = installerState.shizukuRunning,
-                        granted = installerState.shizukuReady,
-                        directCapable = installerState.directInstallCapable
-                    )
-                    ToolboxDiagnostics.event(
-                        "update",
-                        "install_route",
-                        DiagnosticResult.START,
-                        UpdateInstallPolicy.formatRouteLogDetail(plan, installerState.message)
-                    )
-                    var preferBuiltin = true
-                    when (plan) {
-                        UpdateInstallPlan.SHIZUKU_DIRECT -> {
-                            updateProgressText("下载完成，正在通过内置 Shizuku 安装器安装…")
-                        }
-                        UpdateInstallPlan.REQUEST_SHIZUKU_THEN_DIRECT -> {
-                            updateProgressText("下载完成，正在申请 Shizuku 授权以使用内置安装…")
-                            val grantResult = ShizukuGateway.requestPermissionAndAwait(activity)
-                            val granted = grantResult.getOrDefault(false)
-                            ToolboxDiagnostics.event(
-                                "update",
-                                "shizuku_permission",
-                                if (granted) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-                                "更新时申请 Shizuku 授权；允许=$granted"
-                            )
-                            if (granted) {
-                                updateProgressText("Shizuku 已授权，正在通过内置安装器安装…")
-                            } else {
-                                preferBuiltin = false
-                                updateProgressText("未获得 Shizuku 授权，正在改用系统安装界面…")
-                            }
-                        }
-                        UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER -> {
-                            updateProgressText("内置 Shizuku 未就绪，正在调起系统安装界面…")
-                        }
-                    }
-
-                    val installResult = withContext(Dispatchers.IO) {
-                        UpdateManager.installApk(activity, apkFile, preferBuiltin = preferBuiltin) { stage ->
-                            activity.runOnUiThread {
-                                if (!activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true) {
-                                    progressText.setTextImmediate(stage)
-                                }
-                            }
-                        }
-                    }
-                    installing = false
-                    installResult.fold(
-                        onSuccess = { outcome ->
-                            dialog?.dismiss()
-                            (activity as? MainActivity)?.showMessage(
-                                UpdateInstallPolicy.formatUpdateCompleteMessage(outcome)
-                            )
-                        },
-                        onFailure = { error ->
-                            val main = activity as? MainActivity
-                            if (error is SystemInstallerUnavailableException && main != null) {
-                                dialog?.dismiss()
-                                val handoff = main.openInstallFromUpdate(apkFile, release.versionName)
-                                if (handoff.isSuccess) {
-                                    main.showMessage("系统安装界面不可用，已将更新包载入「安装 APK」页")
-                                } else {
-                                    main.showMessage("无法打开安装界面：${error.message ?: "未知错误"}")
-                                }
-                                return@fold
-                            }
-                            progressBar.isIndeterminate = false
-                            progressBar.setProgressCompat(0, true)
-                            updateProgressText("安装未完成：${error.message ?: "未知错误"}")
-                            dialog?.setCanceledOnTouchOutside(true)
-                            updateButton.isEnabled = true
-                            updateButton.text = "重试安装"
-                            ignoreButton.isEnabled = true
-                            githubButton.isEnabled = true
-                            val refreshedState = ApkInstaller.state(activity)
-                            channelHint.setTextAnimated(
-                                UpdateInstallPolicy.dialogChannelHint(
-                                    installed = refreshedState.shizukuInstalled,
-                                    running = refreshedState.shizukuRunning,
-                                    granted = refreshedState.shizukuReady,
-                                    directCapable = refreshedState.directInstallCapable
-                                )
-                            )
-                            if (main != null) {
-                                openInstallerButton.setVisibilityAnimated(true, progressLayout)
-                            }
-                        }
-                    )
-                } catch (_: CancellationException) {
-                    val wasInstalling = installing
-                    installing = false
-                    if (wasInstalling) {
-                        (activity as? MainActivity)?.showMessage("已取消等待；若安装已提交，系统可能仍在后台完成")
-                    }
-                    return@launch
-                }
+                runInstall(apkFile, null)
             }
         }
 
@@ -486,6 +586,9 @@ object UpdateDialog {
             .setView(root)
             .setOnDismissListener {
                 if (activeDialog === dialog) activeDialog = null
+                if (installing) LocalAdbInstaller.cancel()
+                passwordDialog?.dismiss()
+                passwordDialog = null
                 downloadJob?.cancel()
                 onDismiss()
             }
@@ -532,6 +635,20 @@ object UpdateDialog {
             bps >= 1024 -> "${df.format(bps.toDouble() / 1024)} KB/s"
             else -> "$bps B/s"
         }
+    }
+
+    private fun resolveDialogPreferredPaddingPx(context: Context): Int {
+        val tv = TypedValue()
+        val resolved = if (context.theme.resolveAttribute(androidx.appcompat.R.attr.dialogPreferredPadding, tv, true)) {
+            if (tv.resourceId != 0) {
+                context.resources.getDimensionPixelSize(tv.resourceId)
+            } else {
+                TypedValue.complexToDimensionPixelSize(tv.data, context.resources.displayMetrics)
+            }
+        } else {
+            0
+        }
+        return if (resolved > 0) resolved else context.dp(24f)
     }
 }
 

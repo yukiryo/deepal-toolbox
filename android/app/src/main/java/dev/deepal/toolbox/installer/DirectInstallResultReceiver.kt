@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.update.UpdatePreferences
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.ConcurrentHashMap
 
@@ -17,11 +18,28 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
         val requestToken = intent.getStringExtra(EXTRA_REQUEST_TOKEN)
         dispatch(sessionId, requestToken, status, message)
+
+        if (status == DirectInstallStatusPolicy.STATUS_SUCCESS) {
+            val app = context.applicationContext
+            val flagged = intent.getBooleanExtra(EXTRA_RELAUNCH_SELF, false)
+            val consumed = UpdatePreferences.consumePendingSelfRelaunch(app)
+            if (consumed || (flagged && !SelfRelaunchHelper.wasRecentlyTriggered())) {
+                val pending = goAsync()
+                Thread({
+                    try {
+                        SelfRelaunchHelper.relaunchMainActivity(app, "install_result")
+                    } finally {
+                        runCatching { pending.finish() }
+                    }
+                }, "deepal-self-relaunch").apply { isDaemon = true }.start()
+            }
+        }
     }
 
     companion object {
         const val ACTION_INSTALL_RESULT = "dev.deepal.toolbox.installer.ACTION_DIRECT_INSTALL_RESULT"
         const val EXTRA_REQUEST_TOKEN = "dev.deepal.toolbox.installer.EXTRA_REQUEST_TOKEN"
+        const val EXTRA_RELAUNCH_SELF = "dev.deepal.toolbox.installer.EXTRA_RELAUNCH_SELF"
 
         private data class PendingWaiter(
             val requestToken: String,

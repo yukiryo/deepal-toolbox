@@ -43,7 +43,7 @@ private val GUIDE_TOOLS = listOf(
     GuideToolSummary("应用自动缩放", "按应用单独设置缩放比例，打开时自动生效（需 Shizuku）", R.drawable.ic_text_size),
     GuideToolSummary("强制锁定横屏", "系统级按应用横屏兼容，零后台常驻（需 Shizuku）", R.drawable.ic_landscape),
     GuideToolSummary("媒体增强", "同步逐句歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics),
-    GuideToolSummary("安装 APK", "支持本机 Shizuku 直装或无线 ADB 远程安装", R.drawable.ic_adb_install),
+    GuideToolSummary("安装 APK", "支持本机 Shizuku、本机 ADB 与无线 ADB 远程安装", R.drawable.ic_adb_install),
     GuideToolSummary("后台与开机", "保持后台稳定运行，开机或唤醒后自动恢复功能", R.drawable.ic_background)
 )
 

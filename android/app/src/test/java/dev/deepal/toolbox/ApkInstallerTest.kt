@@ -367,6 +367,34 @@ class ApkInstallerTest {
     }
 
     @Test
+    fun testDisableFallbackReturnsFailureWithoutLaunchingSystemInstaller() = runBlocking {
+        val payload = ByteArray(64) { 6 }
+        val sink = RecordingEventSink()
+        val port = FakeDirectInstallPort(
+            sessionId = 102,
+            preflightResult = DirectInstallPreflight.Unavailable(
+                DirectInstallFailureKind.SHIZUKU_NOT_GRANTED,
+                "Shizuku 尚未授权"
+            )
+        )
+        var systemFallbackCount = 0
+        val coordinator = DirectInstallCoordinator(port, sink)
+
+        val result = coordinator.install(
+            apkSize = payload.size.toLong(),
+            openInput = { ByteArrayInputStream(payload) },
+            preferShizuku = true,
+            launchSystemInstaller = { systemFallbackCount++ },
+            fallbackOnChannelFailure = false
+        )
+
+        assertTrue(result.isFailure)
+        val failure = result.exceptionOrNull() as DirectInstallFailureException
+        assertEquals(DirectInstallFailureKind.SHIZUKU_NOT_GRANTED, failure.kind)
+        assertEquals(0, systemFallbackCount)
+    }
+
+    @Test
     fun testDirectInstallResultReceiverValidatesSessionAndToken() = runBlocking {
         val deferred = DirectInstallResultReceiver.register(101, "tok-match")
         assertFalse(DirectInstallResultReceiver.dispatch(101, "tok-wrong", 0, ""))

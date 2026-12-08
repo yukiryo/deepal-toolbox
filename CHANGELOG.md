@@ -6,6 +6,19 @@
 
 ## [未发布]
 
+## [1.4.0] - 2026-12-08
+
+### 新增
+- 为应用内自动更新新增「本机 ADB」安装通道：在「关于 → 更新安装方式」可选「自动（Shizuku 优先，无权限自动回退本机 ADB）」或「始终使用本机 ADB」，免去没有 Shizuku 时每次手动确认系统安装弹窗。
+- 在「安装 APK → 本机安装」内新增「Shizuku」与「本机 ADB」双通道切换：支持自动探测本机 IPv6/IPv4 回环与网卡调试端口，并提供可展开的自定义本机端口设置（车机默认 5555）。
+- 本机 ADB 安装或自更新遇到车机调试密码时，优先自动提交车机内置默认密码；仅在车机拒绝默认值时再弹出密码输入框。
+- 更新工具箱自身时，无论走本机 ADB 还是 Shizuku 通道，安装成功后均会自动重新打开工具箱主界面。
+
+### 变更
+- 应用内自动更新在检测到 Shizuku 未安装、未运行或未授权时，不再反复弹出授权窗口，改为按所选策略直接回退本机 ADB 或系统安装界面。
+- 优化安装页切换「本机安装」与「其他设备（ADB）」时的卡片过渡动效，避免折叠子选项残留显示。
+- 完善本机 ADB 探测、通道切换、安装与自更新重开的脱敏诊断日志记录（严禁记录密码与完整 IP）。
+
 ## [1.3.1] - 2026-12-07
 
 ### 变更
@@ -323,7 +336,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v1.3.1...HEAD
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/yukiryo/deepal-toolbox/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/yukiryo/deepal-toolbox/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/yukiryo/deepal-toolbox/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/yukiryo/deepal-toolbox/compare/v1.1.0...v1.2.0

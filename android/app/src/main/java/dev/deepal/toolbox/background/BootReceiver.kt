@@ -7,7 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.installer.SelfRelaunchHelper
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import dev.deepal.toolbox.update.UpdatePreferences
 
 class BootReceiver : BroadcastReceiver() {
     companion object {
@@ -26,9 +28,20 @@ class BootReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         ToolboxPreferences.recordBootSignal(appContext, action)
         ToolboxPreferences.recordBootStage(appContext, "receiver_signal")
-        if (ToolboxPreferences.isUserUnlocked(appContext)) {
+        val unlocked = ToolboxPreferences.isUserUnlocked(appContext)
+        if (unlocked) {
             ToolboxDiagnostics.initialize(appContext)
             ToolboxDiagnostics.event("boot-start", "receiver_signal", DiagnosticResult.START, "收到启动信号=$action")
+        }
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED && unlocked && UpdatePreferences.consumePendingSelfRelaunch(appContext)) {
+            val pending = goAsync()
+            Thread({
+                try {
+                    SelfRelaunchHelper.relaunchMainActivity(appContext, "my_package_replaced")
+                } finally {
+                    runCatching { pending.finish() }
+                }
+            }, "deepal-boot-relaunch").apply { isDaemon = true }.start()
         }
         if (!ToolboxPreferences.shouldStartThisBoot(appContext)) {
             ToolboxPreferences.recordBootStage(appContext, "receiver_blocked")

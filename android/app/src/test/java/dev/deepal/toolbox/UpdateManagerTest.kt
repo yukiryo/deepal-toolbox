@@ -4,6 +4,7 @@ import android.text.InputType
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.installer.InstallChannel
 import dev.deepal.toolbox.installer.InstallOutcome
+import dev.deepal.toolbox.installer.UpdateInstallMode
 import dev.deepal.toolbox.installer.UpdateInstallPlan
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import dev.deepal.toolbox.tools.CustomProxyUrlPolicy
@@ -106,36 +107,79 @@ class UpdateManagerTest {
     }
 
     @Test
-    fun testUpdateInstallPlanPrioritizesBuiltinInstaller() {
+    fun testUpdateInstallPlanPrioritizesBuiltinInstallerAndFallsBackToLocalAdb() {
         assertEquals(
             UpdateInstallPlan.SHIZUKU_DIRECT,
-            UpdateInstallPolicy.decidePlan(installed = true, running = true, granted = true, directCapable = true)
+            UpdateInstallPolicy.decidePlan(
+                mode = UpdateInstallMode.AUTO,
+                installed = true,
+                running = true,
+                granted = true,
+                directCapable = true
+            )
         )
         assertEquals(
-            UpdateInstallPlan.REQUEST_SHIZUKU_THEN_DIRECT,
-            UpdateInstallPolicy.decidePlan(installed = true, running = true, granted = false, directCapable = false)
+            UpdateInstallPlan.LOCAL_ADB_FALLBACK,
+            UpdateInstallPolicy.decidePlan(
+                mode = UpdateInstallMode.AUTO,
+                installed = true,
+                running = true,
+                granted = false,
+                directCapable = false
+            )
         )
         assertEquals(
-            UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER,
-            UpdateInstallPolicy.decidePlan(installed = true, running = false, granted = false, directCapable = false)
+            UpdateInstallPlan.LOCAL_ADB_FALLBACK,
+            UpdateInstallPolicy.decidePlan(
+                mode = UpdateInstallMode.AUTO,
+                installed = true,
+                running = false,
+                granted = false,
+                directCapable = false
+            )
         )
         assertEquals(
-            UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER,
-            UpdateInstallPolicy.decidePlan(installed = false, running = false, granted = false, directCapable = false)
+            UpdateInstallPlan.LOCAL_ADB_FALLBACK,
+            UpdateInstallPolicy.decidePlan(
+                mode = UpdateInstallMode.AUTO,
+                installed = false,
+                running = false,
+                granted = false,
+                directCapable = false
+            )
         )
         assertEquals(
-            UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER,
-            UpdateInstallPolicy.decidePlan(installed = true, running = true, granted = true, directCapable = false)
+            UpdateInstallPlan.LOCAL_ADB_FALLBACK,
+            UpdateInstallPolicy.decidePlan(
+                mode = UpdateInstallMode.AUTO,
+                installed = true,
+                running = true,
+                granted = true,
+                directCapable = false
+            )
+        )
+        assertEquals(
+            UpdateInstallPlan.LOCAL_ADB_ONLY,
+            UpdateInstallPolicy.decidePlan(
+                mode = UpdateInstallMode.LOCAL_ADB_ONLY,
+                installed = true,
+                running = true,
+                granted = true,
+                directCapable = true
+            )
         )
 
         assertTrue(
-            UpdateInstallPolicy.dialogChannelHint(true, true, true, true).contains("内置 Shizuku")
+            UpdateInstallPolicy.dialogChannelHint(UpdateInstallMode.AUTO, true, true, true, true).contains("内置 Shizuku")
         )
         assertTrue(
-            UpdateInstallPolicy.dialogChannelHint(true, true, false, false).contains("申请 Shizuku 授权")
+            UpdateInstallPolicy.dialogChannelHint(UpdateInstallMode.AUTO, true, true, false, false).contains("自动回退本机 ADB")
         )
         assertTrue(
-            UpdateInstallPolicy.dialogChannelHint(true, false, false, false).contains("回退系统安装")
+            UpdateInstallPolicy.dialogChannelHint(UpdateInstallMode.AUTO, true, false, false, false).contains("自动回退本机 ADB")
+        )
+        assertTrue(
+            UpdateInstallPolicy.dialogChannelHint(UpdateInstallMode.LOCAL_ADB_ONLY, true, true, true, true).contains("始终使用本机 ADB")
         )
     }
 
@@ -150,7 +194,20 @@ class UpdateManagerTest {
             confirmedInstalled = true,
             message = "已通过内置 Shizuku 安装器完成安装"
         )
-        val fallbackOutcome = InstallOutcome(
+        val localAdbFallbackOutcome = InstallOutcome(
+            channel = InstallChannel.LOCAL_ADB,
+            confirmedInstalled = true,
+            message = "已通过本机 ADB 完成更新",
+            fallbackFromShizuku = true,
+            fallbackReason = "Shizuku 未启动"
+        )
+        val localAdbOnlyOutcome = InstallOutcome(
+            channel = InstallChannel.LOCAL_ADB,
+            confirmedInstalled = true,
+            message = "已通过本机 ADB 完成更新",
+            fallbackFromShizuku = false
+        )
+        val systemFallbackOutcome = InstallOutcome(
             channel = InstallChannel.SYSTEM_INSTALLER,
             confirmedInstalled = false,
             message = "已打开系统安装界面",
@@ -158,13 +215,18 @@ class UpdateManagerTest {
             fallbackReason = "Shizuku 服务未启动"
         )
         val directLog = UpdateInstallPolicy.formatOutcomeLogDetail(directOutcome)
-        val fallbackLog = UpdateInstallPolicy.formatOutcomeLogDetail(fallbackOutcome)
+        val localAdbLog = UpdateInstallPolicy.formatOutcomeLogDetail(localAdbFallbackOutcome)
+        val fallbackLog = UpdateInstallPolicy.formatOutcomeLogDetail(systemFallbackOutcome)
 
         assertEquals(routeLog, DiagnosticRedactor.redact(routeLog))
         assertEquals(directLog, DiagnosticRedactor.redact(directLog))
+        assertEquals(localAdbLog, DiagnosticRedactor.redact(localAdbLog))
         assertEquals(fallbackLog, DiagnosticRedactor.redact(fallbackLog))
         assertEquals("已通过内置 Shizuku 安装器完成安装", UpdateInstallPolicy.formatUpdateCompleteMessage(directOutcome))
-        assertTrue(UpdateInstallPolicy.formatUpdateCompleteMessage(fallbackOutcome).contains("Shizuku 服务未启动"))
+        assertTrue(UpdateInstallPolicy.formatUpdateCompleteMessage(localAdbFallbackOutcome).contains("本机 ADB"))
+        assertTrue(UpdateInstallPolicy.formatUpdateCompleteMessage(localAdbFallbackOutcome).contains("Shizuku 未启动"))
+        assertEquals("已通过本机 ADB 完成更新", UpdateInstallPolicy.formatUpdateCompleteMessage(localAdbOnlyOutcome))
+        assertTrue(UpdateInstallPolicy.formatUpdateCompleteMessage(systemFallbackOutcome).contains("Shizuku 服务未启动"))
     }
 
     @Test

@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 enum class InstallChannel {
     SHIZUKU_DIRECT,
+    LOCAL_ADB,
     SYSTEM_INSTALLER
 }
 
@@ -82,10 +83,15 @@ interface DirectInstallEventSink {
     fun flushBeforeCommit(sessionId: Int, expectedSize: Long)
 }
 
+enum class UpdateInstallMode {
+    AUTO,
+    LOCAL_ADB_ONLY
+}
+
 enum class UpdateInstallPlan {
     SHIZUKU_DIRECT,
-    REQUEST_SHIZUKU_THEN_DIRECT,
-    FALLBACK_SYSTEM_INSTALLER
+    LOCAL_ADB_FALLBACK,
+    LOCAL_ADB_ONLY
 }
 
 object DirectInstallStatusPolicy {
@@ -151,26 +157,36 @@ object DirectInstallStatusPolicy {
 
 object UpdateInstallPolicy {
     fun decidePlan(
+        mode: UpdateInstallMode,
         installed: Boolean,
         running: Boolean,
         granted: Boolean,
         directCapable: Boolean
     ): UpdateInstallPlan = when {
+        mode == UpdateInstallMode.LOCAL_ADB_ONLY -> UpdateInstallPlan.LOCAL_ADB_ONLY
         directCapable && running && granted -> UpdateInstallPlan.SHIZUKU_DIRECT
-        running && !granted -> UpdateInstallPlan.REQUEST_SHIZUKU_THEN_DIRECT
-        else -> UpdateInstallPlan.FALLBACK_SYSTEM_INSTALLER
+        else -> UpdateInstallPlan.LOCAL_ADB_FALLBACK
     }
 
     fun dialogChannelHint(
+        mode: UpdateInstallMode,
         installed: Boolean,
         running: Boolean,
         granted: Boolean,
         directCapable: Boolean
     ): String = when {
-        directCapable && running && granted -> "优先使用内置 Shizuku 安装器直接更新"
-        running && !granted -> "下载后将申请 Shizuku 授权并优先内置安装"
-        installed && !running -> "Shizuku 未启动，更新时将回退系统安装界面"
-        else -> "未检测到 Shizuku，更新时将回退系统安装界面"
+        mode == UpdateInstallMode.LOCAL_ADB_ONLY ->
+            "更新安装方式：始终使用本机 ADB（不可用时回退系统安装界面）"
+        directCapable && running && granted ->
+            "优先使用内置 Shizuku 直接更新，不可用时自动回退本机 ADB"
+        running && !granted ->
+            "Shizuku 尚未授权，更新时将自动回退本机 ADB"
+        running && !directCapable ->
+            "Shizuku 版本过低，更新时将自动回退本机 ADB"
+        installed && !running ->
+            "Shizuku 未启动，更新时将自动回退本机 ADB"
+        else ->
+            "未检测到 Shizuku，更新时将自动回退本机 ADB"
     }
 
     fun formatRouteLogDetail(plan: UpdateInstallPlan, stateMessage: String): String =
@@ -183,8 +199,17 @@ object UpdateInstallPolicy {
 
     fun formatUpdateCompleteMessage(outcome: InstallOutcome): String = when {
         outcome.channel == InstallChannel.SHIZUKU_DIRECT -> outcome.message
+        outcome.channel == InstallChannel.LOCAL_ADB -> {
+            if (outcome.fallbackFromShizuku && !outcome.fallbackReason.isNullOrBlank()) {
+                "Shizuku 不可用（${outcome.fallbackReason}），已自动通过本机 ADB 完成更新"
+            } else {
+                outcome.message
+            }
+        }
         outcome.fallbackFromShizuku && !outcome.fallbackReason.isNullOrBlank() ->
-            "内置安装未就绪（${outcome.fallbackReason}），已打开系统安装界面"
+            "Shizuku 与本机 ADB 均未就绪（${outcome.fallbackReason}），已打开系统安装界面"
+        !outcome.fallbackReason.isNullOrBlank() ->
+            "${outcome.fallbackReason}，已打开系统安装界面"
         else -> outcome.message
     }
 }
@@ -205,7 +230,8 @@ class DirectInstallCoordinator(
         openInput: () -> InputStream,
         preferShizuku: Boolean,
         launchSystemInstaller: () -> Unit,
-        onStage: (String) -> Unit = {}
+        onStage: (String) -> Unit = {},
+        fallbackOnChannelFailure: Boolean = true
     ): Result<InstallOutcome> {
         return try {
             if (apkSize <= 0L) {
@@ -224,7 +250,9 @@ class DirectInstallCoordinator(
             when (val directResult = tryDirectInstall(apkSize, openInput, onStage)) {
                 is DirectAttempt.Success -> Result.success(directResult.outcome)
                 is DirectAttempt.Failure -> {
-                    if (!DirectInstallStatusPolicy.shouldFallbackToSystemInstaller(directResult.kind)) {
+                    if (!fallbackOnChannelFailure ||
+                        !DirectInstallStatusPolicy.shouldFallbackToSystemInstaller(directResult.kind)
+                    ) {
                         throw DirectInstallFailureException(
                             kind = directResult.kind,
                             message = directResult.reason,

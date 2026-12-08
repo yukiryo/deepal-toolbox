@@ -195,7 +195,8 @@ internal class L06AdbClient(
     private val defaultVerification: (Boolean) -> CharArray? = L06DefaultVerification::forObservedPrompt,
     private val selected: () -> Boolean,
     private val currentSession: () -> Long,
-    private val localBindAddress: InetAddress? = null
+    private val localBindAddress: InetAddress? = null,
+    private val connectTimeoutMs: Int = 8_000
 ) : AutoCloseable {
     private val socket = Socket()
     private lateinit var input: DataInputStream
@@ -246,7 +247,7 @@ internal class L06AdbClient(
             network != null -> network.bindSocket(socket)
             localBindAddress != null -> socket.bind(InetSocketAddress(localBindAddress, 0))
         }
-        socket.connect(InetSocketAddress(address, endpoint.port), 8_000)
+        socket.connect(InetSocketAddress(address, endpoint.port), connectTimeoutMs)
         input = DataInputStream(socket.getInputStream())
         writeFrame(AdbWireCodec.CNXN, 0x01000000, AdbWireCodec.LOCAL_MAX_DATA, "host::features=cmd\u0000".toByteArray())
         val identity by lazy { AdbHostIdentity.load(keyDirectory) }
@@ -276,26 +277,59 @@ internal class L06AdbClient(
         throw IllegalStateException("设备尚未确认本机生成的调试密钥，请在设备授权提示中确认后重试。")
     }
 
-    fun install(apk: File, verification: CharArray?, progress: (String, Int) -> Unit): String {
+    fun install(apk: File, verification: CharArray?, progress: (String, Int) -> Unit): String =
+        install(
+            apk = apk,
+            verification = verification,
+            autoSubmitDefaultOnPrompt = false,
+            relaunchComponentOnSelfUpdate = null,
+            onBeforeInstallCommand = null,
+            progress = progress
+        )
+
+    fun install(
+        apk: File,
+        verification: CharArray?,
+        autoSubmitDefaultOnPrompt: Boolean,
+        relaunchComponentOnSelfUpdate: String? = null,
+        onBeforeInstallCommand: (() -> Unit)? = null,
+        progress: (String, Int) -> Unit
+    ): String {
         check(installInProgress.compareAndSet(false, true)) { "当前设备正在执行安装操作。" }
         try {
-            return installLocked(apk, verification, progress)
+            return installLocked(
+                apk = apk,
+                verification = verification,
+                autoSubmitDefaultOnPrompt = autoSubmitDefaultOnPrompt,
+                relaunchComponentOnSelfUpdate = relaunchComponentOnSelfUpdate,
+                onBeforeInstallCommand = onBeforeInstallCommand,
+                progress = progress
+            )
         } finally {
             installInProgress.set(false)
         }
     }
 
-    private fun installLocked(apk: File, verification: CharArray?, progress: (String, Int) -> Unit): String {
+    private fun installLocked(
+        apk: File,
+        verification: CharArray?,
+        autoSubmitDefaultOnPrompt: Boolean,
+        relaunchComponentOnSelfUpdate: String?,
+        onBeforeInstallCommand: (() -> Unit)?,
+        progress: (String, Int) -> Unit
+    ): String {
         check(connected && !closed) { "请先连接已选中的设备。" }
         require(apk.isFile && apk.extension.equals("apk", true) && apk.length() > 0) { "所选 APK 不可用。" }
         var shell = pendingVerificationChannel ?: authorizedShellChannel
         if (shell == null) shell = openChannel("shell:")
         val temporary = "/data/local/tmp/deepal-toolbox-${UUID.randomUUID().toString().replace("-", "")}.apk"
+        val retryVerification = verification?.copyOf()
         var transferStarted = false
+        var cleanupHandledInCommand = false
         var success = false
         try {
             val promptText = readQuiet(shell, 1500)
-            if (AdbPasswordPrompt.isPrompt(promptText) && verification == null) {
+            if (!autoSubmitDefaultOnPrompt && AdbPasswordPrompt.isPrompt(promptText) && verification == null) {
                 pendingVerificationPromptObserved = true
                 pendingVerificationChannel = shell
                 throw AdbVerificationRequiredException(promptObserved = true)
@@ -321,56 +355,86 @@ internal class L06AdbClient(
                     return AdbShellProof.isSuccessful(result.output, result.marker)
                 }
             }
-            try {
-                return L06AuthorizationGate(defaultVerification).authorizeThen(
-                    promptText,
-                    selectedDevice = selected(),
-                    connectedSession = connected,
-                    selectedSessionId = sessionId,
-                    currentSessionId = currentSession(),
-                    port = shellPort,
-                    previousPromptObserved = pendingVerificationPromptObserved,
-                    suppliedVerification = verification
-                ) {
+            val executeInstallBody: () -> String = {
+                checkCurrentSession("设备连接已取消，未上传 APK。")
+                checkCurrentSession("设备选择已改变，未上传 APK。")
+                pendingVerificationPromptObserved = false
+                pendingVerificationChannel = null
+                authorizedShellChannel = shell
+                progress("正在确认设备文件传输…", 0)
+                checkCurrentSession("设备连接已取消，未上传 APK。")
+                val syncCodec = detectSyncCodec()
+                checkCurrentSession("设备连接已取消，未上传 APK。")
+                checkCurrentSession("设备选择已改变，未上传 APK。")
+                transferStarted = true
+                val sync = openChannel("sync:")
+                progress("sync_opened", 0)
+                try {
                     checkCurrentSession("设备连接已取消，未上传 APK。")
-                    checkCurrentSession("设备选择已改变，未上传 APK。")
-                    pendingVerificationPromptObserved = false
-                    pendingVerificationChannel = null
-                    authorizedShellChannel = shell
-                    progress("正在确认设备文件传输…", 0)
-                    checkCurrentSession("设备连接已取消，未上传 APK。")
-                    val syncCodec = detectSyncCodec()
-                    checkCurrentSession("设备连接已取消，未上传 APK。")
-                    checkCurrentSession("设备选择已改变，未上传 APK。")
-                    transferStarted = true
-            val sync = openChannel("sync:")
-            progress("sync_opened", 0)
-                    try {
-                        checkCurrentSession("设备连接已取消，未上传 APK。")
-                        upload(sync, apk, temporary, syncCodec) { percent -> progress("正在传送 APK…", percent) }
-                    } finally { closeChannel(sync) }
-                    progress("正在安装应用…", 100)
-                    val command = "pm install -r '" + temporary.replace("'", "'\\''") + "'"
-                    checkCurrentSession("设备连接已取消，未执行安装命令。")
-                    checkCurrentSession("设备选择已改变，未执行安装命令。")
-                    val result = command(shell, command, 180_000)
-                    if (!AdbNetworkPolicy.isExplicitSuccess(result.output, 0)) throw IllegalStateException("所选设备未返回 Success 安装标记。")
-                    success = true
-                    "Success"
+                    upload(sync, apk, temporary, syncCodec) { percent -> progress("正在传送 APK…", percent) }
+                } finally { closeChannel(sync) }
+                progress("正在安装应用…", 100)
+                val commandText = LocalAdbPolicy.buildInstallCommand(temporary, relaunchComponentOnSelfUpdate)
+                checkCurrentSession("设备连接已取消，未执行安装命令。")
+                checkCurrentSession("设备选择已改变，未执行安装命令。")
+                onBeforeInstallCommand?.invoke()
+                val result = command(shell, commandText, 180_000)
+                if (relaunchComponentOnSelfUpdate != null) {
+                    cleanupHandledInCommand = true
                 }
-            } catch (error: AdbVerificationRequiredException) {
-                pendingVerificationPromptObserved = error.promptObserved || pendingVerificationPromptObserved
-                pendingVerificationChannel = shell
-                authorizedShellChannel = null
-                throw error
-            } catch (error: AdbVerificationRejectedException) {
-                pendingVerificationChannel = shell
-                authorizedShellChannel = null
-                throw error
+                if (!AdbNetworkPolicy.isExplicitSuccess(result.output, 0)) {
+                    val failureCode = LocalAdbPolicy.extractPackageFailureCode(result.output)
+                    if (failureCode != null) {
+                        throw LocalAdbPackageRejectedException(
+                            LocalAdbPolicy.describePackageFailure(failureCode),
+                            failureCode
+                        )
+                    }
+                    throw IllegalStateException("所选设备未返回 Success 安装标记。")
+                }
+                success = true
+                "Success"
             }
+            val maxAuthAttempts = if (autoSubmitDefaultOnPrompt) 2 else 1
+            for (attempt in 1..maxAuthAttempts) {
+                val promptObservedBeforeAttempt = pendingVerificationPromptObserved || AdbPasswordPrompt.isPrompt(promptText)
+                val attemptVerification = if (attempt == 1) verification else retryVerification
+                try {
+                    return L06AuthorizationGate(defaultVerification).authorizeThen(
+                        promptText,
+                        selectedDevice = selected(),
+                        connectedSession = connected,
+                        selectedSessionId = sessionId,
+                        currentSessionId = currentSession(),
+                        port = shellPort,
+                        previousPromptObserved = pendingVerificationPromptObserved,
+                        suppliedVerification = attemptVerification,
+                        afterAuthorization = executeInstallBody
+                    )
+                } catch (error: AdbVerificationRequiredException) {
+                    pendingVerificationPromptObserved = error.promptObserved || pendingVerificationPromptObserved
+                    pendingVerificationChannel = shell
+                    authorizedShellChannel = null
+                    val canRetryDelayedPrompt = autoSubmitDefaultOnPrompt &&
+                        attempt == 1 &&
+                        !promptObservedBeforeAttempt &&
+                        error.promptObserved
+                    if (!canRetryDelayedPrompt) {
+                        throw error
+                    }
+                } catch (error: AdbVerificationRejectedException) {
+                    pendingVerificationChannel = shell
+                    authorizedShellChannel = null
+                    throw error
+                }
+            }
+            throw AdbVerificationRequiredException(promptObserved = pendingVerificationPromptObserved)
         } finally {
+            retryVerification?.fill('\u0000')
             verification?.fill('\u0000')
-            if (AdbUploadCleanupPolicy.shouldRemoveTemporaryFile(transferStarted, connected, closed)) {
+            if (!cleanupHandledInCommand &&
+                AdbUploadCleanupPolicy.shouldRemoveTemporaryFile(transferStarted, connected, closed)
+            ) {
                 runCatching { command(shell, "rm -f -- '$temporary'", 5_000) }
             }
             if (authorizedShellChannel != shell && pendingVerificationChannel != shell) runCatching { closeChannel(shell) }

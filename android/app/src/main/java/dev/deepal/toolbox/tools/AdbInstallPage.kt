@@ -8,17 +8,20 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.autofill.AutofillManager
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
+import androidx.transition.TransitionManager
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.adb.AdbDiscoveryProgress
 import dev.deepal.toolbox.adb.AdbEndpoint
@@ -30,7 +33,13 @@ import dev.deepal.toolbox.adb.AdbServiceKind
 import dev.deepal.toolbox.adb.AdbUpdateCancellation
 import dev.deepal.toolbox.adb.AdbUpdateCancellationPort
 import dev.deepal.toolbox.adb.AdbVerificationInputPolicy
+import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
+import dev.deepal.toolbox.adb.LocalAdbInstaller
+import dev.deepal.toolbox.adb.LocalAdbPackageRejectedException
+import dev.deepal.toolbox.adb.LocalAdbPolicy
+import dev.deepal.toolbox.adb.LocalAdbProbeResult
+import dev.deepal.toolbox.adb.LocalAdbUnavailableException
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.installer.ApkInstaller
 import dev.deepal.toolbox.shizuku.ShizukuGateway
@@ -49,6 +58,7 @@ import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.addSupportingNotice
 import dev.deepal.toolbox.ui.addSupportingSection
 import dev.deepal.toolbox.ui.attachPressFeedback
+import dev.deepal.toolbox.ui.beginSmoothLayoutChange
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.cappedScroll
 import dev.deepal.toolbox.ui.card
@@ -63,7 +73,6 @@ import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.segmentedGroup
 import dev.deepal.toolbox.ui.setTextAnimated
-import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.twoPanePageRoot
@@ -110,9 +119,15 @@ class AdbInstallPage(
     private val searchAllConnectedNetworks = true
     private var installJob: Job? = null
     private var adbJob: Job? = null
+    private var localAdbJob: Job? = null
     private var disposed = false
     private var selectedApk: Uri? = null
     private var localDestination = true
+    private var localAdbMode = false
+    private var localAdbPortText = LocalAdbPolicy.DEFAULT_PORT.toString()
+    private var localAdbPortExpanded = false
+    private var localAdbProbing = false
+    private var localAdbProbeResult: LocalAdbProbeResult? = null
     private var modeCompatible = true
     private var manualInputExpanded = false
     private var selectedEndpoint: AdbEndpoint? = null
@@ -129,10 +144,22 @@ class AdbInstallPage(
     private var host = ""
     private var connectionPort = "5555"
 
+    private var focusPaneRoot: LinearLayout? = null
+    private var localSectionContainer: LinearLayout? = null
+    private var localEngineGroup: MaterialButtonToggleGroup? = null
     private var shizukuChip: MaterialTextView? = null
     private var shizukuContainer: LinearLayout? = null
     private var shizukuInfo: MaterialTextView? = null
     private var authorizeShizuku: MaterialButton? = null
+    private var localAdbContainer: LinearLayout? = null
+    private var localAdbChip: MaterialTextView? = null
+    private var localAdbSpinner: CircularProgressIndicator? = null
+    private var localAdbInfo: MaterialTextView? = null
+    private var probeLocalAdbButton: MaterialButton? = null
+    private var localAdbPortToggleBadge: MaterialTextView? = null
+    private var localAdbPortPanel: LinearLayout? = null
+    private var localAdbPortInput: TextInputEditText? = null
+    private var localAdbPasswordDialog: AlertDialog? = null
     private var fileInfo: MaterialTextView? = null
     private var choose: MaterialButton? = null
     private var install: MaterialButton? = null
@@ -143,7 +170,6 @@ class AdbInstallPage(
     private var noticeContainer: LinearLayout? = null
 
     private var connectionCardHost: MaterialCardView? = null
-    private var connectionSection: LinearLayout? = null
     private var connectionBadge: MaterialTextView? = null
     private var modeHintText: MaterialTextView? = null
     private var searchButton: MaterialButton? = null
@@ -177,14 +203,23 @@ class AdbInstallPage(
         if (initialApk != null) {
             selectedApk = initialApk
             fileText = "$initialSourceLabel\n${initialName ?: "安装包.apk"}"
-            statusText = if (initialSourceLabel.startsWith("来自应用更新")) {
-                "更新安装包已准备好。请确认 Shizuku 状态，再点击安装到本机。"
+            if (initialSourceLabel.startsWith("来自应用更新")) {
+                val shizukuReady = ApkInstaller.state(activity).directInstallCapable
+                localAdbMode = !shizukuReady
+                statusText = if (shizukuReady) {
+                    "更新安装包已准备好。请确认 Shizuku 状态，再点击安装到本机。"
+                } else {
+                    "更新安装包已准备好。Shizuku 未就绪，已为您默认切到「本机 ADB」。"
+                }
             } else {
-                "修改后的 APK 已准备好。请确认安装目标，再点击安装。"
+                statusText = "修改后的 APK 已准备好。请确认安装目标，再点击安装。"
             }
         }
         refreshLayout()
         refreshSubnetSummary()
+        if (localDestination && localAdbMode) {
+            probeLocalAdb(autoTriggered = true)
+        }
     }
 
     override fun refreshLayout() {
@@ -193,7 +228,7 @@ class AdbInstallPage(
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
             title = "安装 APK",
-            subtitle = "本机使用 Shizuku，或通过局域网无线 ADB 安装到车机。",
+            subtitle = "支持本机 Shizuku、本机 ADB 或局域网无线 ADB 安装。",
             focusContent = { focus -> buildSettingsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -204,10 +239,11 @@ class AdbInstallPage(
     /** 主窗格：安装方式、选择安装包、连接设备（搜索、结果、连接与折叠手动地址共卡一体）。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
+        focusPaneRoot = focus
 
         val destinationCard = context.addPaneCard(focus, "安装方式")
         val destGroup = context.segmentedGroup(
-            listOf("本机（Shizuku）", "其他设备（ADB）"),
+            listOf("本机安装", "其他设备（ADB）"),
             if (localDestination) 0 else 1
         ) { index ->
             val nextLocal = index == 0
@@ -215,12 +251,18 @@ class AdbInstallPage(
             if (nextLocal && isSearching) {
                 stopDiscovery("已切换为本机安装，搜索已停止。")
             }
+            if (!nextLocal && localAdbProbing) {
+                stopLocalAdbProbe("已切换为其他设备安装，检测已停止。")
+            }
             localDestination = nextLocal
             logAction("installer", "target", "切换安装目标=${if (localDestination) "本机" else "ADB"}", DiagnosticResult.SUCCESS)
-            statusText = if (localDestination) {
-                "安装方式：本机。选择 APK 后点击“安装到本机”。"
-            } else {
-                "安装方式：其他设备（ADB）。请搜索附近设备后选择并连接。"
+            statusText = when {
+                localDestination && localAdbMode -> "本机安装方式：本机 ADB（免 Shizuku，默认端口 5555）。"
+                localDestination -> "本机安装方式：Shizuku。选择 APK 后点击“安装到本机”。"
+                else -> "安装方式：其他设备（ADB）。请搜索附近设备后选择并连接。"
+            }
+            if (localDestination && localAdbMode && localAdbProbeResult == null && !localAdbProbing) {
+                probeLocalAdb(autoTriggered = true)
             }
             if (!localDestination) refreshSubnetSummary()
             rebuildNotices()
@@ -228,8 +270,37 @@ class AdbInstallPage(
         }
         context.addCardInset(destinationCard, destGroup)
 
+        localEngineGroup = context.segmentedGroup(
+            listOf("Shizuku", "本机 ADB"),
+            if (localAdbMode) 1 else 0
+        ) { index ->
+            val nextLocalAdb = index == 1
+            if (localAdbMode == nextLocalAdb) return@segmentedGroup
+            if (!nextLocalAdb && localAdbProbing) {
+                stopLocalAdbProbe("已切换为 Shizuku，本机 ADB 检测已停止。")
+            }
+            localAdbMode = nextLocalAdb
+            logAction(
+                "installer",
+                "local_engine",
+                "切换本机安装通道=${if (localAdbMode) "本机ADB" else "Shizuku"}",
+                DiagnosticResult.SUCCESS
+            )
+            statusText = if (localAdbMode) {
+                "本机安装方式：本机 ADB（免 Shizuku，默认端口 5555）。"
+            } else {
+                "本机安装方式：Shizuku。选择 APK 后点击“安装到本机”。"
+            }
+            if (localAdbMode && localAdbProbeResult == null && !localAdbProbing && !isBusy) {
+                probeLocalAdb(autoTriggered = true)
+            }
+            rebuildNotices()
+            updateControls()
+        }
+
         shizukuChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
         shizukuContainer = context.cardColumn().apply {
+            visibility = if (!localAdbMode) View.VISIBLE else View.GONE
             context.addListRow(this, "Shizuku 授权状态", trailing = shizukuChip)
             shizukuInfo = context.text("正在检查 Shizuku 权限…", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -238,7 +309,95 @@ class AdbInstallPage(
             authorizeShizuku = context.button("授权 Shizuku", style = ButtonStyle.TONAL) { authorizeShizuku() }
             context.addCardInset(this, authorizeShizuku!!)
         }
-        context.addCardInset(destinationCard, shizukuContainer!!)
+
+        localAdbChip = context.statusBadge("未检测", BadgeTone.NEUTRAL)
+        localAdbContainer = context.cardColumn().apply {
+            visibility = if (localAdbMode) View.VISIBLE else View.GONE
+            context.addListRow(this, "本机 ADB 状态", trailing = localAdbChip)
+            val probeStatusRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            localAdbSpinner = context.circularProgress(20f, 2.5f).apply {
+                visibility = if (localAdbProbing) View.VISIBLE else View.GONE
+            }
+            probeStatusRow.addView(
+                localAdbSpinner!!,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = context.dp(10f) }
+            )
+            localAdbInfo = context.text(
+                "点击下方“检测本机 ADB”确认连接（默认端口 5555）。",
+                TextStyles.BodyMedium,
+                TextTone.SECONDARY
+            ).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
+            // allow-two-column: 本机 ADB 检测加载圆环与状态文案同行排布，不是双列面板
+            probeStatusRow.addView(localAdbInfo!!, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            context.addCardInset(this, probeStatusRow)
+
+            probeLocalAdbButton = context.button("检测本机 ADB", style = ButtonStyle.TONAL) {
+                if (!localAdbProbing && !isBusy) {
+                    probeLocalAdb(autoTriggered = false)
+                }
+            }
+            context.addCardInset(this, probeLocalAdbButton!!)
+
+            context.addDivider(this, verticalMarginDp = 6)
+            localAdbPortToggleBadge = context.statusBadge(
+                if (localAdbPortExpanded) "收起" else "展开",
+                if (localAdbPortExpanded) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
+            )
+            context.addListRow(
+                column = this,
+                title = "自定义本机端口",
+                subtitle = "车机默认 5555；如需更改可展开填写",
+                trailing = localAdbPortToggleBadge,
+                onClick = { toggleLocalAdbPortPanel() }
+            )
+            localAdbPortPanel = context.cardColumn().apply {
+                visibility = if (localAdbPortExpanded) View.VISIBLE else View.GONE
+                localAdbPortInput = context.input(
+                    this,
+                    "本机 ADB 端口（默认 5555）",
+                    localAdbPortText,
+                    InputType.TYPE_CLASS_NUMBER
+                ) { raw ->
+                    val next = raw.trim()
+                    if (localAdbPortText != next) {
+                        localAdbPortText = next
+                        localAdbProbeResult = null
+                        updateControls()
+                    }
+                }
+                context.addCardInset(
+                    this,
+                    context.text(
+                        "依次探测本机 IPv6 回环、IPv4 回环与本机网卡；遇调试密码先自动使用车机默认值。",
+                        TextStyles.BodySmall,
+                        TextTone.SECONDARY
+                    )
+                )
+            }
+            context.addCardInset(this, localAdbPortPanel!!)
+        }
+
+        localSectionContainer = context.cardColumn().apply {
+            visibility = if (localDestination) View.VISIBLE else View.GONE
+            addView(
+                localEngineGroup!!,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            context.addCardInset(this, shizukuContainer!!)
+            context.addCardInset(this, localAdbContainer!!)
+        }
+        context.addCardInset(destinationCard, localSectionContainer!!)
 
         val packageCard = context.addPaneCard(focus, null)
         val packageRow = LinearLayout(context).apply {
@@ -273,7 +432,6 @@ class AdbInstallPage(
         context.addCardInset(packageCard, packageRow)
 
         val connectionCard = context.addPaneCard(focus, null)
-        connectionSection = connectionCard
         connectionCardHost = connectionCard.paneCardHost().apply {
             visibility = if (localDestination) View.GONE else View.VISIBLE
         }
@@ -470,6 +628,11 @@ class AdbInstallPage(
         val container = noticeContainer ?: return
         container.removeAllViews()
         val lines = when {
+            localDestination && localAdbMode -> listOf(
+                "车机开启本机 5555 调试口后，免 Shizuku 即可直接安装 APK 到本机。",
+                "遇车机调试密码时先自动使用内置默认值，仅被车机拒绝时再弹窗手输。",
+                "若更新工具箱自身，安装成功后将自动重新打开主界面。"
+            )
             localDestination -> listOf(
                 "取消会停止工具箱等待；若系统已启动安装流程，仍会在后台完成。",
                 "支持先在「修改 APK」页调整分屏或内嵌 DPI 后再直接跳转到本页安装。"
@@ -488,9 +651,84 @@ class AdbInstallPage(
         activity.uiContext.addSupportingNotice(container, "使用步骤", lines)
     }
 
+    private fun prepareLayoutTransition(root: ViewGroup?, emphasizeExit: Boolean) {
+        if (root == null) return
+        runCatching { TransitionManager.endTransitions(root) }
+        root.beginSmoothLayoutChange(emphasizeExit = emphasizeExit)
+    }
+
+    private fun toggleLocalAdbPortPanel() {
+        localAdbPortExpanded = !localAdbPortExpanded
+        prepareLayoutTransition(focusPaneRoot, emphasizeExit = !localAdbPortExpanded)
+        localAdbPortPanel?.visibility = if (localAdbPortExpanded) View.VISIBLE else View.GONE
+        localAdbPortToggleBadge?.updateBadge(
+            if (localAdbPortExpanded) "收起" else "展开",
+            if (localAdbPortExpanded) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
+        )
+        logAction("local_adb", "port_panel", "expanded=$localAdbPortExpanded", DiagnosticResult.SUCCESS)
+    }
+
+    private fun stopLocalAdbProbe(reason: String) {
+        if (!localAdbProbing) return
+        localAdbProbing = false
+        LocalAdbInstaller.cancelProbe()
+        localAdbJob?.cancel(CancellationException(reason))
+        localAdbJob = null
+        statusText = reason
+        updateControls()
+    }
+
+    private fun probeLocalAdb(autoTriggered: Boolean) {
+        if (disposed || isBusy || localAdbProbing) return
+        val port = LocalAdbPolicy.normalizePort(localAdbPortText)
+        if (port == null) {
+            if (!localAdbPortExpanded) {
+                localAdbPortExpanded = true
+                prepareLayoutTransition(focusPaneRoot, emphasizeExit = false)
+                localAdbPortPanel?.visibility = View.VISIBLE
+            }
+            if (!autoTriggered) {
+                statusText = "本机 ADB 端口无效，请输入 1–65535 之间的端口号。"
+            }
+            updateControls()
+            return
+        }
+        localAdbProbing = true
+        updateControls()
+        localAdbJob = scope.launch {
+            try {
+                val result = withContext(IO) {
+                    LocalAdbInstaller.probe(activity, port = port)
+                }
+                if (disposed) return@launch
+                localAdbProbeResult = result
+                if (!autoTriggered) {
+                    statusText = if (result.reachable) {
+                        "${result.message}。选择 APK 后可直接安装。"
+                    } else {
+                        result.message
+                    }
+                }
+                logAction(
+                    "local_adb",
+                    "probe_ui",
+                    LocalAdbPolicy.formatDiagnosticDetail("probe_ui", port, result.matchedKind, false, 0L, if (result.reachable) "" else "Unreachable"),
+                    if (result.reachable) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE
+                )
+            } catch (_: CancellationException) {
+                return@launch
+            } finally {
+                localAdbProbing = false
+                localAdbJob = null
+                if (!disposed) updateControls()
+            }
+        }
+    }
+
     private fun toggleManualPanel() {
         manualInputExpanded = !manualInputExpanded
-        manualPanel?.setVisibilityAnimated(manualInputExpanded, connectionSection)
+        prepareLayoutTransition(focusPaneRoot, emphasizeExit = !manualInputExpanded)
+        manualPanel?.visibility = if (manualInputExpanded) View.VISIBLE else View.GONE
         manualToggleBadge?.updateBadge(if (manualInputExpanded) "收起" else "展开", if (manualInputExpanded) BadgeTone.ACTIVE else BadgeTone.NEUTRAL)
         logAction("adb", "manual_panel", "expanded=$manualInputExpanded", DiagnosticResult.SUCCESS)
     }
@@ -523,6 +761,10 @@ class AdbInstallPage(
             installRemoteApk(apk)
             return
         }
+        if (localAdbMode) {
+            installLocalAdbApk(apk, verification = null)
+            return
+        }
         isBusy = true
         statusText = "正在准备安装…"
         updateControls()
@@ -551,6 +793,164 @@ class AdbInstallPage(
             )
             updateControls()
         }
+    }
+
+    private fun installLocalAdbApk(uri: Uri, verification: CharArray?) {
+        val port = LocalAdbPolicy.normalizePort(localAdbPortText)
+        if (port == null) {
+            verification?.fill('\u0000')
+            if (!localAdbPortExpanded) {
+                localAdbPortExpanded = true
+                prepareLayoutTransition(focusPaneRoot, emphasizeExit = false)
+                localAdbPortPanel?.visibility = View.VISIBLE
+            }
+            statusText = "本机 ADB 端口无效，请输入 1–65535 之间的端口号。"
+            updateControls()
+            return
+        }
+        if (localAdbProbing) {
+            localAdbProbing = false
+            LocalAdbInstaller.cancelProbe()
+            localAdbJob?.cancel(CancellationException("开始执行本机 ADB 安装"))
+            localAdbJob = null
+        }
+        isBusy = true
+        statusText = if (verification != null) "正在使用输入的调试密码连接本机 ADB…" else "正在准备本机 ADB 安装…"
+        updateControls()
+        installJob = scope.launch {
+            var temporary: File? = null
+            var passwordRequired: AdbVerificationRequiredException? = null
+            var passwordRejected: AdbVerificationRejectedException? = null
+            try {
+                temporary = withContext(IO) { copyUriToPrivateFile(uri) }
+                val result = withContext(IO) {
+                    LocalAdbInstaller.install(
+                        context = activity,
+                        apkFile = temporary,
+                        port = port,
+                        verification = verification,
+                        relaunchSelfOnSuccess = true
+                    ) { stage ->
+                        scope.launch {
+                            if (!disposed) {
+                                statusText = stage
+                                status?.setTextAnimated(stage)
+                            }
+                        }
+                    }
+                }
+                if (disposed) return@launch
+                statusText = result.message
+                logAction(
+                    "local_adb",
+                    "install_ui",
+                    LocalAdbPolicy.formatDiagnosticDetail("install_ui", port, result.matchedKind, result.selfUpdate, 0L),
+                    DiagnosticResult.SUCCESS
+                )
+            } catch (error: CancellationException) {
+                if (!disposed) {
+                    statusText = "已取消本机 ADB 安装。"
+                }
+                throw error
+            } catch (error: AdbVerificationRequiredException) {
+                passwordRequired = error
+            } catch (error: AdbVerificationRejectedException) {
+                passwordRejected = error
+            } catch (error: LocalAdbPackageRejectedException) {
+                val msg = error.message?.takeIf { it.isNotBlank() } ?: "设备拒绝安装此 APK。"
+                statusText = msg
+                logAction(
+                    "local_adb",
+                    "install_ui",
+                    LocalAdbPolicy.formatDiagnosticDetail("install_ui", port, null, false, 0L, "PackageRejected"),
+                    DiagnosticResult.FAILURE
+                )
+                if (!disposed) activity.showError(msg)
+            } catch (error: LocalAdbUnavailableException) {
+                val msg = error.message?.takeIf { it.isNotBlank() } ?: "本机 ADB 服务未就绪，请检查本机 5555 端口或改用 Shizuku。"
+                statusText = msg
+                logAction(
+                    "local_adb",
+                    "install_ui",
+                    LocalAdbPolicy.formatDiagnosticDetail("install_ui", port, null, false, 0L, "Unavailable"),
+                    DiagnosticResult.FAILURE
+                )
+                if (!disposed) activity.showError(msg)
+            } catch (error: Exception) {
+                val msg = error.message?.takeIf { it.isNotBlank() } ?: "本机 ADB 安装未完成，请重试。"
+                statusText = msg
+                logAction(
+                    "local_adb",
+                    "install_ui",
+                    LocalAdbPolicy.formatDiagnosticDetail("install_ui", port, null, false, 0L, error.javaClass.simpleName),
+                    DiagnosticResult.FAILURE
+                )
+                if (!disposed) activity.showError(msg)
+            } finally {
+                verification?.fill('\u0000')
+                temporary?.delete()
+                installJob = null
+                isBusy = false
+                if (!disposed) updateControls()
+            }
+            if (!disposed && (passwordRequired != null || passwordRejected != null)) {
+                promptLocalAdbPassword(uri, rejectedManual = passwordRejected != null)
+            }
+        }
+    }
+
+    private fun promptLocalAdbPassword(uri: Uri, rejectedManual: Boolean) {
+        if (disposed || activity.isFinishing || activity.isDestroyed) return
+        val prompt = MaterialAlertDialogBuilder(activity.uiContext)
+        val (boundedInput, input) = buildDialogInputView(
+            prompt.context,
+            "本机 ADB 调试密码",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        )
+        val inputLayout = input.parent?.parent as? TextInputLayout
+        val message = if (rejectedManual) {
+            "输入的调试密码未被车机接受，请重新输入；验证通过前不会上传 APK。"
+        } else {
+            "车机未接受内置默认调试密码，请输入自定义调试密码；验证通过前不会上传 APK。"
+        }
+        val pwdDialog = prompt
+            .setTitle("需要本机 ADB 调试密码")
+            .setMessage(message)
+            .setView(boundedInput)
+            .setCancelable(false)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("继续", null)
+            .create()
+        localAdbPasswordDialog = pwdDialog
+        pwdDialog.setOnShowListener {
+            pwdDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+                input.text?.clear()
+                statusText = "已取消本机 ADB 密码验证，APK 未上传。"
+                updateControls()
+                pwdDialog.dismiss()
+                if (localAdbPasswordDialog === pwdDialog) localAdbPasswordDialog = null
+            }
+            pwdDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val raw = input.text?.toString().orEmpty()
+                if (raw.isEmpty()) {
+                    inputLayout?.error = "请输入自定义调试密码"
+                    return@setOnClickListener
+                }
+                inputLayout?.error = null
+                val entered = raw.toCharArray()
+                input.text?.clear()
+                pwdDialog.dismiss()
+                if (localAdbPasswordDialog === pwdDialog) localAdbPasswordDialog = null
+                installLocalAdbApk(uri, entered)
+            }
+        }
+        pwdDialog.setOnDismissListener {
+            input.text?.clear()
+            if (localAdbPasswordDialog === pwdDialog) localAdbPasswordDialog = null
+        }
+        pwdDialog.show()
+        activity.fitDialogWindow(pwdDialog)
+        logAction("local_adb", "password_dialog", "显示本机 ADB 调试密码弹窗；手输被拒=$rejectedManual", DiagnosticResult.SUCCESS)
     }
 
     private fun refreshSubnetSummary() {
@@ -820,7 +1220,8 @@ class AdbInstallPage(
         if (selectedEndpoint == null && host.isBlank()) {
             if (!manualInputExpanded) {
                 manualInputExpanded = true
-                manualPanel?.setVisibilityAnimated(true, connectionSection)
+                prepareLayoutTransition(focusPaneRoot, emphasizeExit = false)
+                manualPanel?.visibility = View.VISIBLE
                 manualToggleBadge?.updateBadge("收起", BadgeTone.ACTIVE)
             }
             statusText = "请先从搜索列表选中设备，或在下方「手动输入地址」填写设备 IP。"
@@ -872,7 +1273,8 @@ class AdbInstallPage(
             if (host.isBlank() || connectionPort.isBlank()) {
                 if (!manualInputExpanded) {
                     manualInputExpanded = true
-                    manualPanel?.setVisibilityAnimated(true, connectionSection)
+                    prepareLayoutTransition(focusPaneRoot, emphasizeExit = false)
+                    manualPanel?.visibility = View.VISIBLE
                     manualToggleBadge?.updateBadge("收起", BadgeTone.ACTIVE)
                 }
                 statusText = "请先从搜索列表点击配对服务，或在下方填写配对设备 IP 与配对端口。"
@@ -1187,7 +1589,34 @@ class AdbInstallPage(
         val installerState = ApkInstaller.state(activity)
         val adb = AdbGateway.state(activity)
 
-        if (localDestination) {
+        val targetLocalSectionVis = if (localDestination) View.VISIBLE else View.GONE
+        val targetShizukuVis = if (!localAdbMode) View.VISIBLE else View.GONE
+        val targetLocalAdbVis = if (localAdbMode) View.VISIBLE else View.GONE
+        val targetAuthorizeVis = if (!shizuku.granted) View.VISIBLE else View.GONE
+        val targetConnectionCardVis = if (!localDestination) View.VISIBLE else View.GONE
+        val targetPairVis = if (!localDestination && !modeCompatible) View.VISIBLE else View.GONE
+
+        val localSectionChanged = localSectionContainer != null && localSectionContainer?.visibility != targetLocalSectionVis
+        val connectionCardChanged = connectionCardHost != null && connectionCardHost?.visibility != targetConnectionCardVis
+        val localSubChanged = targetLocalSectionVis == View.VISIBLE && (
+            (shizukuContainer != null && shizukuContainer?.visibility != targetShizukuVis) ||
+                (localAdbContainer != null && localAdbContainer?.visibility != targetLocalAdbVis) ||
+                (targetShizukuVis == View.VISIBLE && authorizeShizuku != null && authorizeShizuku?.visibility != targetAuthorizeVis)
+            )
+        val connectionSubChanged = targetConnectionCardVis == View.VISIBLE &&
+            (pairButton != null && pairButton?.visibility != targetPairVis)
+        val focusVisibilityChanged = localSectionChanged || connectionCardChanged || localSubChanged || connectionSubChanged
+        if (focusVisibilityChanged) {
+            prepareLayoutTransition(
+                focusPaneRoot,
+                emphasizeExit = localSectionChanged && targetLocalSectionVis == View.GONE
+            )
+        }
+
+        localSectionContainer?.visibility = targetLocalSectionVis
+        shizukuContainer?.visibility = targetShizukuVis
+        localAdbContainer?.visibility = targetLocalAdbVis
+        if (localDestination && !localAdbMode) {
             when {
                 !shizuku.installed -> shizukuChip?.updateBadge("未安装", BadgeTone.NEUTRAL)
                 !shizuku.running -> shizukuChip?.updateBadge("未启动", BadgeTone.WARNING)
@@ -1195,17 +1624,42 @@ class AdbInstallPage(
                 else -> shizukuChip?.updateBadge("已就绪", BadgeTone.SUCCESS)
             }
         }
-        shizukuContainer?.setVisibilityAnimated(localDestination)
         shizukuInfo?.text = when {
-            !shizuku.installed -> "未检测到 Shizuku。可安装并启动它，或切换为“其他设备（ADB）”。"
-            !shizuku.running -> "Shizuku 服务未启动。启动后返回本页即可自动检测。"
+            !shizuku.installed -> "未检测到 Shizuku。可安装并启动它，或切换为“本机 ADB”或“其他设备（ADB）”。"
+            !shizuku.running -> "Shizuku 服务未启动。启动后返回本页即可自动检测，或改用“本机 ADB”。"
             !shizuku.granted -> "Shizuku 未授权。点下方按钮授权后即可安装到本机。"
             else -> installerState.message
         }
-        authorizeShizuku?.setVisibilityAnimated(!shizuku.granted)
+        authorizeShizuku?.visibility = targetAuthorizeVis
         authorizeShizuku?.text = if (shizuku.running) "授权 Shizuku" else "检查 Shizuku"
 
-        connectionCardHost?.setVisibilityAnimated(!localDestination)
+        val normalizedLocalPort = LocalAdbPolicy.normalizePort(localAdbPortText)
+        if (localDestination && localAdbMode) {
+            val probe = localAdbProbeResult
+            when {
+                localAdbProbing -> localAdbChip?.updateBadge("检测中", BadgeTone.ACTIVE)
+                normalizedLocalPort == null -> localAdbChip?.updateBadge("端口无效", BadgeTone.WARNING)
+                probe?.reachable == true -> localAdbChip?.updateBadge("已就绪", BadgeTone.SUCCESS)
+                probe != null -> localAdbChip?.updateBadge("未开放", BadgeTone.WARNING)
+                else -> localAdbChip?.updateBadge("未检测", BadgeTone.NEUTRAL)
+            }
+            localAdbSpinner?.visibility = if (localAdbProbing) View.VISIBLE else View.GONE
+            localAdbInfo?.text = when {
+                localAdbProbing -> "正在检测本机 IPv6 / IPv4 回环与网卡端口 ${normalizedLocalPort ?: LocalAdbPolicy.DEFAULT_PORT}…"
+                normalizedLocalPort == null -> "本机 ADB 端口无效，请展开填写 1–65535 之间的端口。"
+                probe?.reachable == true -> probe.message
+                probe != null -> "${probe.message}。若普通手机未开放调试端口，可改用「Shizuku」安装。"
+                else -> "点击下方“检测本机 ADB”检查本机调试端口，或直接选择 APK 安装。"
+            }
+            probeLocalAdbButton?.isEnabled = !localAdbProbing && !isBusy
+            probeLocalAdbButton?.text = if (localAdbProbing) "正在检测本机 ADB…" else "检测本机 ADB"
+            localAdbPortToggleBadge?.updateBadge(
+                if (localAdbPortExpanded) "收起" else "展开",
+                if (localAdbPortExpanded) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
+            )
+        }
+
+        connectionCardHost?.visibility = targetConnectionCardVis
         modeHintText?.text = modeDescriptionText(modeCompatible)
         connectionPortLayout?.hint = portHintText(modeCompatible)
 
@@ -1265,7 +1719,7 @@ class AdbInstallPage(
             if (manualInputExpanded) "收起" else "展开",
             if (manualInputExpanded) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
         )
-        pairButton?.setVisibilityAnimated(!localDestination && !modeCompatible, connectionSection)
+        pairButton?.visibility = targetPairVis
         pairButton?.isEnabled = !isBusy
         connectButton?.isEnabled = !isBusy && (selectedEndpoint != null || host.isNotBlank() || !manualInputExpanded)
         disconnectButton?.isEnabled = !isBusy && connectedEndpoint != null
@@ -1275,14 +1729,27 @@ class AdbInstallPage(
         install?.isEnabled = !isBusy && selectedApk != null &&
             (localDestination || (selectedEndpoint != null && connectedEndpoint == selectedEndpoint))
 
-        progress?.setVisibilityAnimated(isBusy, supportingInstallSection)
-        cancel?.setVisibilityAnimated(isBusy, supportingInstallSection)
+        val targetBusyVis = if (isBusy) View.VISIBLE else View.GONE
+        val busyVisibilityChanged = (progress != null && progress?.visibility != targetBusyVis) ||
+            (cancel != null && cancel?.visibility != targetBusyVis)
+        if (busyVisibilityChanged) {
+            prepareLayoutTransition(supportingInstallSection, emphasizeExit = !isBusy)
+        }
+        progress?.visibility = targetBusyVis
+        cancel?.visibility = targetBusyVis
     }
 
     override fun cancel() {
         if (isSearching) {
             stopDiscovery("操作已取消")
             return
+        }
+        if (localAdbProbing) {
+            stopLocalAdbProbe("已停止本机 ADB 检测")
+            return
+        }
+        if (localDestination && localAdbMode && installJob?.isActive == true) {
+            LocalAdbInstaller.cancel()
         }
         val cancelRemoteAdbOperation = !localDestination &&
             (installJob?.isActive == true || adbJob?.isActive == true)
@@ -1311,6 +1778,7 @@ class AdbInstallPage(
         }
         installJob?.cancel(CancellationException("用户取消操作"))
         adbJob?.cancel(CancellationException("用户取消无线搜索"))
+        localAdbJob?.cancel(CancellationException("用户取消操作"))
         isBusy = false
         statusText = "操作已取消"
         updateControls()
@@ -1322,6 +1790,7 @@ class AdbInstallPage(
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         cancel()
         pairingDialog?.dismiss()
+        localAdbPasswordDialog?.dismiss()
         runCatching { adbInstaller.close() }
         scope.cancel()
     }

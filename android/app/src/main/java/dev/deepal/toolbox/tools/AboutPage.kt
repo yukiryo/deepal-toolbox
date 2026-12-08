@@ -148,6 +148,44 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         }
         context.addCardInset(updateCard, proxyOptionView!!)
 
+        context.addListRow(
+            column = updateCard,
+            title = "更新安装方式",
+            subtitle = "无 Shizuku 权限时可自动回退本机 ADB（车机默认 5555 端口）"
+        )
+        val installModeItems = listOf(
+            "自动（Shizuku 优先，自动回退本机 ADB）",
+            "始终使用本机 ADB"
+        )
+        val installModeOption = ExpandableOptionView(context)
+        fun syncInstallModeView() {
+            val isLocalAdbOnly = UpdatePreferences.getInstallMode(activity) == UpdatePreferences.INSTALL_MODE_LOCAL_ADB
+            installModeOption.setHeaderText(
+                if (isLocalAdbOnly) "当前方式：始终使用本机 ADB" else "当前方式：自动（Shizuku 优先，自动回退 ADB）"
+            )
+            installModeOption.setSelectedIndex(if (isLocalAdbOnly) 1 else 0)
+        }
+        installModeOption.setItems(
+            installModeItems,
+            if (UpdatePreferences.getInstallMode(activity) == UpdatePreferences.INSTALL_MODE_LOCAL_ADB) 1 else 0
+        ) { index ->
+            val mode = if (index == 1) {
+                UpdatePreferences.INSTALL_MODE_LOCAL_ADB
+            } else {
+                UpdatePreferences.INSTALL_MODE_AUTO
+            }
+            UpdatePreferences.setInstallMode(activity, mode)
+            syncInstallModeView()
+            logAction(
+                "update",
+                "install_mode",
+                "切换更新安装方式=${if (index == 1) "始终本机ADB" else "自动回退ADB"}",
+                DiagnosticResult.SUCCESS
+            )
+        }
+        syncInstallModeView()
+        context.addCardInset(updateCard, installModeOption)
+
         val startupSwitch = MaterialSwitch(context).apply {
             isChecked = UpdatePreferences.isCheckOnStartup(activity)
             minimumHeight = context.dp(48f)
