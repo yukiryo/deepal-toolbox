@@ -19,17 +19,16 @@ import java.util.concurrent.ConcurrentHashMap
 class DirectInstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_INSTALL_RESULT) return
-        val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
-        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)
-        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
-        val requestToken = intent.getStringExtra(EXTRA_REQUEST_TOKEN)
-        dispatch(sessionId, requestToken, status, message)
-
-        if (status == DirectInstallStatusPolicy.STATUS_SUCCESS) {
-            val app = context.applicationContext
-            val flagged = intent.getBooleanExtra(EXTRA_RELAUNCH_SELF, false)
-            val consumed = UpdatePreferences.consumePendingSelfRelaunch(app)
-            if (consumed || (flagged && !SelfRelaunchHelper.wasRecentlyTriggered())) {
+        val app = context.applicationContext
+        handleResult(
+            sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1),
+            requestToken = intent.getStringExtra(EXTRA_REQUEST_TOKEN),
+            status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE),
+            message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty(),
+            flagged = intent.getBooleanExtra(EXTRA_RELAUNCH_SELF, false),
+            consumePendingSelfRelaunch = { UpdatePreferences.consumePendingSelfRelaunch(app) },
+            wasRecentlyTriggered = { SelfRelaunchHelper.wasRecentlyTriggered() },
+            relaunchSelf = {
                 val pending = goAsync()
                 Thread({
                     try {
@@ -39,7 +38,7 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
                     }
                 }, "deepal-self-relaunch").apply { isDaemon = true }.start()
             }
-        }
+        )
     }
 
     companion object {
@@ -66,6 +65,33 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
             return PendingIntent.getBroadcast(context.applicationContext, sessionId, intent, flags)
+        }
+
+        /**
+         * onReceive 的等价入口：分发系统结果并按成功状态决定自更新重开。
+         * 只有命中当前登记的会话/令牌后才允许副作用；错 token、迟到或已取消的回调
+         * 既不完成等待者，也不消费待重开标记、不启动自更新重开。
+         * 返回 dispatch 是否命中了当前登记的会话/令牌。
+         */
+        internal fun handleResult(
+            sessionId: Int,
+            requestToken: String?,
+            status: Int,
+            message: String,
+            flagged: Boolean,
+            consumePendingSelfRelaunch: () -> Boolean,
+            wasRecentlyTriggered: () -> Boolean,
+            relaunchSelf: () -> Unit
+        ): Boolean {
+            val matched = dispatch(sessionId, requestToken, status, message)
+            if (!matched || status != DirectInstallStatusPolicy.STATUS_SUCCESS) {
+                return matched
+            }
+            val consumed = consumePendingSelfRelaunch()
+            if (consumed || (flagged && !wasRecentlyTriggered())) {
+                relaunchSelf()
+            }
+            return matched
         }
 
         private data class PendingWaiter(

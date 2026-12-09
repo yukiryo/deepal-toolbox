@@ -265,4 +265,129 @@ class ShizukuIntegrationTest {
         assertFalse("本任务不在网关内实现自动缩放业务", source.contains("AutoScale"))
         assertFalse("本任务不在网关内实现横屏业务", source.contains("Landscape"))
     }
+
+    private class FakeRelaunchEffects(
+        private val pendingMarkerValid: Boolean,
+        private val recentlyTriggered: Boolean = false
+    ) {
+        var consumeCalls = 0
+        var relaunchCalls = 0
+
+        fun consumePending(): Boolean {
+            consumeCalls++
+            return pendingMarkerValid
+        }
+
+        fun recently(): Boolean = recentlyTriggered
+
+        fun relaunch() {
+            relaunchCalls++
+        }
+    }
+
+    private fun handleResult(
+        sessionId: Int,
+        requestToken: String,
+        status: Int,
+        flagged: Boolean,
+        effects: FakeRelaunchEffects
+    ): Boolean = DirectInstallResultReceiver.handleResult(
+        sessionId = sessionId,
+        requestToken = requestToken,
+        status = status,
+        message = "system message",
+        flagged = flagged,
+        consumePendingSelfRelaunch = effects::consumePending,
+        wasRecentlyTriggered = effects::recently,
+        relaunchSelf = effects::relaunch
+    )
+
+    @Test
+    fun successCallbackWithWrongTokenMustNotConsumeRelaunchOrStartRelaunch() {
+        val deferred = DirectInstallResultReceiver.register(46, "good-token")
+        val effects = FakeRelaunchEffects(pendingMarkerValid = true)
+
+        val matched = handleResult(
+            sessionId = 46,
+            requestToken = "forged-token",
+            status = DirectInstallStatusPolicy.STATUS_SUCCESS,
+            flagged = true,
+            effects = effects
+        )
+
+        assertFalse("错 token 不得命中会话", matched)
+        assertFalse("错 token 不得完成等待者", deferred.isCompleted)
+        assertEquals("错 token 不得消费待重开标记", 0, effects.consumeCalls)
+        assertEquals("错 token 不得启动自更新重开", 0, effects.relaunchCalls)
+    }
+
+    @Test
+    fun matchedSuccessCallbackKeepsRelaunchBehavior() {
+        val deferred = DirectInstallResultReceiver.register(47, "good-token")
+        val effects = FakeRelaunchEffects(pendingMarkerValid = true)
+
+        val matched = handleResult(
+            sessionId = 47,
+            requestToken = "good-token",
+            status = DirectInstallStatusPolicy.STATUS_SUCCESS,
+            flagged = true,
+            effects = effects
+        )
+
+        assertTrue(matched)
+        assertTrue(deferred.isCompleted)
+        assertEquals(1, effects.consumeCalls)
+        assertEquals(1, effects.relaunchCalls)
+    }
+
+    @Test
+    fun matchedFailureCallbackNeverRelaunches() {
+        val deferred = DirectInstallResultReceiver.register(48, "tok")
+        val effects = FakeRelaunchEffects(pendingMarkerValid = true)
+
+        val matched = handleResult(
+            sessionId = 48,
+            requestToken = "tok",
+            status = DirectInstallStatusPolicy.STATUS_FAILURE,
+            flagged = true,
+            effects = effects
+        )
+
+        assertTrue(matched)
+        assertTrue(deferred.isCompleted)
+        assertEquals("失败结果不得消费待重开标记", 0, effects.consumeCalls)
+        assertEquals("失败结果不得启动自更新重开", 0, effects.relaunchCalls)
+    }
+
+    @Test
+    fun matchedSuccessWithoutPendingMarkerOnlyRelaunchesWhenFlagged() {
+        val deferred = DirectInstallResultReceiver.register(49, "tok")
+        val effects = FakeRelaunchEffects(pendingMarkerValid = false, recentlyTriggered = false)
+
+        val matched = handleResult(
+            sessionId = 49,
+            requestToken = "tok",
+            status = DirectInstallStatusPolicy.STATUS_SUCCESS,
+            flagged = false,
+            effects = effects
+        )
+
+        assertTrue(matched)
+        assertTrue(deferred.isCompleted)
+        assertEquals(1, effects.consumeCalls)
+        assertEquals("无待重开标记且未标记重开时不得启动重开", 0, effects.relaunchCalls)
+
+        val flaggedEffects = FakeRelaunchEffects(pendingMarkerValid = false, recentlyTriggered = false)
+        DirectInstallResultReceiver.register(50, "tok2")
+        assertTrue(
+            handleResult(
+                sessionId = 50,
+                requestToken = "tok2",
+                status = DirectInstallStatusPolicy.STATUS_SUCCESS,
+                flagged = true,
+                effects = flaggedEffects
+            )
+        )
+        assertEquals(1, flaggedEffects.relaunchCalls)
+    }
 }
