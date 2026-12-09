@@ -46,7 +46,7 @@ object AutoScaleDaemonMain {
             uid <= 0 ||
             !AutoScaleDaemonProtocol.isValidAuthority(authority, pkg) ||
             !AutoScaleDaemonProtocol.isValidToken(token) ||
-            version <= 0
+            version != AutoScaleUserService.SERVICE_VERSION
         ) {
             System.err.println("Invalid daemon arguments")
             System.exit(2)
@@ -83,6 +83,8 @@ object AutoScaleDaemonMain {
         }.getOrNull()
 
         if (clientBinder == null) {
+            // 晚到/旧后端注册被拒：先要求恢复，再退出；恢复失败由恢复屏障兜底。
+            service.shutdownForRejectedRegistration()
             System.exit(5)
             return
         }

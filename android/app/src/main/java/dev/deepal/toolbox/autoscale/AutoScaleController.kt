@@ -241,7 +241,7 @@ object AutoScaleController {
         val next = applyRules(appContext, kept, enabled && kept.isNotEmpty())
         if (next.error.isNotBlank()) throw IllegalStateException(next.error)
         if (enabled && !next.enabled) {
-            throw IllegalStateException(next.status.ifBlank { "自动缩放未启用，请检查本机 ADB 后重试。" })
+            throw IllegalStateException(next.status.ifBlank { "自动缩放未启用，请检查执行方式状态后重试。" })
         }
         if (removed.isNotEmpty()) {
             if (kept.isEmpty()) {

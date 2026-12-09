@@ -1,6 +1,9 @@
 package dev.deepal.toolbox.autoscale
 
 import dev.deepal.toolbox.privilege.AutoScaleDirectoryPolicy
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeSession
+import org.json.JSONObject
 
 /**
  * 本机 ADB 守护进程启动与 IPC 注册协议常量、鉴权与命令校验。
@@ -39,6 +42,30 @@ object AutoScaleDaemonProtocol {
 
     fun matchesToken(expected: String?, received: String?): Boolean =
         isValidToken(expected) && expected == received
+
+    /**
+     * 守护注册/绑定回调的统一验收：版本、令牌、Binder 存活、后端与代次必须与当前会话一致，
+     * 且门禁不处于切换/恢复阶段；晚到的旧后端注册在这里被拒。
+     */
+    fun acceptsRegistration(
+        expectedVersion: Int,
+        receivedVersion: Int,
+        tokenMatches: Boolean,
+        binderAlive: Boolean,
+        expected: PrivilegeSession,
+        current: PrivilegeSession,
+        gateCurrent: Boolean,
+        canBind: Boolean
+    ): Boolean = expectedVersion > 0 && receivedVersion == expectedVersion &&
+        tokenMatches && binderAlive && canBind && gateCurrent && expected == current
+
+    /** 服务状态快照必须携带相同后端与服务版本；旧后端或旧版本快照一律拒绝。 */
+    fun acceptsSnapshot(expectedBackend: PrivilegeBackend, expectedVersion: Int, snapshot: String): Boolean =
+        runCatching {
+            val json = JSONObject(snapshot)
+            json.getString("backend") == expectedBackend.name &&
+                json.getInt("serviceVersion") == expectedVersion
+        }.getOrDefault(false)
 
     fun buildLaunchCommand(
         packageName: String,

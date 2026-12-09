@@ -521,6 +521,105 @@ class AutoScaleRuntimeTest {
     }
 
     @Test
+    fun legacyRootLedgerMigrationOnlyRunsForRootAndNeverTouchesShellOwnedLedger() {
+        val base = Files.createTempDirectory("legacy-ledger-")
+        val legacy = base.resolve("deepal-autoscale-10123").toFile().apply { mkdirs() }
+        val target = base.resolve("deepal-autoscale-10123-root").toFile().apply { mkdirs() }
+        File(legacy, LegacyRootLedger.JOURNAL).writeText("{\"version\":1}", Charsets.UTF_8)
+        val copies = mutableListOf<String>()
+        val copy: (File, File) -> Boolean = { from, to ->
+            copies += "${from.name}->${to.name}"
+            to.writeText(from.readText(), Charsets.UTF_8)
+            true
+        }
+        try {
+            // shell 身份永不迁移、永不读写 root 账本
+            assertEquals(
+                LegacyRootLedger.Result.NOT_APPLICABLE,
+                LegacyRootLedger.migrate(2000, legacy, target, { 0 }, copy)
+            )
+            assertTrue(copies.isEmpty())
+            // 旧目录属主不是 root 时 root 也不接管
+            assertEquals(
+                LegacyRootLedger.Result.NOT_APPLICABLE,
+                LegacyRootLedger.migrate(0, legacy, target, { 2000 }, copy)
+            )
+            assertTrue(copies.isEmpty())
+            // root 身份且旧目录属主为 root 时迁移账本
+            assertEquals(
+                LegacyRootLedger.Result.MIGRATED,
+                LegacyRootLedger.migrate(0, legacy, target, { 0 }, copy)
+            )
+            assertEquals(listOf("journal.json->journal.json"), copies)
+            assertTrue(File(target, LegacyRootLedger.JOURNAL).isFile)
+            // 目标已有账本时不覆盖
+            copies.clear()
+            assertEquals(
+                LegacyRootLedger.Result.TARGET_PRESENT,
+                LegacyRootLedger.migrate(0, legacy, target, { 0 }, copy)
+            )
+            assertTrue(copies.isEmpty())
+            // 无旧账本时无事可做
+            File(legacy, LegacyRootLedger.JOURNAL).delete()
+            assertEquals(
+                LegacyRootLedger.Result.NOTHING_TO_MIGRATE,
+                LegacyRootLedger.migrate(0, legacy, target, { 0 }, copy)
+            )
+        } finally {
+            base.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyRootLedgerMigrationWriteFailureIsReportedAndTargetStaysAbsent() {
+        val base = Files.createTempDirectory("legacy-ledger-fail-")
+        val legacy = base.resolve("deepal-autoscale-10123").toFile().apply { mkdirs() }
+        val target = base.resolve("deepal-autoscale-10123-root").toFile().apply { mkdirs() }
+        File(legacy, LegacyRootLedger.JOURNAL).writeText("{\"version\":1}", Charsets.UTF_8)
+        try {
+            assertEquals(
+                LegacyRootLedger.Result.WRITE_FAILED,
+                LegacyRootLedger.migrate(0, legacy, target, { 0 }) { _, _ -> false }
+            )
+            assertFalse(File(target, LegacyRootLedger.JOURNAL).exists())
+            // 旧账本保持原样，留给下一次 root 启动重试；不得当作已迁移
+            assertTrue(File(legacy, LegacyRootLedger.JOURNAL).isFile)
+        } finally {
+            base.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun serviceInitFailsClosedAndBackgroundLoopsHonorTheSwitchBarrier() {
+        val port = File("src/main/java/dev/deepal/toolbox/autoscale/AndroidTaskPort.kt").readText()
+        assertTrue("root 服务必须尝试迁移旧账本", port.contains("LegacyRootLedger.migrate("))
+        assertTrue(
+            "迁移写失败必须抛错以暂停自动缩放并保留屏障",
+            port.contains("LegacyRootLedger.Result.WRITE_FAILED") &&
+                port.contains("throw IOException")
+        )
+        val background = File(
+            "src/main/java/dev/deepal/toolbox/background/BackgroundProtectionService.kt"
+        ).readText()
+        assertTrue(
+            "后台巡检必须在切换/恢复屏障期间冻结旧重试",
+            background.contains("AutoScaleFreeze.frozen(this)")
+        )
+        val boot = File("src/main/java/dev/deepal/toolbox/background/BootRestoreService.kt").readText()
+        assertTrue(
+            "开机等待必须在切换/恢复屏障期间冻结旧重试",
+            boot.contains("AutoScaleFreeze.frozen(this@BootRestoreService)")
+        )
+        val bridge = File("src/main/java/dev/deepal/toolbox/autoscale/AutoScaleBridge.kt").readText()
+        assertTrue("守护注册必须校验后端与代次", bridge.contains("acceptsRegistration("))
+        assertTrue("状态快照必须校验后端与版本", bridge.contains("acceptsSnapshot("))
+        assertTrue(
+            "切换会等待 Binder/进程退出，不得在主线程调用",
+            bridge.contains("Looper.getMainLooper()")
+        )
+    }
+
+    @Test
     fun resolveAutoScalePruneOutcomeHandlesEmptyDisableAndPartialRetention() {
         val rules = listOf(
             AutoScaleRule("qa.app.a", "应用A", 120),

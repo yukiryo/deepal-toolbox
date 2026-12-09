@@ -11,6 +11,7 @@ import android.os.SystemClock
 import dev.deepal.toolbox.ambient.AmbientRhythmService
 import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.autoscale.AutoScaleController
+import dev.deepal.toolbox.autoscale.AutoScaleFreeze
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
@@ -74,6 +75,7 @@ class BootRestoreService : Service() {
     private var autoScaleWaitSignature = ""
     private var autoScaleReapplyAttempts = 0
     private var autoScaleDone = false
+    private var autoScaleFrozenLogged = false
     private var landscapeDone = false
     private var landscapeInFlight = false
     private var landscapeLastMessage = ""
@@ -334,9 +336,22 @@ class BootRestoreService : Service() {
                 var autoStatusText = ""
 
                 if (!autoScaleDone) {
-                    if (!ToolboxPreferences.autoScaleBootDesired(this@BootRestoreService)) {
+                    if (AutoScaleFreeze.frozen(this@BootRestoreService)) {
+                        // 切换/恢复屏障期间不重拉旧后端，也不计为完成；门禁释放后按新后端继续。
+                        autoStatusText = "执行方式切换或恢复中，自动缩放暂停"
+                        if (!autoScaleFrozenLogged) {
+                            autoScaleFrozenLogged = true
+                            ToolboxDiagnostics.event(
+                                "boot-start",
+                                "autoscale_frozen",
+                                DiagnosticResult.START,
+                                "切换或恢复屏障期间暂停自动缩放重试"
+                            )
+                        }
+                    } else if (!ToolboxPreferences.autoScaleBootDesired(this@BootRestoreService)) {
                         autoScaleDone = true
                     } else {
+                        autoScaleFrozenLogged = false
                         val state = AutoScaleController.state(this@BootRestoreService)
                         autoStatusText = state.status
                         val signature = "连接=${state.capabilityAvailable} 启用=${state.enabled} " +

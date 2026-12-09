@@ -41,6 +41,24 @@ internal class AndroidTaskPort(@Suppress("UNUSED_PARAMETER") owner: String, uid:
 
     init {
         directory = AutoScaleDirectoryPolicy.prepare(uid)
+        val executionUid = android.os.Process.myUid()
+        if (executionUid == 0) {
+            // 旧版 root 账本位于无后缀目录；只有 root 且旧目录属主为 root 时才迁移，shell 永不触碰。
+            val legacy = File(AutoScaleDirectoryPolicy.path(uid, 2000))
+            val migration = LegacyRootLedger.migrate(
+                executionUid = executionUid,
+                legacyDirectory = legacy,
+                targetDirectory = directory,
+                ownerOf = { file -> runCatching { Os.lstat(file.path).st_uid }.getOrNull() },
+                copyJournal = ::copyJournalDurably
+            )
+            if (migration == LegacyRootLedger.Result.WRITE_FAILED ||
+                migration == LegacyRootLedger.Result.UNSAFE_LEGACY
+            ) {
+                // 迁移失败必须保留恢复屏障并暂停自动缩放，不能带着未知账本继续。
+                throw IOException("Legacy root ledger migration failed: ${migration.name}")
+            }
+        }
         journal = File(directory, "journal.json")
         bootId = String(
             Files.readAllBytes(File("/proc/sys/kernel/random/boot_id").toPath()),
@@ -233,6 +251,32 @@ internal class AndroidTaskPort(@Suppress("UNUSED_PARAMETER") owner: String, uid:
                 .put("reason", "external override changed; ownership abandoned")
         )
     }
+
+    /** 迁移旧 root 账本：内容必须是可解析 JSON，并以私有文件+fsync+rename 原子落盘。 */
+    private fun copyJournalDurably(from: File, to: File): Boolean = runCatching {
+        if (from.length() > 8192) return@runCatching false
+        val bytes = Files.readAllBytes(from.toPath())
+        if (bytes.size > 8192) return@runCatching false
+        JSONObject(String(bytes, StandardCharsets.UTF_8))
+        DurableFile.write(
+            to,
+            bytes,
+            object : DurableFile.Commit {
+                override fun privateFile(file: File) {
+                    Os.chmod(file.path, 384)
+                }
+
+                override fun rename(source: File, destination: File) {
+                    Os.rename(source.path, destination.path)
+                }
+
+                override fun syncDirectory(directory: File) {
+                    AndroidTaskPort.syncDirectory(directory)
+                }
+            }
+        )
+        true
+    }.getOrDefault(false)
 
     companion object {
         @Throws(Exception::class)
