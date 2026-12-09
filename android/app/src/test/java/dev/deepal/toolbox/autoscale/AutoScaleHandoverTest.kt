@@ -159,6 +159,39 @@ class AutoScaleHandoverTest {
     }
 
     @Test
+    fun delayedDeathAfterConfirmedRestoreIgnoresStalePendingPreference() {
+        val h = Harness(port = FakePort(exited = false, pendingRestore = true))
+        assertEquals(AutoScaleSwitchStatus.EXIT_TIMEOUT, h.handover.switchTo(PrivilegeBackend.LOCAL_ADB))
+        h.port.state = AutoScaleOldInstanceState.CONFIRMED_GONE
+        h.port.calls.clear()
+        assertEquals(AutoScaleSwitchStatus.COMPLETED, h.handover.switchTo(PrivilegeBackend.LOCAL_ADB))
+        assertEquals(listOf("oldState:SHIZUKU"), h.port.calls)
+        assertEquals(PrivilegeBackend.LOCAL_ADB, h.gate.session.backend)
+        assertEquals(PrivilegeSwitchStatus.CLEAR, h.journal.read().status)
+    }
+
+    @Test
+    fun recoveryAfterDelayedDeathUsesDurableRestoreConfirmation() {
+        val h = Harness(port = FakePort(exited = false, pendingRestore = true))
+        assertEquals(AutoScaleSwitchStatus.EXIT_TIMEOUT, h.handover.switchTo(PrivilegeBackend.LOCAL_ADB))
+        h.port.state = AutoScaleOldInstanceState.CONFIRMED_GONE
+        h.port.calls.clear()
+        assertEquals(AutoScaleSwitchStatus.RECOVERED, h.handover.recover())
+        assertEquals(listOf("oldState:SHIZUKU"), h.port.calls)
+        assertEquals(PrivilegeSwitchStatus.CLEAR, h.journal.read().status)
+        assertEquals(shizukuSession, h.gate.session)
+    }
+
+    @Test
+    fun unknownLivenessStillBlocksEvenWithConfirmedRestoreAndStalePreference() {
+        val h = Harness(port = FakePort(exited = false, pendingRestore = true))
+        assertEquals(AutoScaleSwitchStatus.EXIT_TIMEOUT, h.handover.switchTo(PrivilegeBackend.LOCAL_ADB))
+        h.port.state = AutoScaleOldInstanceState.UNKNOWN
+        assertEquals(AutoScaleSwitchStatus.PAUSED, h.handover.recover())
+        assertTrue(h.journal.read().blocksAutoScale)
+    }
+
+    @Test
     fun offlineUnknownLivenessSavesChoiceButKeepsBarrierAndPausesAutoScale() {
         val h = Harness(port = FakePort(state = AutoScaleOldInstanceState.UNKNOWN))
         assertEquals(

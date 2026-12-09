@@ -42,6 +42,11 @@ class AutoScaleUserService private constructor(
         const val RESTORE = 3
         const val DESTROY = 16777115
 
+        fun initialSnapshot(backend: PrivilegeBackend): String = JSONObject()
+            .put("enabled", false).put("active", false).put("pendingRestore", true)
+            .put("status", "正在初始化").put("initializing", true)
+            .put("backend", backend.name).put("serviceVersion", SERVICE_VERSION).toString()
+
         fun message(error: Throwable): String {
             var current = error
             while (true) {
@@ -58,8 +63,7 @@ class AutoScaleUserService private constructor(
     var engine: TransactionEngine? = null
 
     @Volatile
-    var snapshot =
-        "{\"enabled\":false,\"active\":false,\"pendingRestore\":true,\"status\":\"正在检查恢复记录\"}"
+    var snapshot = initialSnapshot(backend)
 
     internal var rules = AutoScaleRules.empty()
     var packageName = ""
@@ -83,6 +87,10 @@ class AutoScaleUserService private constructor(
     var client: IBinder? = null
     var privilegeBinder: IBinder? = null
     private var exitWhenRestored = false
+    private val shutdown = AutoScaleServiceShutdown(
+        restore = { stop("退出前恢复确认") },
+        exit = { System.exit(0) }
+    )
 
     private val clientDeath: IBinder.DeathRecipient
     private val privilegeDeath: IBinder.DeathRecipient
@@ -96,11 +104,14 @@ class AutoScaleUserService private constructor(
         clientDeath = IBinder.DeathRecipient {
             handler.post {
                 exitWhenRestored = true
-                if (stop("工具箱进程结束，已请求恢复")) System.exit(0)
+                shutdown.request()
             }
         }
         privilegeDeath = IBinder.DeathRecipient {
-            handler.post { stop("特权服务已断开，已请求恢复") }
+            handler.post {
+                exitWhenRestored = true
+                shutdown.request()
+            }
         }
         attachInterface(null, DESCRIPTOR)
         tick = object : Runnable {
@@ -113,7 +124,6 @@ class AutoScaleUserService private constructor(
                             status = "已补恢复"
                             error = ""
                             ready = true
-                            if (exitWhenRestored) System.exit(0)
                         } else {
                             status = engineValue.status
                             error = engineValue.error
@@ -121,6 +131,7 @@ class AutoScaleUserService private constructor(
                         }
                     }
                     if (enabled) monitor()
+                    if (exitWhenRestored && !enabled) shutdown.retry()
                 } catch (retryable: RetryableTaskException) {
                     // Closing/switching the target removes its task token before the restore read.
                     // This is a normal transition, not a reason to persist enabled=false and make
@@ -222,7 +233,7 @@ class AutoScaleUserService private constructor(
     private fun stop(why: String): Boolean {
         enabled = false
         stopped = true
-        var restored = true
+        var restored = false
         try {
             val engineValue = engine
             if (engineValue != null) {
@@ -230,7 +241,8 @@ class AutoScaleUserService private constructor(
                 status = if (restored) why else engineValue.status
                 error = engineValue.error
             } else {
-                status = why
+                status = "恢复待重试"
+                error = "监测服务尚未完成安全初始化"
             }
         } catch (failure: Exception) {
             restored = false
@@ -245,7 +257,7 @@ class AutoScaleUserService private constructor(
         handler.post {
             if (clientBinder == null) {
                 exitWhenRestored = true
-                if (stop("工具箱连接身份缺失，已请求恢复")) System.exit(0)
+                shutdown.request()
                 return@post
             }
             if (clientBinder !== client) {
@@ -255,18 +267,24 @@ class AutoScaleUserService private constructor(
                     clientBinder.linkToDeath(clientDeath, 0)
                 } catch (_: Throwable) {
                     exitWhenRestored = true
-                    if (stop("工具箱连接已失效，已请求恢复")) System.exit(0)
+                    shutdown.request()
                 }
             }
         }
     }
 
-    /** 注册被拒时先尝试恢复再退出；等待有上限，不阻塞主线程之外的守护线程。 */
+    private fun stopAndExitIfConfirmed() {
+        exitWhenRestored = true
+        shutdown.request()
+    }
+
+    /** 注册被拒时先尝试恢复；恢复失败/超时保留进程和重试机会。 */
     fun shutdownForRejectedRegistration(timeoutMs: Long = 5_000L) {
         val latch = CountDownLatch(1)
         handler.post {
-            stop("注册被拒绝，已恢复并退出")
+            exitWhenRestored = true
             latch.countDown()
+            shutdown.request()
         }
         runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
     }
@@ -522,7 +540,7 @@ class AutoScaleUserService private constructor(
         if (code == DESTROY) {
             handler.post {
                 // 恢复失败不强制退出：保留进程与账本，由恢复屏障暂停自动缩放。
-                if (stop("服务已关闭")) System.exit(0)
+                stopAndExitIfConfirmed()
             }
             reply?.writeNoException()
             return true

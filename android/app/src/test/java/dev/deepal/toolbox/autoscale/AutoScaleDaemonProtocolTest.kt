@@ -10,6 +10,26 @@ import org.junit.Test
 import java.io.File
 
 class AutoScaleDaemonProtocolTest {
+
+    @Test
+    fun connectionPublicationBindsActiveGenerationAndRejectsStaleDeath() {
+        val first = AutoScaleBridgePolicy.ConnectionIdentity(PrivilegeBackend.LOCAL_ADB, 7, "binder-a")
+        val second = AutoScaleBridgePolicy.ConnectionIdentity(PrivilegeBackend.LOCAL_ADB, 8, "binder-b")
+        assertEquals(7L, AutoScaleBridgePolicy.publishGeneration(first, first))
+        assertEquals(0L, AutoScaleBridgePolicy.publishGeneration(first, second))
+        assertFalse(AutoScaleBridgePolicy.acceptDeath(first, second))
+        assertTrue(AutoScaleBridgePolicy.acceptDeath(second, second))
+    }
+
+    @Test
+    fun earlyStateIsRetryableOnlyWhenProtocolIsCurrent() {
+        val initializing = AutoScaleUserService.initialSnapshot(PrivilegeBackend.SHIZUKU)
+        assertTrue(initializing.contains("initializing"))
+        assertTrue(initializing.contains("serviceVersion"))
+        assertTrue(AutoScaleBridgePolicy.stateDisposition(initializing, PrivilegeBackend.SHIZUKU, 39) is AutoScaleBridgePolicy.StateDisposition.Retry)
+        val old = "{\"backend\":\"LOCAL_ADB\",\"serviceVersion\":38,\"initializing\":false}"
+        assertTrue(AutoScaleBridgePolicy.stateDisposition(old, PrivilegeBackend.LOCAL_ADB, 39) is AutoScaleBridgePolicy.StateDisposition.Reject)
+    }
     @Test
     fun callerAuthorizationAllowsOnlyShellAndRoot() {
         assertTrue(AutoScaleDaemonProtocol.isAuthorizedCaller(2000))

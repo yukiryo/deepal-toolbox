@@ -85,7 +85,8 @@ object AutoScaleDaemonMain {
         if (clientBinder == null) {
             // 晚到/旧后端注册被拒：先要求恢复，再退出；恢复失败由恢复屏障兜底。
             service.shutdownForRejectedRegistration()
-            System.exit(5)
+            // 不在主入口强退；服务线程会在恢复确认后结束，失败时保留进程与账本供重试。
+            Looper.loop()
             return
         }
 

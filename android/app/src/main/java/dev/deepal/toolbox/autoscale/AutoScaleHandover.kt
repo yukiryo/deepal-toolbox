@@ -135,7 +135,7 @@ class AutoScaleHandover(
                     return completeRecovered(record)
                 }
                 AutoScaleOldInstanceState.CONFIRMED_GONE -> {
-                    if (port.pendingRestoreFlag()) return paused(record, "recover")
+                    if (record.restoreState != PrivilegeRestoreState.CONFIRMED && port.pendingRestoreFlag()) return paused(record, "recover")
                     record = record.copy(restoreState = PrivilegeRestoreState.CONFIRMED, exitConfirmed = true)
                     if (!journal.update(record)) return updateFailed(record)
                     return completeRecovered(record)
@@ -186,7 +186,7 @@ class AutoScaleHandover(
             }
             AutoScaleOldInstanceState.CONFIRMED_GONE -> {
                 if (record.restoreState != PrivilegeRestoreState.CONFIRMED || !record.exitConfirmed) {
-                    if (port.pendingRestoreFlag()) return offlinePaused(lease, record, target)
+                    if (record.restoreState != PrivilegeRestoreState.CONFIRMED && port.pendingRestoreFlag()) return offlinePaused(lease, record, target)
                     record = record.copy(restoreState = PrivilegeRestoreState.CONFIRMED, exitConfirmed = true)
                     if (!journal.update(record)) return updateFailed(record)
                 }
@@ -207,7 +207,7 @@ class AutoScaleHandover(
         }
         return when (port.oldState(record.oldBackend)) {
             AutoScaleOldInstanceState.CONFIRMED_GONE -> {
-                if (port.pendingRestoreFlag()) return paused(record, "switch")
+                if (record.restoreState != PrivilegeRestoreState.CONFIRMED && port.pendingRestoreFlag()) return paused(record, "switch")
                 val confirmed = record.copy(
                     restoreState = PrivilegeRestoreState.CONFIRMED,
                     exitConfirmed = true

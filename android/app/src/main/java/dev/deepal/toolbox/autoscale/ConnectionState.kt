@@ -1,5 +1,7 @@
 package dev.deepal.toolbox.autoscale
 
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+
 /** Monotonic connection attempt state, shared by the worker and nonblocking UI snapshots. */
 internal class ConnectionState(private val clock: Clock) {
 
@@ -114,6 +116,21 @@ internal class ConnectionState(private val clock: Clock) {
     fun error(): String {
         expire()
         return failure
+    }
+
+    /** 统一处理真实服务返回的首个初始化快照与协议拒绝，拒绝进入可重试失败。 */
+    @Synchronized
+    fun observeSnapshot(
+        attempt: Long,
+        backend: PrivilegeBackend,
+        version: Int,
+        snapshot: String
+    ): AutoScaleBridgePolicy.StateDisposition {
+        val disposition = AutoScaleBridgePolicy.stateDisposition(snapshot, backend, version)
+        if (disposition is AutoScaleBridgePolicy.StateDisposition.Reject) {
+            fail(attempt, "监测服务版本或执行方式不匹配，请重新连接")
+        }
+        return disposition
     }
 
     companion object {

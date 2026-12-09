@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import dev.deepal.toolbox.privilege.PrivilegeRestoreState
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -337,6 +338,29 @@ class AutoScaleRuntimeTest {
     }
 
     @Test
+    fun handoverSafetyPreservesIntentAndUsesConfirmedRecoveryEvidence() {
+        assertFalse(AutoScaleBridgePolicy.shouldPersistStopped(recoveryOnly = true, userEnabled = true))
+        assertTrue(AutoScaleBridgePolicy.shouldPersistStopped(recoveryOnly = false, userEnabled = false))
+        val record = AutoScaleBridgePolicy.RecoveryEvidence(PrivilegeRestoreState.CONFIRMED, exitConfirmed = true)
+        assertTrue(AutoScaleBridgePolicy.canCompleteRecovery(record, pendingRestoreFlag = true, oldState = AutoScaleOldInstanceState.CONFIRMED_GONE))
+        assertFalse(AutoScaleBridgePolicy.canCompleteRecovery(record.copy(exitConfirmed = false), true, AutoScaleOldInstanceState.CONFIRMED_GONE))
+    }
+
+    @Test
+    fun legacyRootLedgerChoosesBakWhenJsonMissingOrInvalid() {
+        val temp = Files.createTempDirectory("root-ledger-review-").toFile()
+        val legacy = File(temp, "legacy").apply { mkdirs() }
+        val target = File(temp, "target").apply { mkdirs() }
+        try {
+            File(legacy, "journal.json.bak").writeText("{\"version\":1}")
+            assertEquals(LegacyRootLedger.JOURNAL_BAK, LegacyRootLedger.selectSource(legacy)!!.name)
+            File(legacy, LegacyRootLedger.JOURNAL).writeText("broken")
+            assertEquals(LegacyRootLedger.JOURNAL_BAK, LegacyRootLedger.selectSource(legacy)!!.name)
+            assertEquals(LegacyRootLedger.Result.UNSAFE_LEGACY, LegacyRootLedger.migrate(0, legacy, target, { null }) { _, _ -> true })
+        } finally { temp.deleteRecursively() }
+    }
+
+    @Test
     fun connectionStateFailureDeathAndResetHandling() {
         val deathClock = TestClock()
         val death = ConnectionState(deathClock)
@@ -612,7 +636,7 @@ class AutoScaleRuntimeTest {
         )
         val bridge = File("src/main/java/dev/deepal/toolbox/autoscale/AutoScaleBridge.kt").readText()
         assertTrue("守护注册必须校验后端与代次", bridge.contains("acceptsRegistration("))
-        assertTrue("状态快照必须校验后端与版本", bridge.contains("acceptsSnapshot("))
+        assertTrue("状态快照必须经连接状态机核验并允许初始化重试", bridge.contains("connectionState.observeSnapshot("))
         assertTrue(
             "切换会等待 Binder/进程退出，不得在主线程调用",
             bridge.contains("Looper.getMainLooper()")

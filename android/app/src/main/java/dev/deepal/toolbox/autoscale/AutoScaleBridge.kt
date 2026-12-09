@@ -84,7 +84,7 @@ object AutoScaleBridge {
     @Volatile
     private var shizukuState: ShizukuState? = null
     @Volatile
-    private var exitedBackend: PrivilegeBackend? = null
+    private var exitedIdentity: AutoScaleBridgePolicy.ConnectionIdentity? = null
     @Volatile
     private var recoveryRestoreTarget: IBinder? = null
     private val diagnosticValues = HashMap<String, String>()
@@ -230,8 +230,7 @@ object AutoScaleBridge {
         }
         val deathRecipient = IBinder.DeathRecipient {
             // Binder 死亡即进程退出的直接证据，先在投递线程记录再交给工作线程收尾。
-            exitedBackend = attempt.session.backend
-            worker.execute { handleInstanceDied(attempt.session, attempt.generation) }
+            worker.execute { handleInstanceDied(attempt.session, attempt.generation, daemonBinder) }
         }
         try {
             daemonBinder.linkToDeath(deathRecipient, 0)
@@ -259,7 +258,8 @@ object AutoScaleBridge {
             cached = ServiceSnapshot(-1L, "{}")
             sent = ""
             lastError = ""
-            if (exitedBackend == attempt.session.backend) exitedBackend = null
+            activeGeneration = attempt.generation
+            exitedIdentity = null
         }
         event(
             "daemon_connected",
@@ -270,8 +270,11 @@ object AutoScaleBridge {
     }
 
     /** Binder 死亡是进程退出的直接证据；记录后供切换/恢复判断旧实例是否已确认退出。 */
-    private fun handleInstanceDied(session: PrivilegeSession, attemptGeneration: Long) {
-        exitedBackend = session.backend
+    private fun handleInstanceDied(session: PrivilegeSession, attemptGeneration: Long, binder: IBinder? = remote) {
+        val callback = AutoScaleBridgePolicy.ConnectionIdentity(session.backend, attemptGeneration, binderIdentity(binder))
+        val current = AutoScaleBridgePolicy.ConnectionIdentity(session.backend, activeGeneration, binderIdentity(remote))
+        if (!AutoScaleBridgePolicy.acceptDeath(current, callback)) return
+        exitedIdentity = callback
         if (connectionState.lost(
                 attemptGeneration,
                 "监测服务已断开，请点击“重新连接监测服务”。"
@@ -282,6 +285,8 @@ object AutoScaleBridge {
             lastError = ""
         }
     }
+
+    private fun binderIdentity(binder: IBinder?): String = binder?.let { Integer.toHexString(System.identityHashCode(it)) } ?: "none"
 
     private fun clearRemote(destroyPrevious: Boolean = false, leaseHeld: Boolean = false) {
         val previous: IBinder?
@@ -333,6 +338,8 @@ object AutoScaleBridge {
     ) {
         if (Build.VERSION.SDK_INT < 34 || !adbStatus.ready) return
         if (session.backend != PrivilegeBackend.LOCAL_ADB) return
+        val barrier = PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read()
+        if (!AutoScaleBridgePolicy.launchAllowed(barrier.blocksAutoScale, barrier.record?.oldBackend, session.backend)) return
         val lease = gate.tryAcquire(PrivilegeOperation.AUTO_SCALE)
         if (lease == null) {
             change("launch_deferred", "reason=gate state=${gate.state}")
@@ -398,6 +405,8 @@ object AutoScaleBridge {
 
     private fun beginShizukuConnection(app: Context, session: PrivilegeSession, reason: String) {
         if (session.backend != PrivilegeBackend.SHIZUKU) return
+        val barrier = PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read()
+        if (!AutoScaleBridgePolicy.launchAllowed(barrier.blocksAutoScale, barrier.record?.oldBackend, session.backend)) return
         val args = shizukuArgs ?: Shizuku.UserServiceArgs(
             ComponentName(app, AutoScaleUserService::class.java)
         )
@@ -469,8 +478,7 @@ object AutoScaleBridge {
             return
         }
         val deathRecipient = IBinder.DeathRecipient {
-            exitedBackend = connection.session.backend
-            worker.execute { handleInstanceDied(connection.session, connection.generation) }
+            worker.execute { worker.execute { handleInstanceDied(connection.session, connection.generation, binder) } }
         }
         try {
             binder.linkToDeath(deathRecipient, 0)
@@ -501,7 +509,8 @@ object AutoScaleBridge {
             cached = ServiceSnapshot(-1L, "{}")
             sent = ""
             lastError = ""
-            if (exitedBackend == connection.session.backend) exitedBackend = null
+            activeGeneration = connection.generation
+            exitedIdentity = null
         }
         event(
             "shizuku_connected",
@@ -776,16 +785,21 @@ object AutoScaleBridge {
             }
         }
         val snapshot = transactOn(target, AutoScaleUserService.STATE, null, null)
-        if (!AutoScaleDaemonProtocol.acceptsSnapshot(
-                session.backend,
-                AutoScaleUserService.SERVICE_VERSION,
-                snapshot
-            )
-        ) {
-            event("service_state_rejected", "reason=backend_or_version backend=${session.backend.name}")
-            clearRemote()
-            lastError = "监测服务版本或执行方式不匹配，请重新连接"
-            return
+        when (connectionState.observeSnapshot(
+            generation, session.backend, AutoScaleUserService.SERVICE_VERSION, snapshot
+        )) {
+            AutoScaleBridgePolicy.StateDisposition.Retry -> {
+                change("service_state_initializing", "attempt=$generation backend=${session.backend.name}")
+                worker.schedule({ refresh(false) }, RESTORE_POLL_MS, TimeUnit.MILLISECONDS)
+                return
+            }
+            AutoScaleBridgePolicy.StateDisposition.Reject -> {
+                lastError = connectionState.error()
+                event("service_state_rejected", "reason=backend_or_version backend=${session.backend.name}")
+                clearRemote()
+                return
+            }
+            AutoScaleBridgePolicy.StateDisposition.Accept -> Unit
         }
         // 陈旧回调不得覆盖新后端状态：切换/恢复或会话变化后丢弃本轮快照。
         if (!gate.isCurrent(session)) {
@@ -799,7 +813,8 @@ object AutoScaleBridge {
             .putBoolean("pendingRestore", json.optBoolean("pendingRestore", true))
             .apply()
         synchronized(LOCK) {
-            if (json.optString("revision") == preferences.getString("revision", "initial") &&
+            if (AutoScaleBridgePolicy.shouldPersistStopped(recoveryOnly, preferences.getBoolean("enabled", false)) &&
+                json.optString("revision") == preferences.getString("revision", "initial") &&
                 json.optBoolean("stopped", false)
             ) {
                 preferences.edit().putBoolean("enabled", false).apply()
@@ -1328,7 +1343,7 @@ object AutoScaleBridge {
                 connectionState.reset()
                 clearRemote()
                 detachShizuku(remove = false)
-                exitedBackend = null
+                exitedIdentity = null
                 recoveryRestoreTarget = null
                 sent = ""
                 lastError = ""
@@ -1347,7 +1362,8 @@ object AutoScaleBridge {
             ) {
                 return AutoScaleOldInstanceState.CONNECTED
             }
-            if (exitedBackend == old) return AutoScaleOldInstanceState.CONFIRMED_GONE
+            val exited = exitedIdentity
+            if (exited != null && exited.backend == old && exited.generation == activeGeneration) return AutoScaleOldInstanceState.CONFIRMED_GONE
             return AutoScaleOldInstanceState.UNKNOWN
         }
 
@@ -1365,18 +1381,23 @@ object AutoScaleBridge {
 
         override fun awaitRestored(timeoutMs: Long): Boolean {
             val target = remote ?: return false
-            val deadline = SystemClock.elapsedRealtime() + timeoutMs
-            while (SystemClock.elapsedRealtime() < deadline) {
-                if (!runCatching { target.isBinderAlive() }.getOrDefault(false)) return false
-                val state = runCatching {
-                    transactOn(target, AutoScaleUserService.STATE, null, null)
-                }.getOrNull() ?: return false
-                val json = runCatching { JSONObject(state) }.getOrNull() ?: return false
-                if (!json.optBoolean("pendingRestore", true)) return true
-                runCatching { Thread.sleep(RESTORE_POLL_MS) }
-            }
-            return false
+            return AutoScaleRestoreAwaiter(
+                backend = oldBackendForRestore(),
+                version = AutoScaleUserService.SERVICE_VERSION,
+                current = { remote === target && runCatching { target.isBinderAlive() }.getOrDefault(false) },
+                read = {
+                    runCatching { transactOn(target, AutoScaleUserService.STATE, null, null) }.getOrNull()
+                },
+                confirmed = {
+                    // 旧进程身份已核对；清除过期偏好，避免延迟死亡在下一次恢复时再次阻塞。
+                    store().edit().putBoolean("pendingRestore", false).commit()
+                },
+                now = { SystemClock.elapsedRealtime() },
+                pause = { runCatching { Thread.sleep(RESTORE_POLL_MS) } }
+            ).await(timeoutMs)
         }
+
+        private fun oldBackendForRestore(): PrivilegeBackend = gate.session.backend
 
         override fun requestExit(old: PrivilegeBackend): Boolean {
             return when (old) {
@@ -1398,11 +1419,11 @@ object AutoScaleBridge {
 
         override fun awaitExit(old: PrivilegeBackend, timeoutMs: Long): Boolean {
             val target = remote
-            if (target == null) return exitedBackend == old
+            if (target == null) return exitedIdentity?.backend == old && exitedIdentity?.generation == activeGeneration
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (!runCatching { target.isBinderAlive() }.getOrDefault(false)) {
-                    exitedBackend = old
+                    exitedIdentity = AutoScaleBridgePolicy.ConnectionIdentity(old, activeGeneration, binderIdentity(target))
                     return true
                 }
                 runCatching { Thread.sleep(EXIT_POLL_MS) }

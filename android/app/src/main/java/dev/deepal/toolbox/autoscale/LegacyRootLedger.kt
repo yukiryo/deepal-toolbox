@@ -8,6 +8,21 @@ import java.io.File
  */
 internal object LegacyRootLedger {
     const val JOURNAL = "journal.json"
+    const val JOURNAL_BAK = "journal.json.bak"
+
+    /** 与 AndroidTaskPort.load 相同：有效 json 优先，否则使用备份，无法确认则返回 null。 */
+    fun selectSource(directory: File): File? {
+        val json = File(directory, JOURNAL)
+        val bak = File(directory, JOURNAL_BAK)
+        fun valid(file: File): Boolean = file.isFile && runCatching {
+            org.json.JSONObject(file.readText()).has("version")
+        }.getOrDefault(false)
+        return when {
+            valid(json) -> json
+            valid(bak) -> bak
+            else -> null
+        }
+    }
 
     enum class Result {
         NOT_APPLICABLE,
@@ -28,10 +43,10 @@ internal object LegacyRootLedger {
         if (executionUid != 0) return Result.NOT_APPLICABLE
         if (!legacyDirectory.exists()) return Result.NOTHING_TO_MIGRATE
         if (!legacyDirectory.isDirectory) return Result.UNSAFE_LEGACY
-        // 属主不是 root 的旧目录属于 shell 或他人，root 不接管。
-        if (ownerOf(legacyDirectory) != 0) return Result.NOT_APPLICABLE
-        val legacyJournal = File(legacyDirectory, JOURNAL)
-        if (!legacyJournal.isFile) return Result.NOTHING_TO_MIGRATE
+        // 已知是 shell/他人则不接管；属主未知时必须暂停，不能把旧账本当作不存在。
+        val legacyOwner = ownerOf(legacyDirectory) ?: return Result.UNSAFE_LEGACY
+        if (legacyOwner != 0) return Result.NOT_APPLICABLE
+        val legacyJournal = selectSource(legacyDirectory) ?: return Result.NOTHING_TO_MIGRATE
         val targetJournal = File(targetDirectory, JOURNAL)
         if (targetJournal.exists()) return Result.TARGET_PRESENT
         return if (copyJournal(legacyJournal, targetJournal)) {
