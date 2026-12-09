@@ -6,10 +6,18 @@ import android.os.Build
 import android.os.UserManager
 import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.autoscale.AutoScaleRule
+import dev.deepal.toolbox.autoscale.AutoScaleRules
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.island.SceneIslandSettings
 import dev.deepal.toolbox.landscape.LandscapeApp
+import dev.deepal.toolbox.landscape.LandscapeCompatRules
 import dev.deepal.toolbox.landscape.LandscapeSyncPolicy
 import dev.deepal.toolbox.mediacard.MediaCardSettings
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeBackendPolicy
+import dev.deepal.toolbox.privilege.PrivilegeMigrationEvidence
+import dev.deepal.toolbox.privilege.PrivilegeSwitchJournal
 import dev.deepal.toolbox.ui.OnboardingPolicy
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +25,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.Collections
+import java.util.IdentityHashMap
 
 data class ToolboxSettingsSnapshot(
     val displayScalePercent: Int,
@@ -100,6 +110,8 @@ object BootPolicy {
 }
 
 object ToolboxPreferences {
+    // commit(false) 已可能改变 Android 进程内存，下次迁移必须重试磁盘提交。
+    private val pendingBackendCommits = Collections.newSetFromMap(IdentityHashMap<SharedPreferences, Boolean>())
     const val DISPLAY = "display"
     const val BACKGROUND_PROTECTION = "background-protection"
     const val BOOT_START = "boot-start"
@@ -110,6 +122,7 @@ object ToolboxPreferences {
     const val HUD_LYRICS = "hud-lyrics-v1"
     const val LOCAL_ADB = "local-adb-v1"
     const val ONBOARDING = "onboarding-v1"
+    const val PRIVILEGE_BACKEND = "privilege-backend-v1"
 
     fun display(context: Context): SharedPreferences = context.preferences(DISPLAY)
     fun background(context: Context): SharedPreferences = context.preferences(BACKGROUND_PROTECTION)
@@ -120,6 +133,65 @@ object ToolboxPreferences {
     fun hudLyrics(context: Context): SharedPreferences = context.preferences(HUD_LYRICS)
     fun localAdb(context: Context): SharedPreferences = context.preferences(LOCAL_ADB)
     fun onboarding(context: Context): SharedPreferences = context.preferences(ONBOARDING)
+    fun privilegeBackend(context: Context): SharedPreferences = context.preferences(PRIVILEGE_BACKEND)
+    fun privilegeSwitch(context: Context): SharedPreferences = context.preferences(PrivilegeSwitchJournal.PREFS)
+
+    /** 默认读取不落盘；迁移由启动入口在其他能力初始化前显式调用。 */
+    fun readPrivilegeBackend(prefs: SharedPreferences): PrivilegeBackend =
+        PrivilegeBackend.parse(prefs.all["backend"] as? String) ?: PrivilegeBackend.LOCAL_ADB
+
+    fun getPrivilegeBackend(context: Context): PrivilegeBackend = readPrivilegeBackend(privilegeBackend(context))
+
+    fun capturePrivilegeMigrationEvidence(
+        applicationId: String,
+        stores: Map<String, Map<String, Any?>>
+    ): PrivilegeMigrationEvidence {
+        val auto = stores[AUTO_SCALE].orEmpty()
+        val landscape = stores[FORCE_LANDSCAPE].orEmpty()
+        val local = stores[LOCAL_ADB].orEmpty()
+        val validAutoRules = runCatching { !AutoScaleRules.parse(auto["rulesJson"] as? String).isEmpty() }.getOrDefault(false)
+        val validLegacyAutoPackage = runCatching {
+            !AutoScaleRules.single(auto["packageName"] as? String, null, 100).isEmpty()
+        }.getOrDefault(false)
+        return PrivilegeMigrationEvidence(
+            savedBackend = PrivilegeBackend.parse(stores[PRIVILEGE_BACKEND]?.get("backend") as? String),
+            labPackage = applicationId.endsWith(".lab"),
+            localAdbConfigured = setOf("port", "wireless_enabled", "wireless_connect_port", "wireless_host").any(local::containsKey),
+            legacyLocalAdbInstall = stores["deepal_toolbox_update_prefs"]?.get("install_mode") == "local_adb",
+            autoScaleUsed = validAutoRules || validLegacyAutoPackage || auto["enabled"] == true || auto["pendingRestore"] == true ||
+                stores[BOOT_START]?.get("autoScaleDesired") == true,
+            landscapeUsed = parseLandscapeAppsJson(landscape["appsJson"] as? String ?: "[]").any {
+                LandscapeCompatRules.isValidPackageName(it.packageName, applicationId)
+            } || LandscapeCompatRules.isValidPackageName(landscape["package"] as? String, applicationId) ||
+                landscape["desiredEnabled"] == true ||
+                LandscapeSyncPolicy.parseLedgerJson(landscape["ledgerJson"] as? String).isNotEmpty()
+        )
+    }
+
+    fun migratePrivilegeBackend(context: Context): Boolean {
+        val stores = listOf(PRIVILEGE_BACKEND, AUTO_SCALE, FORCE_LANDSCAPE, BOOT_START, LOCAL_ADB,
+            "deepal_toolbox_update_prefs").associateWith { context.preferences(it).all.toMap() }
+        val evidence = capturePrivilegeMigrationEvidence(context.packageName, stores)
+        return migratePrivilegeBackend(privilegeBackend(context), evidence)
+    }
+
+    @Synchronized
+    fun migratePrivilegeBackend(prefs: SharedPreferences, evidence: PrivilegeMigrationEvidence): Boolean {
+        val existing = PrivilegeBackend.parse(prefs.all["backend"] as? String)
+        if (existing != null && prefs !in pendingBackendCommits) return true
+        val backend = existing ?: PrivilegeBackendPolicy.choose(evidence)
+        val saved = runCatching { prefs.edit().putString("backend", backend.name).commit() }.getOrDefault(false)
+        if (saved) pendingBackendCommits.remove(prefs) else pendingBackendCommits.add(prefs)
+        ToolboxDiagnostics.event("privilege", "backend_migration", if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "backend=$backend lab=${evidence.labPackage} local_config=${evidence.localAdbConfigured} " +
+                "legacy_scale=${evidence.autoScaleUsed} legacy_landscape=${evidence.landscapeUsed}")
+        return saved
+    }
+
+    fun hasExistingUserPreferenceKeys(keysByStore: Map<String, Set<String>>): Boolean =
+        OnboardingPolicy.hasLegacyPreferenceKeys(keysByStore.filterKeys {
+            it != PRIVILEGE_BACKEND && it != PrivilegeSwitchJournal.PREFS
+        })
 
     fun isOnboardingCompleted(context: Context): Boolean = runCatching {
         onboarding(context).getBoolean("completed", false)
@@ -150,7 +222,7 @@ object ToolboxPreferences {
             BOOT_START_DEVICE to bootDevice(context)
         )
         val keysMap = stores.associate { (name, prefs) -> name to prefs.all.keys.toSet() }
-        OnboardingPolicy.hasLegacyPreferenceKeys(keysMap)
+        hasExistingUserPreferenceKeys(keysMap)
     }.getOrDefault(false)
 
     fun isUserUnlocked(context: Context): Boolean = runCatching {

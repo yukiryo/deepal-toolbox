@@ -3,6 +3,7 @@ package dev.deepal.toolbox.autoscale
 import android.app.ActivityManager
 import android.system.Os
 import android.system.OsConstants
+import dev.deepal.toolbox.privilege.AutoScaleDirectoryPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -16,7 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
-/** Shell-only Android 14 adapter. No display-level configuration API is used. */
+/** Android 14 task adapter. No display-level configuration API is used. */
 internal class AndroidTaskPort(@Suppress("UNUSED_PARAMETER") owner: String, uid: Int) :
     TransactionEngine.Port {
 
@@ -39,15 +40,7 @@ internal class AndroidTaskPort(@Suppress("UNUSED_PARAMETER") owner: String, uid:
     var targetPackage = ""
 
     init {
-        directory = File("/data/local/tmp/deepal-autoscale-$uid")
-        if (!directory.exists() && !directory.mkdir()) {
-            throw IOException("Cannot create journal directory")
-        }
-        val stat = Os.lstat(directory.path)
-        if (!OsConstants.S_ISDIR(stat.st_mode) || stat.st_uid != android.os.Process.myUid()) {
-            throw IOException("Unsafe journal directory")
-        }
-        Os.chmod(directory.path, 448)
+        directory = AutoScaleDirectoryPolicy.prepare(uid)
         journal = File(directory, "journal.json")
         bootId = String(
             Files.readAllBytes(File("/proc/sys/kernel/random/boot_id").toPath()),

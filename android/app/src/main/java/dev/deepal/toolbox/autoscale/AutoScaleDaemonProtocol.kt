@@ -1,5 +1,7 @@
 package dev.deepal.toolbox.autoscale
 
+import dev.deepal.toolbox.privilege.AutoScaleDirectoryPolicy
+
 /**
  * 本机 ADB 守护进程启动与 IPC 注册协议常量、鉴权与命令校验。
  */
@@ -44,13 +46,12 @@ object AutoScaleDaemonProtocol {
         require(isValidAuthority(authority, packageName)) { "非法的守护进程注册通道" }
         require(isValidToken(token)) { "非法的注册令牌" }
         require(serviceVersion > 0) { "非法的服务版本号" }
-        val dir = "/data/local/tmp/deepal-autoscale-$ownerUid"
         val mainClass = AutoScaleDaemonMain::class.java.name
-        return "mkdir -p '$dir' && chmod 700 '$dir' && " +
+        return AutoScaleDirectoryPolicy.prepareShellCommand(ownerUid) + " && " +
             "apk=\$(pm path '$packageName' | tr -d '\\r' | sed 's/^package://' | tr '\\n' ':' | sed 's/:\$//') && " +
             "[ -n \"\$apk\" ] && " +
             "(trap '' HUP; CLASSPATH=\"\$apk\" app_process / '$mainClass' " +
             "--pkg '$packageName' --uid $ownerUid --authority '$authority' --token '$token' --version $serviceVersion " +
-            ">'$dir/daemon.out' 2>&1 </dev/null &)"
+            ">\"\$autoscale_dir/daemon.out\" 2>&1 </dev/null &)"
     }
 }

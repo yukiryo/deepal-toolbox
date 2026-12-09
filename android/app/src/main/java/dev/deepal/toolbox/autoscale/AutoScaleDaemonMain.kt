@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
+import dev.deepal.toolbox.privilege.AutoScaleDirectoryPolicy
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
 import java.io.RandomAccessFile
@@ -57,13 +58,13 @@ object AutoScaleDaemonMain {
             runCatching { HiddenApiBypass.addHiddenApiExemptions("") }
         }
 
-        val dir = File("/data/local/tmp/deepal-autoscale-$uid")
-        if (!dir.exists() && !dir.mkdirs()) {
-            System.err.println("Failed to create daemon directory")
+        val dir = try {
+            AutoScaleDirectoryPolicy.prepare(uid)
+        } catch (_: Exception) {
+            System.err.println("Failed to prepare safe daemon directory")
             System.exit(3)
             return
         }
-        runCatching { Os.chmod(dir.path, 448) }
 
         if (!acquireSingletonLock(dir)) {
             writeFailure(dir, "Failed to acquire singleton daemon lock")
