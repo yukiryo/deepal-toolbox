@@ -17,6 +17,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 
 data class LocalWirelessEndpoint(
     val host: String,
@@ -47,8 +48,10 @@ object LocalAdbRuntime {
     private const val MODULE = "local_adb"
     private const val DEFAULT_PROBE_TIMEOUT_MS = 450
     private const val DEFAULT_CONNECT_TIMEOUT_MS = 2_500
+    private const val DIRECT_HANDSHAKE_COOLDOWN_MS = 15_000L
 
     private val serverLock = Any()
+    private val directSessionLock = ReentrantLock(true)
     @Volatile
     private var sharedServer: PrivateAdbServer? = null
     private val probeGeneration = AtomicLong(0L)
@@ -62,8 +65,50 @@ object LocalAdbRuntime {
     private var lastWirelessCheckElapsedMs = 0L
     @Volatile
     private var lastVerifiedWirelessSerial: String? = null
+    @Volatile
+    private var directHandshakeFailedAtMs = 0L
 
     fun cachedStatus(): LocalAdbStatus? = cachedStatus
+
+    internal inline fun <T> withDirectSessionLock(block: () -> T): T {
+        try {
+            directSessionLock.lockInterruptibly()
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("已取消本机 ADB 操作", interrupted)
+        }
+        try {
+            return block()
+        } finally {
+            directSessionLock.unlock()
+        }
+    }
+
+    internal fun markDirectHandshakeFailed() {
+        directHandshakeFailedAtMs = monotonicNowMs()
+    }
+
+    internal fun clearDirectHandshakeFailure() {
+        directHandshakeFailedAtMs = 0L
+    }
+
+    internal fun isDirectHandshakeCoolingDown(): Boolean {
+        val failedAt = directHandshakeFailedAtMs
+        if (failedAt <= 0L) return false
+        val now = monotonicNowMs()
+        if (now < failedAt) {
+            directHandshakeFailedAtMs = 0L
+            return false
+        }
+        val active = (now - failedAt) < DIRECT_HANDSHAKE_COOLDOWN_MS
+        if (!active) directHandshakeFailedAtMs = 0L
+        return active
+    }
+
+    private fun monotonicNowMs(): Long {
+        val elapsed = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        return if (elapsed > 0L) elapsed else System.currentTimeMillis()
+    }
 
     fun cancelProbe() {
         probeGeneration.incrementAndGet()
@@ -78,6 +123,7 @@ object LocalAdbRuntime {
     fun invalidateWirelessCache() {
         lastWirelessCheckElapsedMs = 0L
         lastVerifiedWirelessSerial = null
+        clearDirectHandshakeFailure()
     }
 
     internal fun server(context: Context): PrivateAdbServer {
@@ -95,6 +141,7 @@ object LocalAdbRuntime {
     ): LocalAdbStatus {
         val app = context.applicationContext
         ToolboxDiagnostics.initialize(app)
+        if (forceWirelessDiscovery) clearDirectHandshakeFailure()
         val started = System.nanoTime()
         val directPort = portOverride ?: LocalAdbSettings.getPort(app)
         val wirelessConfigured = LocalAdbSettings.isWirelessEnabled(app)
@@ -112,6 +159,35 @@ object LocalAdbRuntime {
 
         val (directCandidate, _) = probeDirectCandidate(app, directPort, DEFAULT_PROBE_TIMEOUT_MS)
         if (directCandidate != null) {
+            if (wirelessConfigured && isDirectHandshakeCoolingDown()) {
+                val wirelessReady = tryEnsureWirelessConnected(
+                    context = app,
+                    allowNsdScan = false,
+                    scanTimeoutMs = 1_500L
+                )
+                if (wirelessReady != null) {
+                    val wirelessPort = LocalAdbSettings.getWirelessConnectPort(app).takeIf { it > 0 }
+                        ?: wirelessReady.substringAfterLast(':').toIntOrNull()
+                    val status = LocalAdbStatus(
+                        ready = true,
+                        transport = LocalAdbTransportKind.WIRELESS_DEBUG,
+                        directPort = directPort,
+                        matchedChannel = "wireless_debug",
+                        wirelessPort = wirelessPort,
+                        wirelessConfigured = true,
+                        message = LocalAdbPolicy.formatStatusSummary(
+                            ready = true,
+                            transport = LocalAdbTransportKind.WIRELESS_DEBUG,
+                            directPort = directPort,
+                            matchedChannel = "wireless_debug",
+                            wirelessPort = wirelessPort,
+                            wirelessConfigured = true
+                        )
+                    )
+                    recordStatus(status, elapsedMs(started))
+                    return status
+                }
+            }
             val status = LocalAdbStatus(
                 ready = true,
                 transport = LocalAdbTransportKind.DIRECT_5555,
@@ -422,56 +498,118 @@ object LocalAdbRuntime {
         val app = context.applicationContext
         ToolboxDiagnostics.initialize(app)
         val directPort = portOverride ?: LocalAdbSettings.getPort(app)
-        val (directCandidate, candidateCount) = probeDirectCandidate(app, directPort, DEFAULT_PROBE_TIMEOUT_MS)
-        if (directCandidate != null) {
-            val endpoint = AdbEndpoint(
-                host = directCandidate.host,
-                port = directCandidate.port,
-                kind = AdbServiceKind.LEGACY,
-                interfaceIndex = directCandidate.interfaceIndex
-            )
-            val keyDir = File(app.filesDir, "adb/l06-keys")
-            val client = L06AdbClient(
-                endpoint = endpoint,
-                network = null,
-                keyDirectory = keyDir,
-                selected = { true },
-                currentSession = { 1L },
-                connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS
-            )
-            try {
-                client.connect(1L)
-                client.authorizeShell(verification = verification?.copyOf(), autoSubmitDefaultOnPrompt = true)
-                val session = object : LocalShellSession {
-                    override val transport: LocalAdbTransportKind = LocalAdbTransportKind.DIRECT_5555
+        try {
+            val (directCandidate, candidateCount) = probeDirectCandidate(app, directPort, DEFAULT_PROBE_TIMEOUT_MS)
+            var directFailureToRethrow: Throwable? = null
+            var fallbackWireless = false
 
-                    override fun exec(command: String, timeoutMs: Int): LocalShellResult =
-                        client.execShell(command, timeoutMs = timeoutMs, verification = null, autoSubmitDefaultOnPrompt = false)
+            if (directCandidate != null) {
+                val wirelessEnabled = LocalAdbSettings.isWirelessEnabled(app)
+                val directOutcome = withDirectSessionLock {
+                    val endpoint = AdbEndpoint(
+                        host = directCandidate.host,
+                        port = directCandidate.port,
+                        kind = AdbServiceKind.LEGACY,
+                        interfaceIndex = directCandidate.interfaceIndex
+                    )
+                    val keyDir = File(app.filesDir, "adb/l06-keys")
+                    val client = L06AdbClient(
+                        endpoint = endpoint,
+                        network = null,
+                        keyDirectory = keyDir,
+                        selected = { true },
+                        currentSession = { 1L },
+                        connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS
+                    )
+                    var directEstablished = false
+                    try {
+                        client.connect(1L)
+                        client.authorizeShell(
+                            verification = verification?.copyOf(),
+                            autoSubmitDefaultOnPrompt = true
+                        )
+                        directEstablished = true
+                        clearDirectHandshakeFailure()
+                        val session = object : LocalShellSession {
+                            override val transport: LocalAdbTransportKind = LocalAdbTransportKind.DIRECT_5555
 
-                    override fun stream(command: String, timeoutMs: Int, onLine: (String) -> Unit): Int =
-                        client.streamShell(command, timeoutMs = timeoutMs, verification = null, autoSubmitDefaultOnPrompt = false, onLine = onLine)
+                            override fun exec(command: String, timeoutMs: Int): LocalShellResult =
+                                client.execShell(
+                                    command,
+                                    timeoutMs = timeoutMs,
+                                    verification = null,
+                                    autoSubmitDefaultOnPrompt = false
+                                )
+
+                            override fun stream(command: String, timeoutMs: Int, onLine: (String) -> Unit): Int =
+                                client.streamShell(
+                                    command,
+                                    timeoutMs = timeoutMs,
+                                    verification = null,
+                                    autoSubmitDefaultOnPrompt = false,
+                                    onLine = onLine
+                                )
+                        }
+                        Result.success(block(session))
+                    } catch (directError: Throwable) {
+                        if (directEstablished || directError is CancellationException) {
+                            throw directError
+                        }
+                        if (portOverride == null && LocalAdbPolicy.shouldFallbackDirectToWireless(
+                                directEstablished = false,
+                                wirelessEnabled = wirelessEnabled,
+                                error = directError
+                            )
+                        ) {
+                            markDirectHandshakeFailed()
+                            ToolboxDiagnostics.eventChain(
+                                MODULE,
+                                "direct_session_fallback",
+                                "本机直连握手或认证失败，尝试降级本机无线调试",
+                                directError
+                            )
+                            Result.failure(directError)
+                        } else {
+                            throw directError
+                        }
+                    } finally {
+                        runCatching { client.close() }
+                    }
                 }
-                return block(session)
-            } finally {
-                verification?.fill('\u0000')
-                runCatching { client.close() }
+                if (directOutcome.isSuccess) {
+                    return directOutcome.getOrThrow()
+                }
+                directFailureToRethrow = directOutcome.exceptionOrNull()
+                fallbackWireless = true
             }
-        }
 
-        verification?.fill('\u0000')
-        if (LocalAdbSettings.isWirelessEnabled(app)) {
-            val serial = tryEnsureWirelessConnected(app, allowNsdScan = false, scanTimeoutMs = 1_500L)
-                ?: tryEnsureWirelessConnected(app, allowNsdScan = true, scanTimeoutMs = 2_000L)
-            if (serial != null) {
-                val adbServer = server(app)
-                val session = WirelessShellSession(adbServer, serial)
-                return block(session)
+            if (fallbackWireless || LocalAdbSettings.isWirelessEnabled(app)) {
+                val serial = tryEnsureWirelessConnected(app, allowNsdScan = false, scanTimeoutMs = 1_500L)
+                    ?: tryEnsureWirelessConnected(app, allowNsdScan = true, scanTimeoutMs = 2_000L)
+                if (serial != null) {
+                    if (directFailureToRethrow != null) {
+                        ToolboxDiagnostics.event(
+                            MODULE,
+                            "direct_session_fallback_ok",
+                            DiagnosticResult.SUCCESS,
+                            "本机直连降级至无线调试成功"
+                        )
+                    }
+                    val adbServer = server(app)
+                    val session = WirelessShellSession(adbServer, serial)
+                    return block(session)
+                }
             }
-        }
 
-        throw LocalAdbUnavailableException(
-            LocalAdbPolicy.formatProbeSummary(false, directPort, null, candidateCount)
-        )
+            if (directFailureToRethrow != null) {
+                throw directFailureToRethrow
+            }
+            throw LocalAdbUnavailableException(
+                LocalAdbPolicy.formatProbeSummary(false, directPort, null, candidateCount)
+            )
+        } finally {
+            verification?.fill('\u0000')
+        }
     }
 
     fun execShell(

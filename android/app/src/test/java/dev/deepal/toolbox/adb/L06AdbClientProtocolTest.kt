@@ -296,6 +296,37 @@ class L06AdbClientProtocolTest {
         }
     }
 
+    @Test
+    fun authorizeShellWaitsForDelayedPasswordPromptWithoutSendingCommandAsPassword() {
+        FakeDevice(promptDelayMs = 600L).use { device ->
+            withClient(device) { client, _ ->
+                client.connect(1)
+                val result = client.execShell("echo ok")
+                assertEquals(0, result.exitCode)
+                assertEquals("ok", result.stdout)
+                assertTrue(device.verificationMatched)
+                assertEquals(1, device.events.count { it == "verification" })
+            }
+        }
+    }
+
+    @Test
+    fun authorizeShellStopsEarlyOnShellPromptWithoutPassword() {
+        FakeDevice(noPassword = true).use { device ->
+            withClient(device) { client, _ ->
+                client.connect(1)
+                val startedNs = System.nanoTime()
+                client.authorizeShell()
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+                assertTrue("无密码提示符应提前结束等待，实际耗时=${elapsedMs}ms", elapsedMs < 900L)
+                val result = client.execShell("echo ok")
+                assertEquals(0, result.exitCode)
+                assertEquals("ok", result.stdout)
+                assertEquals(0, device.events.count { it == "verification" })
+            }
+        }
+    }
+
     private fun withClient(
         device: FakeDevice,
         currentSession: () -> Long = { 1L },
@@ -329,6 +360,8 @@ class L06AdbClientProtocolTest {
         private val asciiSync: Boolean = false,
         private val peerMaxData: Int = 262144,
         private val blockOnFirstSyncWrite: Boolean = false,
+        private val promptDelayMs: Long = 0L,
+        private val noPassword: Boolean = false,
     ) : AutoCloseable {
         private val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val port = listener.localPort
@@ -348,10 +381,11 @@ class L06AdbClientProtocolTest {
         @Volatile private var closed = false
         @Volatile private var expectClientClose = false
         @Volatile private var socket: Socket? = null
+        private val sendLock = Any()
         private val services = mutableMapOf<Int, String>()
         private val syncBuffers = mutableMapOf<Int, ByteArray>()
-        private var authenticated = permissionDenied
-        private var promptSent = false
+        @Volatile private var authenticated = permissionDenied || noPassword
+        @Volatile private var promptSent = false
         private val token = ByteArray(20) { (it * 13 + 7).toByte() }
         private var hostAuthorized = false
 
@@ -452,13 +486,39 @@ class L06AdbClientProtocolTest {
             send(AdbWireCodec.OKAY, frame.arg0 + 100, frame.arg0)
             when (service) {
                 "shell:" -> {
-                    val greeting = when {
-                        permissionDenied -> "permission denied while opening shell\n"
-                        delayedPrompt -> "welcome\n"
-                        else -> "Please input password:\n"
+                    when {
+                        permissionDenied -> {
+                            promptSent = false
+                            write(frame.arg0, "permission denied while opening shell\n".toByteArray())
+                        }
+                        noPassword -> {
+                            promptSent = false
+                            write(frame.arg0, "shell@device:/ $ \n".toByteArray())
+                        }
+                        promptDelayMs > 0L -> {
+                            promptSent = false
+                            Thread({
+                                runCatching {
+                                    Thread.sleep(promptDelayMs)
+                                    if (!closed) {
+                                        promptSent = true
+                                        write(frame.arg0, "Please input password:\n".toByteArray())
+                                    }
+                                }
+                            }, "l06-delayed-prompt").apply {
+                                isDaemon = true
+                                start()
+                            }
+                        }
+                        delayedPrompt -> {
+                            promptSent = false
+                            write(frame.arg0, "welcome\n".toByteArray())
+                        }
+                        else -> {
+                            promptSent = true
+                            write(frame.arg0, "Please input password:\n".toByteArray())
+                        }
                     }
-                    promptSent = !delayedPrompt && !permissionDenied
-                    write(frame.arg0, greeting.toByteArray())
                 }
                 "sync:" -> events += "sync"
                 else -> throw IllegalStateException("Unexpected service")
@@ -484,19 +544,36 @@ class L06AdbClientProtocolTest {
             commandsHaveNewlines = commandsHaveNewlines && bytes.lastOrNull() == 10.toByte()
             val command = bytes.toString(Charsets.UTF_8)
             val marker = Regex("__DEEPAL_[0-9a-f]{32}").find(command)?.value
-                ?: throw IllegalStateException("Missing shell marker")
-            if (!authenticated) {
-                promptSent = true
-                write(channel, "password:\n".toByteArray())
+            if (marker != null) {
+                if (!authenticated) {
+                    promptSent = true
+                    write(channel, "password:\n".toByteArray())
+                    return
+                }
+                val result = when {
+                    command.contains("pm install") -> { events += "install"; "Success\r\n" }
+                    command.startsWith("rm -f") -> { events += "cleanup"; "" }
+                    else -> { events += "proof"; "" }
+                }
+                val code = if (permissionDenied) 1 else 0
+                write(channel, "$result\r\n$marker:$code\r\n".toByteArray())
                 return
             }
-            val result = when {
-                command.contains("pm install") -> { events += "install"; "Success\r\n" }
-                command.startsWith("rm -f") -> { events += "cleanup"; "" }
-                else -> { events += "proof"; "" }
+            val startParts = Regex("'(__DEEPAL_S_[^']*)' '([^']*)'").find(command)
+            val endParts = Regex("'(__DEEPAL_E_[^']*)' '([^']*)'").find(command)
+            if (startParts != null && endParts != null) {
+                if (!authenticated) {
+                    promptSent = true
+                    write(channel, "password:\n".toByteArray())
+                    return
+                }
+                val startMarker = startParts.groupValues[1] + startParts.groupValues[2]
+                val endMarker = endParts.groupValues[1] + endParts.groupValues[2]
+                val body = if (command.contains("echo ok")) "ok\r\n" else ""
+                write(channel, "\r\n$startMarker\r\n$body\r\n$endMarker:0\r\n".toByteArray())
+                return
             }
-            val code = if (permissionDenied) 1 else 0
-            write(channel, "$result\r\n$marker:$code\r\n".toByteArray())
+            throw IllegalStateException("Missing shell marker")
         }
 
         private fun sync(channel: Int, bytes: ByteArray) {
@@ -535,9 +612,11 @@ class L06AdbClientProtocolTest {
         private fun write(channel: Int, payload: ByteArray) = send(AdbWireCodec.WRTE, channel + 100, channel, payload)
 
         private fun send(command: Int, arg0: Int, arg1: Int, payload: ByteArray = byteArrayOf()) {
-            socket!!.getOutputStream().apply {
-                write(AdbWireCodec.encode(command, arg0, arg1, payload))
-                flush()
+            synchronized(sendLock) {
+                socket!!.getOutputStream().apply {
+                    write(AdbWireCodec.encode(command, arg0, arg1, payload))
+                    flush()
+                }
             }
         }
 

@@ -457,7 +457,12 @@ internal class L06AdbClient(
         val retryVerification = verification?.copyOf()
         var success = false
         try {
-            val promptText = readQuiet(shell, 350, stopOnPasswordPrompt = true)
+            val promptText = readQuiet(
+                shell,
+                1_200,
+                stopOnPasswordPrompt = true,
+                stopOnShellPrompt = true
+            )
             if (!autoSubmitDefaultOnPrompt && AdbPasswordPrompt.isPrompt(promptText) && verification == null) {
                 pendingVerificationPromptObserved = true
                 pendingVerificationChannel = shell
@@ -595,7 +600,12 @@ internal class L06AdbClient(
                 } finally {
                     payload.fill(0)
                 }
-                return readQuiet(shell, 1500, stopOnPasswordPrompt = true)
+                return readQuiet(
+                    shell,
+                    1500,
+                    stopOnPasswordPrompt = true,
+                    stopOnShellPrompt = true
+                )
             }
 
             override fun proveShellAuthorization(): Boolean {
@@ -663,14 +673,21 @@ internal class L06AdbClient(
     private fun readChannel(local: Int, timeout: Int): String =
         readChannelBytesAvailable(local, timeout).toString(Charsets.UTF_8)
 
-    private fun readQuiet(local: Int, timeout: Int, stopOnPasswordPrompt: Boolean = false): String {
+    private fun readQuiet(
+        local: Int,
+        timeout: Int,
+        stopOnPasswordPrompt: Boolean = false,
+        stopOnShellPrompt: Boolean = false
+    ): String {
         val output = StringBuilder()
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
         while (System.nanoTime() < deadline) {
             val remaining = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
             try {
                 output.append(readChannel(local, remaining))
-                if (stopOnPasswordPrompt && AdbPasswordPrompt.isPrompt(output.toString())) break
+                val current = output.toString()
+                if (stopOnPasswordPrompt && AdbPasswordPrompt.isPrompt(current)) break
+                if (stopOnShellPrompt && LocalAdbPolicy.isLikelyShellPrompt(current)) break
             } catch (_: java.net.SocketTimeoutException) {
                 break
             }

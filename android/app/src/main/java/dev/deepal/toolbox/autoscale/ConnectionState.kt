@@ -9,6 +9,8 @@ internal class ConnectionState(private val clock: Clock) {
 
     private var generation = 0L
     private var startedAt = 0L
+    private var failedAt = 0L
+    private var consecutiveFailures = 0
     private var phase = IDLE
     private var failure = ""
 
@@ -21,10 +23,16 @@ internal class ConnectionState(private val clock: Clock) {
         return generation
     }
 
+    private fun markFailed(message: String) {
+        phase = FAILED
+        failedAt = clock.now()
+        consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(10)
+        failure = message
+    }
+
     private fun expire() {
         if (phase == WAITING && clock.now() - startedAt >= TIMEOUT_MS) {
-            phase = FAILED
-            failure = "独立监测服务在 25 秒内未能连接，请检查本机 ADB 状态后点击“重新连接监测服务”。"
+            markFailed("独立监测服务在 25 秒内未能连接，请检查本机 ADB 状态后点击“重新连接监测服务”。")
         }
     }
 
@@ -38,6 +46,8 @@ internal class ConnectionState(private val clock: Clock) {
     fun connected(attempt: Long): Boolean {
         if (!canBind(attempt)) return false
         phase = CONNECTED
+        failedAt = 0L
+        consecutiveFailures = 0
         failure = ""
         return true
     }
@@ -46,8 +56,7 @@ internal class ConnectionState(private val clock: Clock) {
     fun fail(attempt: Long, message: String): Boolean {
         expire()
         if (attempt != generation || phase == IDLE || phase == FAILED) return false
-        phase = FAILED
-        failure = message
+        markFailed(message)
         return true
     }
 
@@ -58,10 +67,10 @@ internal class ConnectionState(private val clock: Clock) {
         if (phase == CONNECTED) {
             generation++
             phase = IDLE
+            failure = message
         } else {
-            phase = FAILED
+            markFailed(message)
         }
-        failure = message
         return true
     }
 
@@ -69,6 +78,8 @@ internal class ConnectionState(private val clock: Clock) {
     fun reset() {
         generation++
         phase = IDLE
+        failedAt = 0L
+        consecutiveFailures = 0
         failure = ""
     }
 
@@ -85,6 +96,21 @@ internal class ConnectionState(private val clock: Clock) {
     }
 
     @Synchronized
+    fun autoRecoverDelayMs(): Long {
+        if (phase != FAILED || consecutiveFailures <= 0) return Long.MAX_VALUE
+        val index = (consecutiveFailures - 1).coerceIn(0, RECOVER_BACKOFF_MS.lastIndex)
+        return RECOVER_BACKOFF_MS[index]
+    }
+
+    @Synchronized
+    fun canAutoRecover(): Boolean {
+        expire()
+        if (phase != FAILED || failedAt <= 0L) return false
+        val now = clock.now()
+        return now >= failedAt && (now - failedAt) >= autoRecoverDelayMs()
+    }
+
+    @Synchronized
     fun error(): String {
         expire()
         return failure
@@ -92,6 +118,7 @@ internal class ConnectionState(private val clock: Clock) {
 
     companion object {
         const val TIMEOUT_MS = 25_000L
+        private val RECOVER_BACKOFF_MS = longArrayOf(15_000L, 30_000L, 60_000L)
         private const val IDLE = 0
         private const val WAITING = 1
         private const val CONNECTED = 2

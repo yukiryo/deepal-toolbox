@@ -360,6 +360,61 @@ class AutoScaleRuntimeTest {
     }
 
     @Test
+    fun connectionStateFailedAutoRecoverFollowsBackoffAndResetsOnSuccess() {
+        val clock = TestClock()
+        val state = ConnectionState(clock)
+
+        val attempt1 = state.begin()
+        clock.now = 25_000L
+        assertTrue(state.error().contains("25 秒"))
+        assertFalse(state.needsStart())
+        assertEquals(15_000L, state.autoRecoverDelayMs())
+        clock.now = 39_999L
+        assertFalse(state.canAutoRecover())
+        clock.now = 40_000L
+        assertTrue(state.canAutoRecover())
+
+        val attempt2 = state.begin()
+        assertNotEquals(attempt1, attempt2)
+        assertTrue(state.fail(attempt2, "boot fail 2"))
+        assertEquals(30_000L, state.autoRecoverDelayMs())
+        clock.now = 69_999L
+        assertFalse(state.canAutoRecover())
+        clock.now = 70_000L
+        assertTrue(state.canAutoRecover())
+
+        val attempt3 = state.begin()
+        assertTrue(state.fail(attempt3, "boot fail 3"))
+        assertEquals(60_000L, state.autoRecoverDelayMs())
+        clock.now = 129_999L
+        assertFalse(state.canAutoRecover())
+        clock.now = 130_000L
+        assertTrue(state.canAutoRecover())
+
+        val attempt4 = state.begin()
+        assertTrue(state.fail(attempt4, "boot fail 4"))
+        assertEquals(60_000L, state.autoRecoverDelayMs())
+
+        clock.now = 190_000L
+        assertTrue(state.canAutoRecover())
+        val attempt5 = state.begin()
+        assertTrue(state.connected(attempt5))
+        assertEquals(Long.MAX_VALUE, state.autoRecoverDelayMs())
+        assertFalse(state.canAutoRecover())
+
+        // 连接成功后再断开且下一轮启动失败，应重新从 15 秒起步
+        assertTrue(state.lost(attempt5, "Binder died"))
+        val attempt6 = state.begin()
+        assertTrue(state.fail(attempt6, "after died fail"))
+        assertEquals(15_000L, state.autoRecoverDelayMs())
+
+        state.reset()
+        assertTrue(state.needsStart())
+        assertFalse(state.canAutoRecover())
+        assertEquals(Long.MAX_VALUE, state.autoRecoverDelayMs())
+    }
+
+    @Test
     fun autoScaleRulesValidateAndDeduplicate() {
         val invalid = listOf(
             "{}",

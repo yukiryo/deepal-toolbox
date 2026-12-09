@@ -425,8 +425,16 @@ object AutoScaleBridge {
                 "local_adb_state",
                 "ready=$adbReady transport=${adbStatus?.transport?.name ?: "NONE"}"
             )
-            if (adbStatus != null && adbStatus.ready && connectionState.needsStart()) {
-                beginConnection(adbStatus, reason = if (forceProbe) "force" else "auto")
+            if (adbStatus != null && adbStatus.ready) {
+                if (connectionState.needsStart()) {
+                    beginConnection(adbStatus, reason = if (forceProbe) "force" else "auto")
+                } else if (connectionState.canAutoRecover()) {
+                    event(
+                        "auto_recover_retry",
+                        "prev_attempt=$activeGeneration delay_ms=${connectionState.autoRecoverDelayMs()}"
+                    )
+                    beginConnection(adbStatus, reason = "auto_recover")
+                }
             }
         } catch (error: Throwable) {
             failure("refresh_failed", error)

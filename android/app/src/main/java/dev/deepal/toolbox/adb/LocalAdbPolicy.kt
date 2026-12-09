@@ -1,5 +1,6 @@
 package dev.deepal.toolbox.adb
 
+import kotlinx.coroutines.CancellationException
 import java.net.Inet4Address
 import java.net.Inet6Address
 
@@ -316,5 +317,28 @@ object LocalAdbPolicy {
             "未检测到本机 ADB（已查直连端口 $directPort 与本机无线调试，请确认无线调试已开启）"
         else ->
             "未检测到本机 ADB（默认直连端口 $directPort，可检查调试状态或配置本机无线调试）"
+    }
+
+    fun isLikelyShellPrompt(text: String): Boolean {
+        if (text.isBlank() || AdbPasswordPrompt.isPrompt(text)) return false
+        val lastLine = text.lineSequence().map { it.trimEnd() }.lastOrNull { it.isNotBlank() } ?: return false
+        val trimmed = lastLine.trim()
+        return (trimmed.endsWith("$") || trimmed.endsWith("#")) && trimmed.length <= 120
+    }
+
+    fun shouldFallbackDirectToWireless(
+        directEstablished: Boolean,
+        wirelessEnabled: Boolean,
+        error: Throwable
+    ): Boolean {
+        if (directEstablished || !wirelessEnabled) return false
+        if (error is CancellationException) return false
+        if (error is AdbVerificationRequiredException ||
+            error is AdbVerificationRejectedException ||
+            error is LocalAdbPackageRejectedException
+        ) {
+            return false
+        }
+        return true
     }
 }

@@ -350,6 +350,7 @@ object LocalAdbConfigDialog {
             portLayout?.error = null
             directPortInput.setText(normalized.toString())
             LocalAdbSettings.setPort(app, normalized)
+            LocalAdbRuntime.invalidateWirelessCache()
             ToolboxDiagnostics.event(MODULE, "config_port", DiagnosticResult.SUCCESS, "修改全局本机 ADB 直连端口=$normalized")
             probeNow(forceWirelessDiscovery = false)
         }

@@ -1,11 +1,15 @@
 package dev.deepal.toolbox.adb
 
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class LocalAdbRuntimePolicyTest {
     @Test
@@ -119,5 +123,70 @@ class LocalAdbRuntimePolicyTest {
             wirelessConfigured = false
         )
         assertTrue(unavailableDefault.contains("5555"))
+    }
+
+    @Test
+    fun isLikelyShellPromptRecognizesShellAndIgnoresPasswordPrompt() {
+        assertTrue(LocalAdbPolicy.isLikelyShellPrompt("shell@device:/ $ "))
+        assertTrue(LocalAdbPolicy.isLikelyShellPrompt("Welcome banner\nc518:/ #"))
+        assertFalse(LocalAdbPolicy.isLikelyShellPrompt(""))
+        assertFalse(LocalAdbPolicy.isLikelyShellPrompt("   \n  "))
+        assertFalse(LocalAdbPolicy.isLikelyShellPrompt("Please input password:\n"))
+        assertFalse(LocalAdbPolicy.isLikelyShellPrompt("permission denied while opening shell\n"))
+        assertFalse(LocalAdbPolicy.isLikelyShellPrompt("a".repeat(121) + "$"))
+    }
+
+    @Test
+    fun shouldFallbackDirectToWirelessProtectsEstablishedAndAuthErrors() {
+        val networkErr = IllegalStateException("connect timed out")
+        assertTrue(LocalAdbPolicy.shouldFallbackDirectToWireless(false, true, networkErr))
+        assertFalse(LocalAdbPolicy.shouldFallbackDirectToWireless(true, true, networkErr))
+        assertFalse(LocalAdbPolicy.shouldFallbackDirectToWireless(false, false, networkErr))
+        assertFalse(LocalAdbPolicy.shouldFallbackDirectToWireless(false, true, CancellationException("cancel")))
+        assertFalse(LocalAdbPolicy.shouldFallbackDirectToWireless(false, true, AdbVerificationRequiredException(true)))
+        assertFalse(LocalAdbPolicy.shouldFallbackDirectToWireless(false, true, AdbVerificationRejectedException()))
+        assertFalse(
+            LocalAdbPolicy.shouldFallbackDirectToWireless(
+                false,
+                true,
+                LocalAdbPackageRejectedException("rejected", "INSTALL_FAILED_INVALID_APK")
+            )
+        )
+    }
+
+    @Test
+    fun withDirectSessionLockSerializesConcurrentDirectSessions() {
+        val activeCount = AtomicInteger(0)
+        val maxOverlap = AtomicInteger(0)
+        val firstEntered = CountDownLatch(1)
+        val bothFinished = CountDownLatch(2)
+
+        val worker1 = Thread({
+            LocalAdbRuntime.withDirectSessionLock {
+                val now = activeCount.incrementAndGet()
+                maxOverlap.updateAndGet { prev -> maxOf(prev, now) }
+                firstEntered.countDown()
+                Thread.sleep(120L)
+                activeCount.decrementAndGet()
+            }
+            bothFinished.countDown()
+        }, "direct-lock-1")
+
+        val worker2 = Thread({
+            assertTrue(firstEntered.await(2, TimeUnit.SECONDS))
+            LocalAdbRuntime.withDirectSessionLock {
+                val now = activeCount.incrementAndGet()
+                maxOverlap.updateAndGet { prev -> maxOf(prev, now) }
+                Thread.sleep(40L)
+                activeCount.decrementAndGet()
+            }
+            bothFinished.countDown()
+        }, "direct-lock-2")
+
+        worker1.start()
+        worker2.start()
+        assertTrue(bothFinished.await(5, TimeUnit.SECONDS))
+        assertEquals(1, maxOverlap.get())
+        assertEquals(0, activeCount.get())
     }
 }
