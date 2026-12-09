@@ -137,12 +137,13 @@ object LocalAdbPolicy {
 
     fun buildInstallCommand(remoteApkPath: String, relaunchComponent: String?): String {
         val quotedPath = "'" + remoteApkPath.replace("'", "'\\''") + "'"
+        val preUnlock = "setprop vecentek.model 1 >/dev/null 2>&1"
         if (relaunchComponent == null) {
-            return "pm install -r $quotedPath"
+            return "$preUnlock; pm install -r $quotedPath"
         }
         val cleanComponent = relaunchComponent.trim()
         require(validComponentRegex.matches(cleanComponent)) { "无效的拉起组件名" }
-        return "trap '' HUP; pm install -r $quotedPath; __dt_install_rc=\$?; rm -f -- $quotedPath; " +
+        return "trap '' HUP; $preUnlock; pm install -r $quotedPath; __dt_install_rc=\$?; rm -f -- $quotedPath; " +
             "if [ \"\$__dt_install_rc\" -eq 0 ]; then am start -n '$cleanComponent' >/dev/null 2>&1; fi; " +
             "[ \"\$__dt_install_rc\" -eq 0 ]"
     }
@@ -184,6 +185,8 @@ object LocalAdbPolicy {
                 "安装包与当前系统版本或处理器架构不兼容（$clean）"
             clean == "INSTALL_FAILED_USER_RESTRICTED" ->
                 "系统限制了当前安装操作（$clean）"
+            clean == "INSTALL_FAILED_INVALID_APK" ->
+                "安装包未通过系统校验或安装包异常（$clean）"
             clean == "INSTALL_FAILED_ABORTED" ->
                 "系统中止了本次安装（$clean）"
             clean.startsWith("INSTALL_PARSE_FAILED_") ->
