@@ -2,6 +2,10 @@ package dev.deepal.toolbox
 
 import android.content.SharedPreferences
 import dev.deepal.toolbox.autoscale.AutoScaleDaemonProtocol
+import dev.deepal.toolbox.autoscale.AutoScaleDaemonMain
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.privilege.PrivilegeDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.privilege.AutoScaleDirectoryPolicy
 import dev.deepal.toolbox.privilege.PrivilegeBackend
@@ -22,6 +26,9 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.file.Files
 
 class PrivilegeBackendPolicyTest {
     private val formal = "dev.deepal.toolbox"
@@ -250,6 +257,56 @@ class PrivilegeBackendPolicyTest {
         assertTrue(gate.isCurrent(restored))
     }
 
+    @Test fun childLeasesCannotCommitOrRestoreEvenAfterRootCloses() {
+        val switching = PrivilegeOperationGate()
+        val root = switching.tryBeginSwitch()!!
+        val child = switching.tryAcquire(PrivilegeOperation.AUTO_SCALE, root)!!
+        assertThrows(IllegalStateException::class.java) { switching.commitBackend(child, PrivilegeBackend.SHIZUKU) }
+        root.close()
+        assertThrows(IllegalStateException::class.java) { switching.commitBackend(child, PrivilegeBackend.SHIZUKU) }
+        child.close()
+        val gate = PrivilegeOperationGate()
+        gate.tryBeginRecovery()!!.use { recovery ->
+            gate.tryAcquire(PrivilegeOperation.AUTO_SCALE, recovery)!!.use { nested ->
+                assertThrows(IllegalStateException::class.java) {
+                    gate.restoreSession(nested, gate.session.copy(backend = PrivilegeBackend.SHIZUKU, generation = 7))
+                }
+            }
+        }
+    }
+
+    @Test fun everyLeaseInContextSeesNewSessionAfterSwitchAndRestore() {
+        val gate = PrivilegeOperationGate()
+        gate.tryBeginSwitch()!!.use { root ->
+            gate.tryAcquire(PrivilegeOperation.AUTO_SCALE, root)!!.use { existingChild ->
+                val committed = gate.commitBackend(root, PrivilegeBackend.SHIZUKU)
+                assertEquals(committed, root.session)
+                assertEquals(committed, existingChild.session)
+                gate.tryAcquire(PrivilegeOperation.SHELL, existingChild)!!.use { assertEquals(committed, it.session) }
+            }
+        }
+        gate.tryBeginRecovery()!!.use { root ->
+            val restored = gate.session.copy(generation = 7)
+            gate.restoreSession(root, restored)
+            assertEquals(restored, root.session)
+            gate.tryAcquire(PrivilegeOperation.AUTO_SCALE, root)!!.use { assertEquals(restored, it.session) }
+        }
+    }
+
+    @Test fun sameBackendSwitchAndSameGenerationCrossBackendRestoreAreRejected() {
+        val gate = PrivilegeOperationGate()
+        gate.tryBeginSwitch()!!.use {
+            assertThrows(IllegalStateException::class.java) { gate.commitBackend(it, PrivilegeBackend.LOCAL_ADB) }
+            gate.commitBackend(it, PrivilegeBackend.SHIZUKU)
+        }
+        gate.tryBeginRecovery()!!.use {
+            assertThrows(IllegalStateException::class.java) {
+                gate.restoreSession(it, gate.session.copy(backend = PrivilegeBackend.LOCAL_ADB))
+            }
+            assertEquals(PrivilegeBackend.SHIZUKU, gate.session.backend)
+        }
+    }
+
     @Test fun concurrentEntrantsCannotCreateTwoOwners() {
         val gate = PrivilegeOperationGate()
         val workers = Executors.newFixedThreadPool(8)
@@ -378,6 +435,63 @@ class PrivilegeBackendPolicyTest {
         assertFalse(retry.read().blocksAutoScale)
     }
 
+    @Test fun failedBeginRollsBackBeforeAllowingRetryAndNeverPublishesPendingRecord() {
+        val store = MemoryPreferences(mapOf("generation" to 3L))
+        store.commitOutcomes.addAll(listOf(false, true))
+        val journal = PrivilegeSwitchJournal(store.prefs)
+        val next = record().copy(generation = 4)
+        assertFalse(journal.begin(next))
+        assertEquals(PrivilegeSwitchStatus.CLEAR, journal.read().status)
+        assertNull(journal.read().record)
+        assertEquals(3L, journal.generation)
+        assertEquals(store.diskValues, store.values)
+        assertTrue(PrivilegeSwitchJournal(store.prefs).begin(next))
+        assertEquals(next, journal.read().record)
+    }
+
+    @Test fun failedBeginRollbackIsExplicitAndCanRetryWithoutRestart() {
+        val store = MemoryPreferences().apply { commitSucceeds = false }
+        val journal = PrivilegeSwitchJournal(store.prefs)
+        assertFalse(journal.begin(record()))
+        assertNotEquals(PrivilegeSwitchStatus.PENDING, journal.read().status)
+        assertNull(journal.read().record)
+        assertEquals(0L, journal.generation)
+        store.commitSucceeds = true
+        assertTrue(PrivilegeSwitchJournal(store.prefs).begin(record()))
+    }
+
+    @Test fun failedUpdateKeepsLastPersistedRestoreStateAndCanRetry() {
+        val store = MemoryPreferences()
+        val journal = PrivilegeSwitchJournal(store.prefs)
+        val old = record()
+        assertTrue(journal.begin(old))
+        val next = old.copy(restoreState = PrivilegeRestoreState.CONFIRMED, exitConfirmed = true)
+        store.commitSucceeds = false
+        assertFalse(journal.update(next))
+        assertEquals(old, PrivilegeSwitchJournal(store.prefs).read().record)
+        assertFalse(journal.complete(old.generation))
+        assertEquals(0, store.applies)
+        store.commitSucceeds = true
+        assertTrue(journal.update(next))
+        assertEquals(next, journal.read().record)
+        assertTrue(journal.complete(old.generation))
+    }
+
+    @Test fun generationReadsSafelyWithoutTreatingCorruptionAsZero() {
+        listOf<Any>(-1L, "invalid", 1).forEach { invalid ->
+            val journal = PrivilegeSwitchJournal(MemoryPreferences(mapOf("generation" to invalid)).prefs)
+            assertNull(journal.generation)
+            assertTrue(journal.read().blocksAutoScale)
+        }
+    }
+
+    @Test fun autoScaleMigrationIgnoresOwnPackageRulesAndLegacyPackage() {
+        assertEquals(PrivilegeBackend.LOCAL_ADB, choose(mapOf("shizuku-auto-scale-v1" to mapOf(
+            "rulesJson" to """[{"packageName":"dev.deepal.toolbox","scalePercent":150}]""",
+            "packageName" to formal
+        ))))
+    }
+
     @Test fun shellDirectoryRemainsCompatibleAndRootDirectoryIsIsolatedPerOwner() {
         assertEquals("/data/local/tmp/deepal-autoscale-10123", AutoScaleDirectoryPolicy.path(10123, 2000))
         assertEquals("/data/local/tmp/deepal-autoscale-10123-root", AutoScaleDirectoryPolicy.path(10123, 0))
@@ -406,12 +520,142 @@ class PrivilegeBackendPolicyTest {
         assertTrue("root launch needs isolated output", command.contains("deepal-autoscale-10123-root"))
     }
 
+    @Test fun daemonNeverSignalsPidFromLockFileAndUsesIdentityAwareAttribution() {
+        val source = File("src/main/java/dev/deepal/toolbox/autoscale/AutoScaleDaemonMain.kt").readText()
+        assertFalse("unverified PID must never be signalled", source.contains("Os.kill("))
+        assertFalse("PID file is only written", source.contains("pidTarget.readText"))
+        assertFalse("provider identity must be resolved from runtime UID", source.contains("invoke(provider, \"com.android.shell\""))
+        assertFalse(source.contains("invoke(builder, \"com.android.shell\""))
+    }
+
+    @Test fun daemonLaunchCreatesPrivateDirectoryAndRejectsUnsafeOutputFile() {
+        val command = AutoScaleDirectoryPolicy.prepareShellCommand(10123)
+        assertTrue(command.contains("mkdir -m 700"))
+        assertTrue(command.contains("[ ! -L \"\$autoscale_dir/daemon.out\" ]"))
+    }
+
+    private data class CapturedEvent(val stage: String, val result: DiagnosticResult, val detail: String, val error: Throwable?)
+    private class Capture {
+        val events = mutableListOf<CapturedEvent>()
+        val diagnostics = PrivilegeDiagnostics { stage, result, detail, error -> events += CapturedEvent(stage, result, detail, error) }
+    }
+
+    @Test fun busyAndInvalidParentDiagnosticsIdentifyBothRequestedAndHoldingOperation() {
+        val capture = Capture()
+        val gate = PrivilegeOperationGate(diagnostics = capture.diagnostics)
+        gate.tryAcquire(PrivilegeOperation.INSTALL)!!.use {
+            assertNull(gate.tryBeginSwitch())
+            val busy = capture.events.last()
+            assertEquals(DiagnosticResult.FAILURE, busy.result)
+            assertTrue(busy.detail.contains("requested=BACKEND_SWITCH"))
+            assertTrue(busy.detail.contains("holder=INSTALL"))
+            assertNull(PrivilegeOperationGate(diagnostics = capture.diagnostics).tryAcquire(PrivilegeOperation.UPDATE, it))
+            assertTrue(capture.events.last().detail.contains("reason=invalid_parent"))
+        }
+    }
+
+    @Test fun corruptAndRejectedJournalEventsKeepErrorTypeWithoutLeakingRawInput() {
+        val capture = Capture()
+        val sensitive = "{broken /data/private/record password=test-secret-value"
+        val journal = PrivilegeSwitchJournal(MemoryPreferences(mapOf("entry" to sensitive)).prefs, capture.diagnostics)
+        assertEquals(PrivilegeSwitchStatus.CORRUPT, journal.read().status)
+        assertNotNull(capture.events.last().error)
+        assertFalse(journal.begin(record()))
+        assertTrue(capture.events.last().detail.contains("reason="))
+        val format = ToolboxDiagnostics::class.java.getDeclaredMethod("formatEventLine", String::class.java,
+            String::class.java, DiagnosticResult::class.java, String::class.java, Throwable::class.java).apply { isAccessible = true }
+        capture.events.forEach {
+            val rendered = format.invoke(ToolboxDiagnostics, "privilege", it.stage, it.result, it.detail, it.error) as String
+            assertFalse(rendered.contains("test-secret-value"))
+            assertFalse(rendered.contains("/data/private/record"))
+        }
+    }
+
+    @Test fun failedJournalWritesCarryThrowableAndPreserveLastPersistedState() {
+        val capture = Capture()
+        val store = MemoryPreferences()
+        val journal = PrivilegeSwitchJournal(store.prefs, capture.diagnostics)
+        assertTrue(journal.begin(record()))
+        val failure = java.io.IOException("/data/private/record", IllegalStateException("disk"))
+        store.commitError = failure
+        assertFalse(journal.update(record().copy(restoreState = PrivilegeRestoreState.CONFIRMED)))
+        assertEquals(record(), journal.read().record)
+        assertTrue(generateSequence(capture.events.last().error) { it.cause }.any { it === failure })
+        assertEquals(DiagnosticResult.FAILURE, capture.events.last().result)
+        store.commitError = null
+        val restored = record().copy(restoreState = PrivilegeRestoreState.CONFIRMED, exitConfirmed = true)
+        assertTrue(journal.update(restored))
+        store.commitError = failure
+        assertFalse(journal.complete(1L))
+        assertTrue(journal.read().blocksAutoScale)
+        assertTrue(generateSequence(capture.events.last().error) { it.cause }.any { it === failure })
+    }
+
+    @Test fun migrationDiagnosticsIncludeLegacyInstallAndFailureReasonChain() {
+        val capture = Capture()
+        val evidence = ToolboxPreferences.capturePrivilegeMigrationEvidence(formal,
+            mapOf("deepal_toolbox_update_prefs" to mapOf("install_mode" to "local_adb")))
+        val store = MemoryPreferences().apply { commitSucceeds = false }
+        assertFalse(ToolboxPreferences.migratePrivilegeBackend(store.prefs, evidence, capture.diagnostics))
+        assertTrue(capture.events.last().detail.contains("legacy_local_adb_install=true"))
+        assertTrue(capture.events.last().detail.contains("reason=commit_false"))
+        val failure = IllegalStateException("no write", java.io.IOException("disk"))
+        store.commitError = failure
+        assertFalse(ToolboxPreferences.migratePrivilegeBackend(store.prefs, evidence, capture.diagnostics))
+        assertSame(failure, capture.events.last().error)
+        assertTrue(capture.events.last().detail.contains("reason=exception"))
+    }
+
+    @Test fun migrationEntryDefersLockedUserAndContainsReadFailures() {
+        val capture = Capture()
+        var accessed = false
+        assertFalse(ToolboxPreferences.runPrivilegeMigration(false, capture.diagnostics) { accessed = true; true })
+        assertFalse(accessed)
+        assertTrue(capture.events.last().detail.contains("reason=user_locked"))
+        val failure = IllegalStateException("credential storage locked")
+        assertFalse(ToolboxPreferences.runPrivilegeMigration(true, capture.diagnostics) { throw failure })
+        assertSame(failure, capture.events.last().error)
+    }
+
+    @Test fun diagnosticSinkFailureDoesNotChangeGateOrJournalResults() {
+        val diagnostics = PrivilegeDiagnostics { _, _, _, _ -> throw IllegalStateException("logging unavailable") }
+        val gate = PrivilegeOperationGate(diagnostics = diagnostics)
+        gate.tryAcquire(PrivilegeOperation.INSTALL)!!.close()
+        assertEquals(PrivilegeOperationState.IDLE, gate.state)
+        assertTrue(PrivilegeSwitchJournal(MemoryPreferences().prefs, diagnostics).begin(record()))
+    }
+
+    @Test fun providerPackageMatchesRootAndShellUidWithoutImpersonatingOtherPackage() {
+        assertEquals("com.android.shell", AutoScaleDaemonProtocol.callingPackageForUid(2000))
+        assertNull(AutoScaleDaemonProtocol.callingPackageForUid(0))
+        assertThrows(IllegalArgumentException::class.java) { AutoScaleDaemonProtocol.callingPackageForUid(10123) }
+    }
+
+    @Test fun heldSingletonLockFailsWithoutReadingOrChangingPidFile() {
+        val directory = Files.createTempDirectory("privilege-lock-test").toFile()
+        try {
+            val pidFile = File(directory, "daemon.pid").apply { writeText("untrusted-pid") }
+            RandomAccessFile(File(directory, "daemon.lock"), "rw").use { lockFile ->
+                lockFile.channel.lock().use {
+                    assertFalse(AutoScaleDaemonMain.acquireSingletonLock(directory, 12345))
+                    assertEquals("untrusted-pid", pidFile.readText())
+                }
+            }
+        } finally {
+            directory.listFiles()?.forEach { it.delete() }
+            directory.delete()
+        }
+    }
+
     /** Android 接口的内存实现；无需创建 Android Context，也不会访问本机用户配置。 */
     private class MemoryPreferences(initial: Map<String, Any?> = emptyMap()) {
         val values = initial.toMutableMap()
+        val diskValues = initial.toMutableMap()
+        val commitOutcomes = java.util.ArrayDeque<Boolean>()
         var commits = 0
         var applies = 0
         var commitSucceeds = true
+        var commitError: Throwable? = null
         val prefs: SharedPreferences = proxy(SharedPreferences::class.java) { name, args ->
             when (name) {
                 "getAll" -> values.toMap()
@@ -435,7 +679,10 @@ class PrivilegeBackendPolicyTest {
                         // Android 先更新进程内存，再尝试磁盘提交；false 并不撤销内存。
                         removed.forEach(values::remove)
                         values.putAll(changes)
-                        commitSucceeds
+                        commitError?.let { throw it }
+                        val saved = if (commitOutcomes.isEmpty()) commitSucceeds else commitOutcomes.removeFirst()
+                        if (saved) { diskValues.clear(); diskValues.putAll(values) }
+                        saved
                     }
                     "apply" -> { applies++; error("Writes must use synchronous commit") }
                     else -> error("Unsupported Editor call: $name")

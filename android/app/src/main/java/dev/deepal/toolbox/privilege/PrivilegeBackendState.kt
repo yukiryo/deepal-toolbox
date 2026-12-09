@@ -1,5 +1,21 @@
 package dev.deepal.toolbox.privilege
 
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+
+/** 统一诊断出口；测试可观察真实字段，日志异常始终不改变业务结果。 */
+class PrivilegeDiagnostics(private val write: (String, DiagnosticResult, String, Throwable?) -> Unit) {
+    fun event(stage: String, result: DiagnosticResult, detail: String, error: Throwable? = null) {
+        runCatching { write(stage, result, detail, error) }
+    }
+
+    companion object {
+        val DEFAULT = PrivilegeDiagnostics { stage, result, detail, error ->
+            ToolboxDiagnostics.event("privilege", stage, result, detail, error)
+        }
+    }
+}
+
 enum class PrivilegeAvailability {
     NOT_CONFIGURED, NOT_CONNECTED, NOT_INSTALLED, NOT_STARTED, PERMISSION_REQUIRED, VERSION_TOO_OLD, READY
 }

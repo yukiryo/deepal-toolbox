@@ -7,7 +7,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.system.Os
-import android.system.OsConstants
 import dev.deepal.toolbox.privilege.AutoScaleDirectoryPolicy
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
@@ -17,7 +16,7 @@ import java.nio.channels.FileLock
 import java.nio.charset.StandardCharsets
 
 /**
- * 通过本机 ADB `app_process` 在 shell (uid=2000) 权限下运行的独立自动缩放守护进程入口。
+ * 通过本机 ADB app_process 运行，支持 shell (2000) 或 root (0)，目录与调用归属跟随实际身份。
  */
 object AutoScaleDaemonMain {
     private var lockFile: RandomAccessFile? = null
@@ -92,23 +91,13 @@ object AutoScaleDaemonMain {
         Looper.loop()
     }
 
-    private fun acquireSingletonLock(dir: File): Boolean {
+    internal fun acquireSingletonLock(dir: File, currentPid: Int = Process.myPid()): Boolean {
         val lockTarget = File(dir, "daemon.lock")
         val pidTarget = File(dir, "daemon.pid")
         val raf = RandomAccessFile(lockTarget, "rw")
         val channel = raf.channel
-        var lock = runCatching { channel.tryLock() }.getOrNull()
-        if (lock == null) {
-            val oldPid = runCatching { pidTarget.readText(StandardCharsets.UTF_8).trim().toIntOrNull() }.getOrNull()
-            if (oldPid != null && oldPid > 0 && oldPid != Process.myPid()) {
-                runCatching { Os.kill(oldPid, OsConstants.SIGTERM) }
-            }
-            val deadline = System.currentTimeMillis() + 2_000L
-            while (lock == null && System.currentTimeMillis() < deadline) {
-                Thread.sleep(100L)
-                lock = runCatching { channel.tryLock() }.getOrNull()
-            }
-        }
+        // 锁冲突只拒绝新实例，旧实例必须由控制端按 RESTORE/确认退出流程交接。
+        val lock = runCatching { channel.tryLock() }.getOrNull()
         if (lock == null) {
             runCatching { channel.close() }
             runCatching { raf.close() }
@@ -116,7 +105,7 @@ object AutoScaleDaemonMain {
         }
         runCatching { Os.chmod(lockTarget.path, 384) }
         runCatching {
-            pidTarget.writeText(Process.myPid().toString(), StandardCharsets.UTF_8)
+            pidTarget.writeText(currentPid.toString(), StandardCharsets.UTF_8)
             Os.chmod(pidTarget.path, 384)
         }
         lockFile = raf
@@ -216,6 +205,7 @@ object AutoScaleDaemonMain {
         extras: Bundle
     ): Bundle? {
         val callMethods = provider.javaClass.methods.filter { it.name == "call" }
+        val callingPackage = AutoScaleDaemonProtocol.callingPackageForUid(Process.myUid())
         // Android 12+ (API 31+): call(AttributionSource, String authority, String method, String arg, Bundle extras)
         for (candidate in callMethods) {
             val params = candidate.parameterTypes
@@ -226,7 +216,7 @@ object AutoScaleDaemonMain {
                 params[3] == String::class.java &&
                 params[4] == Bundle::class.java
             ) {
-                val attrSource = buildShellAttributionSource()
+                val attrSource = buildAttributionSource()
                 return candidate.invoke(provider, attrSource, authority, method, arg, extras) as? Bundle
             }
         }
@@ -237,7 +227,7 @@ object AutoScaleDaemonMain {
                 params[0] == String::class.java &&
                 params[5] == Bundle::class.java
             ) {
-                return candidate.invoke(provider, "com.android.shell", null, authority, method, arg, extras) as? Bundle
+                return candidate.invoke(provider, callingPackage, null, authority, method, arg, extras) as? Bundle
             }
         }
         // Android 9-10: call(String callingPkg, String authority, String method, String arg, Bundle extras)
@@ -247,16 +237,19 @@ object AutoScaleDaemonMain {
                 params[0] == String::class.java &&
                 params[4] == Bundle::class.java
             ) {
-                return candidate.invoke(provider, "com.android.shell", authority, method, arg, extras) as? Bundle
+                return candidate.invoke(provider, callingPackage, authority, method, arg, extras) as? Bundle
             }
         }
         throw NoSuchMethodException("Compatible IContentProvider.call overload not found")
     }
 
-    private fun buildShellAttributionSource(): Any {
+    private fun buildAttributionSource(): Any {
         val builderClass = Class.forName("android.content.AttributionSource\$Builder")
         val builder = builderClass.getConstructor(Int::class.javaPrimitiveType).newInstance(Process.myUid())
-        builderClass.getMethod("setPackageName", String::class.java).invoke(builder, "com.android.shell")
+        // UID 0 没有 com.android.shell 的包身份；保留空归属，不伪装成 shell 或 system 包。
+        AutoScaleDaemonProtocol.callingPackageForUid(Process.myUid())?.let {
+            builderClass.getMethod("setPackageName", String::class.java).invoke(builder, it)
+        }
         return builderClass.getMethod("build").invoke(builder)!!
     }
 

@@ -51,17 +51,20 @@ object AutoScaleDirectoryPolicy {
     fun prepareShellCommand(ownerUid: Int): String {
         val shell = path(ownerUid, 2000)
         val root = path(ownerUid, 0)
-        return "autoscale_uid=\$(id -u) && case \"\$autoscale_uid\" in " +
+        return "umask 077 && autoscale_uid=\$(id -u) && case \"\$autoscale_uid\" in " +
             "2000) autoscale_dir='$shell' ;; 0) autoscale_dir='$root' ;; *) false ;; esac && " +
-            "[ ! -L \"\$autoscale_dir\" ] && ([ -d \"\$autoscale_dir\" ] || mkdir \"\$autoscale_dir\") && " +
-            "[ \"\$(stat -c %u \"\$autoscale_dir\")\" = \"\$autoscale_uid\" ] && chmod 700 \"\$autoscale_dir\""
+            "[ ! -L \"\$autoscale_dir\" ] && ([ -d \"\$autoscale_dir\" ] || mkdir -m 700 \"\$autoscale_dir\") && " +
+            "[ \"\$(stat -c %u \"\$autoscale_dir\")\" = \"\$autoscale_uid\" ] && chmod 700 \"\$autoscale_dir\" && " +
+            "[ ! -L \"\$autoscale_dir/daemon.out\" ] && " +
+            "([ ! -e \"\$autoscale_dir/daemon.out\" ] || ([ -f \"\$autoscale_dir/daemon.out\" ] && " +
+            "[ \"\$(stat -c %u \"\$autoscale_dir/daemon.out\")\" = \"\$autoscale_uid\" ]))"
     }
 
     /** lstat 拒绝符号链接与跨身份目录，再设置权限；错误必须留给恢复屏障处理。 */
     fun prepare(ownerUid: Int): File {
         val executionUid = android.os.Process.myUid()
         val directory = File(path(ownerUid, executionUid))
-        if (!directory.exists() && !directory.mkdir()) throw IOException("Cannot create autoscale directory")
+        if (!directory.exists()) Os.mkdir(directory.path, PRIVATE_MODE)
         val stat = Os.lstat(directory.path)
         validateOwner(executionUid, stat.st_uid, OsConstants.S_ISDIR(stat.st_mode))
         Os.chmod(directory.path, PRIVATE_MODE)

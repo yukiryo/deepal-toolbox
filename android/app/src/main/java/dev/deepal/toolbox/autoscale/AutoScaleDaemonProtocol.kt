@@ -22,6 +22,12 @@ object AutoScaleDaemonProtocol {
     fun isAuthorizedCaller(callingUid: Int): Boolean =
         callingUid == SHELL_UID || callingUid == ROOT_UID
 
+    fun callingPackageForUid(uid: Int): String? = when (uid) {
+        SHELL_UID -> "com.android.shell"
+        ROOT_UID -> null
+        else -> throw IllegalArgumentException("Unsupported daemon identity")
+    }
+
     fun isValidPackage(value: String?): Boolean =
         !value.isNullOrEmpty() && value.length <= 128 && packageRegex.matches(value)
 

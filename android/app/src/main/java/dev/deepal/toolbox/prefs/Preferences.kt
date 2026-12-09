@@ -8,7 +8,6 @@ import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.autoscale.AutoScaleRules
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
-import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.island.SceneIslandSettings
 import dev.deepal.toolbox.landscape.LandscapeApp
 import dev.deepal.toolbox.landscape.LandscapeCompatRules
@@ -17,6 +16,7 @@ import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.privilege.PrivilegeBackend
 import dev.deepal.toolbox.privilege.PrivilegeBackendPolicy
 import dev.deepal.toolbox.privilege.PrivilegeMigrationEvidence
+import dev.deepal.toolbox.privilege.PrivilegeDiagnostics
 import dev.deepal.toolbox.privilege.PrivilegeSwitchJournal
 import dev.deepal.toolbox.ui.OnboardingPolicy
 import org.json.JSONArray
@@ -149,9 +149,11 @@ object ToolboxPreferences {
         val auto = stores[AUTO_SCALE].orEmpty()
         val landscape = stores[FORCE_LANDSCAPE].orEmpty()
         val local = stores[LOCAL_ADB].orEmpty()
-        val validAutoRules = runCatching { !AutoScaleRules.parse(auto["rulesJson"] as? String).isEmpty() }.getOrDefault(false)
+        val validAutoRules = runCatching {
+            !AutoScaleRules.parse(auto["rulesJson"] as? String).apply { rejectOwner(applicationId) }.isEmpty()
+        }.getOrDefault(false)
         val validLegacyAutoPackage = runCatching {
-            !AutoScaleRules.single(auto["packageName"] as? String, null, 100).isEmpty()
+            !AutoScaleRules.single(auto["packageName"] as? String, null, 100).apply { rejectOwner(applicationId) }.isEmpty()
         }.getOrDefault(false)
         return PrivilegeMigrationEvidence(
             savedBackend = PrivilegeBackend.parse(stores[PRIVILEGE_BACKEND]?.get("backend") as? String),
@@ -168,23 +170,42 @@ object ToolboxPreferences {
         )
     }
 
-    fun migratePrivilegeBackend(context: Context): Boolean {
+    fun migratePrivilegeBackend(context: Context): Boolean = runPrivilegeMigration(isUserUnlocked(context)) {
         val stores = listOf(PRIVILEGE_BACKEND, AUTO_SCALE, FORCE_LANDSCAPE, BOOT_START, LOCAL_ADB,
             "deepal_toolbox_update_prefs").associateWith { context.preferences(it).all.toMap() }
         val evidence = capturePrivilegeMigrationEvidence(context.packageName, stores)
-        return migratePrivilegeBackend(privilegeBackend(context), evidence)
+        migratePrivilegeBackend(privilegeBackend(context), evidence)
+    }
+
+    internal fun runPrivilegeMigration(userUnlocked: Boolean,
+        diagnostics: PrivilegeDiagnostics = PrivilegeDiagnostics.DEFAULT, migrate: () -> Boolean): Boolean {
+        if (!userUnlocked) {
+            diagnostics.event("backend_migration_deferred", DiagnosticResult.FAILURE, "reason=user_locked")
+            return false
+        }
+        return runCatching(migrate).getOrElse {
+            diagnostics.event("backend_migration", DiagnosticResult.FAILURE, "reason=exception", it)
+            false
+        }
     }
 
     @Synchronized
-    fun migratePrivilegeBackend(prefs: SharedPreferences, evidence: PrivilegeMigrationEvidence): Boolean {
-        val existing = PrivilegeBackend.parse(prefs.all["backend"] as? String)
-        if (existing != null && prefs !in pendingBackendCommits) return true
-        val backend = existing ?: PrivilegeBackendPolicy.choose(evidence)
-        val saved = runCatching { prefs.edit().putString("backend", backend.name).commit() }.getOrDefault(false)
+    fun migratePrivilegeBackend(prefs: SharedPreferences, evidence: PrivilegeMigrationEvidence,
+        diagnostics: PrivilegeDiagnostics = PrivilegeDiagnostics.DEFAULT): Boolean {
+        var backend = PrivilegeBackendPolicy.choose(evidence)
+        val result = runCatching {
+            val existing = PrivilegeBackend.parse(prefs.all["backend"] as? String)
+            if (existing != null && prefs !in pendingBackendCommits) return true
+            backend = existing ?: backend
+            prefs.edit().putString("backend", backend.name).commit()
+        }
+        val saved = result.getOrDefault(false)
         if (saved) pendingBackendCommits.remove(prefs) else pendingBackendCommits.add(prefs)
-        ToolboxDiagnostics.event("privilege", "backend_migration", if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+        diagnostics.event("backend_migration", if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
             "backend=$backend lab=${evidence.labPackage} local_config=${evidence.localAdbConfigured} " +
-                "legacy_scale=${evidence.autoScaleUsed} legacy_landscape=${evidence.landscapeUsed}")
+                "legacy_scale=${evidence.autoScaleUsed} legacy_landscape=${evidence.landscapeUsed} " +
+                "legacy_local_adb_install=${evidence.legacyLocalAdbInstall} " +
+                "reason=${if (result.isFailure) "exception" else if (saved) "none" else "commit_false"}", result.exceptionOrNull())
         return saved
     }
 
