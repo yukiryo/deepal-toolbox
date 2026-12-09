@@ -93,6 +93,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
+    implementation(files("../deps/shizuku/api-13.1.5.aar"))
+    implementation(files("../deps/shizuku/provider-13.1.5.aar"))
+    implementation(files("../deps/shizuku/aidl-13.1.5.aar"))
+    implementation(files("../deps/shizuku/shared-13.1.5.aar"))
     implementation(files("../deps/hiddenapibypass/hiddenapibypass-6.1.aar"))
 
     testImplementation("junit:junit:4.13.2")
