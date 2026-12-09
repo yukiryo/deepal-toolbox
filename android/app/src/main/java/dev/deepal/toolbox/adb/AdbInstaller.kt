@@ -334,6 +334,13 @@ class AdbInstaller(
                 )
                 requireCurrentSession(sessionId, endpoint, requestedMode)
                 if (!AdbNetworkPolicy.isExplicitSuccess(result.output, result.exitCode)) {
+                    val failureCode = LocalAdbPolicy.extractPackageFailureCode(result.output)
+                    if (failureCode != null) {
+                        throw LocalAdbPackageRejectedException(
+                            LocalAdbPolicy.describePackageFailure(failureCode),
+                            failureCode
+                        )
+                    }
                     throw IllegalStateException("设备未返回 Success 标记。")
                 }
                 "Success"
@@ -360,10 +367,15 @@ class AdbInstaller(
             diagnostic.record(AdbDiagnosticRecord("install", "success", requestedMode.name.lowercase(), 1, elapsed(started)))
             return output
         } catch (error: Throwable) {
-            diagnostic.record(AdbDiagnosticRecord("install", "failure", requestedMode.name.lowercase(), 0, elapsed(started), error.javaClass.simpleName))
+            val detail = if (error is LocalAdbPackageRejectedException) {
+                "${error.javaClass.simpleName}:${error.failureCode}"
+            } else {
+                error.javaClass.simpleName
+            }
+            diagnostic.record(AdbDiagnosticRecord("install", "failure", requestedMode.name.lowercase(), 0, elapsed(started), detail))
             val failedEndpoint = endpoint
             if (failedEndpoint != null && sessionIsCurrent(sessionId, failedEndpoint, requestedMode)) {
-                if (error !is AdbVerificationRequiredException) disconnect()
+                if (error !is AdbVerificationRequiredException && error !is LocalAdbPackageRejectedException) disconnect()
             }
             throw error
         } finally {

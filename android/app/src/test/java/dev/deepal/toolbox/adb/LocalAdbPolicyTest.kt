@@ -76,13 +76,14 @@ class LocalAdbPolicyTest {
     @Test
     fun buildInstallCommandHandlesNormalAndSelfUpdateAndRejectsUnsafeComponent() {
         val plain = LocalAdbPolicy.buildInstallCommand("/data/local/tmp/a'b.apk", null)
-        assertEquals("pm install -r '/data/local/tmp/a'\\''b.apk'", plain)
+        assertEquals("setprop vecentek.model 1 >/dev/null 2>&1; pm install -r '/data/local/tmp/a'\\''b.apk'", plain)
 
         val selfUpdate = LocalAdbPolicy.buildInstallCommand(
             "/data/local/tmp/toolbox.apk",
             "dev.deepal.toolbox/dev.deepal.toolbox.MainActivity"
         )
         assertTrue(selfUpdate.startsWith("trap '' HUP;"))
+        assertTrue(selfUpdate.contains("setprop vecentek.model 1 >/dev/null 2>&1;"))
         assertTrue(selfUpdate.contains("pm install -r '/data/local/tmp/toolbox.apk'"))
         assertTrue(selfUpdate.contains("rm -f -- '/data/local/tmp/toolbox.apk'"))
         assertTrue(selfUpdate.contains("am start -n 'dev.deepal.toolbox/dev.deepal.toolbox.MainActivity'"))
@@ -110,6 +111,10 @@ class LocalAdbPolicyTest {
 
         val storageOut = "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"
         assertTrue(LocalAdbPolicy.describePackageFailure(LocalAdbPolicy.extractPackageFailureCode(storageOut)!!).contains("存储空间不足"))
+
+        val invalidApkOut = "Failure [INSTALL_FAILED_INVALID_APK: Vecentek failed to verify apk file name]"
+        assertEquals("INSTALL_FAILED_INVALID_APK", LocalAdbPolicy.extractPackageFailureCode(invalidApkOut))
+        assertTrue(LocalAdbPolicy.describePackageFailure("INSTALL_FAILED_INVALID_APK").contains("系统校验"))
 
         val genericFailure = "Failure [CUSTOM_OEM_BLOCK]"
         assertEquals("CUSTOM_OEM_BLOCK", LocalAdbPolicy.extractPackageFailureCode(genericFailure))

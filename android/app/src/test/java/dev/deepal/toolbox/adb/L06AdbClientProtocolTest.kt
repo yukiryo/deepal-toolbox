@@ -491,7 +491,7 @@ class L06AdbClientProtocolTest {
                 return
             }
             val result = when {
-                command.startsWith("pm install") -> { events += "install"; "Success\r\n" }
+                command.contains("pm install") -> { events += "install"; "Success\r\n" }
                 command.startsWith("rm -f") -> { events += "cleanup"; "" }
                 else -> { events += "proof"; "" }
             }
