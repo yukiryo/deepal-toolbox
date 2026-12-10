@@ -9,6 +9,17 @@ import org.junit.Test
 
 class OnboardingPolicyTest {
     @Test
+    fun phoneQuickInstallAppearsOnlyOnTheWelcomeStepForEligibleDevices() {
+        assertTrue(OnboardingPolicy.showPhoneQuickInstallBanner(1, true))
+        assertFalse(OnboardingPolicy.showPhoneQuickInstallBanner(2, true))
+        assertFalse(OnboardingPolicy.showPhoneQuickInstallBanner(3, true))
+        assertTrue(OnboardingPolicy.showPhoneQuickInstallBanner(0, true))
+        assertFalse(OnboardingPolicy.showPhoneQuickInstallBanner(9, true))
+        for (step in -1..4) assertFalse(OnboardingPolicy.showPhoneQuickInstallBanner(step, false))
+        assertEquals("phone_quick_install", OnboardingPolicy.REASON_PHONE_QUICK_INSTALL)
+    }
+
+    @Test
     fun decideOnLaunchDistinguishesFreshUpgradeAndCompleted() {
         assertEquals(
             LaunchDecision.SHOW_ONBOARDING,

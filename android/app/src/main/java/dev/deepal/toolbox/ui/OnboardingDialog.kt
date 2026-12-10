@@ -64,11 +64,23 @@ object OnboardingDialog {
         }
     }
 
+    // 保留第五个位置参数为 onFinished 的既有调用签名。
     fun show(
         activity: MainActivity,
         uiContext: Context,
         scalePercent: Int,
         manual: Boolean,
+        onFinished: (String) -> Unit
+    ) = show(activity, uiContext, scalePercent, manual,
+        showPhoneQuickInstall = false, onQuickInstallToCar = null, onFinished = onFinished)
+
+    fun show(
+        activity: MainActivity,
+        uiContext: Context,
+        scalePercent: Int,
+        manual: Boolean,
+        showPhoneQuickInstall: Boolean = false,
+        onQuickInstallToCar: (() -> Unit)? = null,
         onFinished: (String) -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
@@ -270,6 +282,24 @@ object OnboardingDialog {
         }
 
         fun renderStep1() {
+            if (OnboardingPolicy.showPhoneQuickInstallBanner(currentStep, showPhoneQuickInstall) && onQuickInstallToCar != null) {
+                val quickCard = context.cardColumn().apply {
+                    val padding = context.dp(16f)
+                    setPadding(padding, padding, padding, padding)
+                }
+                context.addCardHeader(quickCard, "检测到当前在手机上运行",
+                    context.statusBadge("手机快捷安装", BadgeTone.ACTIVE), titleAppearance = TextStyles.TitleMedium)
+                context.addCardInset(quickCard, context.text(
+                    "可离线直接将本工具箱（v${BuildConfig.VERSION_NAME}）一键无线安装到深蓝 L06 车机，免选 APK、免开无线调试。",
+                    TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
+                context.addCardInset(quickCard, context.button("立即一键安装到车机", style = ButtonStyle.FILLED) {
+                    finishReason = OnboardingPolicy.REASON_PHONE_QUICK_INSTALL
+                    dialogRef?.dismiss()
+                })
+                stepContainer.addView(context.card(quickCard, CardStyle.TONAL),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                context.addSpace(stepContainer, 12)
+            }
             stepContainer.addView(
                 context.text(
                     "专为深蓝 L06 车机打造的开源实用工具箱，核心功能本地运行（仅歌词搜索与版本更新联网），无需注册账号，不收集个人隐私。",
@@ -581,6 +611,9 @@ object OnboardingDialog {
                     activity.showMessage("已跳过新手引导，可随时在「关于」页重新查看")
                 }
                 onFinished(reason)
+                if (reason == OnboardingPolicy.REASON_PHONE_QUICK_INSTALL && !activity.isFinishing && !activity.isDestroyed) {
+                    onQuickInstallToCar?.invoke()
+                }
             }
             .create()
 

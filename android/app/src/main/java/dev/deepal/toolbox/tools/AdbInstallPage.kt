@@ -1,8 +1,11 @@
 package dev.deepal.toolbox.tools
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
@@ -14,6 +17,7 @@ import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.transition.TransitionManager
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
@@ -22,6 +26,7 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.adb.AdbDiscoveryProgress
 import dev.deepal.toolbox.adb.AdbEndpoint
 import dev.deepal.toolbox.adb.AdbGateway
@@ -37,7 +42,13 @@ import dev.deepal.toolbox.adb.AdbVerificationRequiredException
 import dev.deepal.toolbox.adb.LocalAdbPackageRejectedException
 import dev.deepal.toolbox.adb.LocalAdbPolicy
 import dev.deepal.toolbox.adb.LocalAdbSettings
+import dev.deepal.toolbox.adb.QuickCarInstallCoordinator
+import dev.deepal.toolbox.adb.QuickCarInstallDiagnostics
+import dev.deepal.toolbox.adb.QuickCarInstallStage
+import dev.deepal.toolbox.adb.QuickCarTargetPolicy
+import dev.deepal.toolbox.adb.QuickInstallSource
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
@@ -47,6 +58,8 @@ import dev.deepal.toolbox.privilege.PrivilegeBackend
 import dev.deepal.toolbox.privilege.PrivilegeBackendState
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
+import dev.deepal.toolbox.ui.QuickCarInstallUiPolicy
+import dev.deepal.toolbox.ui.QuickCarProgressMode
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -107,7 +120,8 @@ class AdbInstallPage(
     private val activity: MainActivity,
     initialApk: Uri? = null,
     initialName: String? = null,
-    initialSourceLabel: String = "来自APK修改"
+    initialSourceLabel: String = "来自APK修改",
+    quickCarInstallSource: QuickInstallSource? = null
 ) : ToolPage {
     override var isBusy: Boolean = false
         private set
@@ -120,7 +134,23 @@ class AdbInstallPage(
     private var installJob: Job? = null
     private var adbJob: Job? = null
     private var localAdbJob: Job? = null
-    private var disposed = false
+    @Volatile private var disposed = false
+    private var quickSource = quickCarInstallSource ?: QuickInstallSource.INSTALL_PAGE
+    private var quickMode = false
+    private var quickCoordinator: QuickCarInstallCoordinator? = null
+    private var quickInstaller: AdbInstaller? = null
+    private var quickStage: QuickCarInstallStage? = null
+    @Volatile private var quickRunGeneration = 0L
+    private val quickSessionMonitor = Any()
+    private var quickCancelling = false
+    private var quickCommandPending = false
+    private var quickPasswordDialog: AlertDialog? = null
+    private var destinationGroup: MaterialButtonToggleGroup? = null
+    private var connectionModeGroup: MaterialButtonToggleGroup? = null
+    private var backendStatusPanel: View? = null
+    private var quickInstallButton: MaterialButton? = null
+    private var quickActions: LinearLayout? = null
+    private var quickSpinner: CircularProgressIndicator? = null
     private var selectedApk: Uri? = null
     private var localDestination = true
     private var localAdbProbing = false
@@ -183,7 +213,12 @@ class AdbInstallPage(
     private var settingSelectedCandidate = false
 
     init {
-        if (initialApk != null) {
+        if (quickCarInstallSource != null) {
+            localDestination = false
+            modeCompatible = true
+            fileText = selfApkLabel()
+            statusText = "即将检查网络并搜索深蓝 L06 车机…"
+        } else if (initialApk != null) {
             selectedApk = initialApk
             fileText = "$initialSourceLabel\n${initialName ?: "安装包.apk"}"
             statusText = if (initialSourceLabel.startsWith("来自应用更新")) {
@@ -196,6 +231,9 @@ class AdbInstallPage(
         refreshSubnetSummary()
         if (localDestination) {
             probeLocalAdb(autoTriggered = true)
+        }
+        if (quickCarInstallSource != null) {
+            view.post { if (!disposed) startQuickCarInstall(quickCarInstallSource) }
         }
     }
 
@@ -210,6 +248,7 @@ class AdbInstallPage(
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
         renderCandidates()
+        rebuildQuickActions()
         updateControls()
     }
 
@@ -224,28 +263,13 @@ class AdbInstallPage(
             listOf("本机安装", "其他设备（ADB）"),
             if (localDestination) 0 else 1
         ) { index ->
-            val nextLocal = index == 0
-            if (localDestination == nextLocal) return@segmentedGroup
-            if (nextLocal && isSearching) {
-                stopDiscovery("已切换为本机安装，搜索已停止。")
+            if (quickMode) {
+                if (!isBusy) leaveQuickMode { selectDestination(index) }
+                return@segmentedGroup
             }
-            if (!nextLocal && localAdbProbing) {
-                stopLocalAdbProbe("已切换为其他设备安装，检测已停止。")
-            }
-            localDestination = nextLocal
-            logAction("installer", "target", "切换安装目标=${if (localDestination) "本机" else "ADB"}", DiagnosticResult.SUCCESS)
-            statusText = if (localDestination) {
-                "本机安装使用「关于」页全局所选执行方式；未能提交时可打开系统安装界面。"
-            } else {
-                "安装方式：其他设备（ADB）。请搜索附近设备后选择并连接。"
-            }
-            if (localDestination && localAdbStatus == null && !localAdbProbing) {
-                probeLocalAdb(autoTriggered = true)
-            }
-            if (!localDestination) refreshSubnetSummary()
-            rebuildNotices()
-            updateControls()
+            selectDestination(index)
         }
+        destinationGroup = destGroup
         context.addCardInset(destinationCard, destGroup)
 
         localAdbChip = context.statusBadge("未检测", BadgeTone.NEUTRAL)
@@ -300,7 +324,8 @@ class AdbInstallPage(
 
         localSectionContainer = context.cardColumn().apply {
             visibility = if (localDestination) View.VISIBLE else View.GONE
-            addView(PrivilegeBackendStatusPanel(activity))
+            backendStatusPanel = if (localDestination) PrivilegeBackendStatusPanel(activity) else null
+            backendStatusPanel?.let { addView(it) }
             context.addCardInset(this, localAdbContainer!!)
         }
         context.addCardInset(destinationCard, localSectionContainer!!)
@@ -348,43 +373,22 @@ class AdbInstallPage(
             listOf("直连", "配对"),
             if (modeCompatible) 0 else 1
         ) { index ->
-            val nextCompatible = index == 0
-            if (modeCompatible == nextCompatible) return@segmentedGroup
-            if (isSearching) stopDiscovery("连接方式已变更，搜索已停止。")
-            modeCompatible = nextCompatible
-            val selectedMode = if (modeCompatible) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD
-            selectedEndpoint = null
-            candidateEndpoints = emptyList()
-            hasSearched = false
-            searchPhaseLabel = defaultSearchIdleHint(modeCompatible)
-            host = ""
-            connectionPort = if (modeCompatible) "5555" else ""
-            settingSelectedCandidate = true
-            try {
-                hostInput?.text?.clear()
-                connectionPortInput?.setText(connectionPort)
-            } finally {
-                settingSelectedCandidate = false
+            if (quickMode) {
+                if (!isBusy) leaveQuickMode { selectConnectionMode(index) }
+                return@segmentedGroup
             }
-            scope.launch {
-                withContext(IO) {
-                    adbInstaller.select(null)
-                    adbInstaller.switchMode(selectedMode)
-                }
-                statusText = if (modeCompatible) {
-                    "已切换到「直连」模式。点击“搜索附近设备”即可查找同网络车机。"
-                } else {
-                    "已切换到「配对」模式。请在设备开发者选项中开启无线调试后再搜索。"
-                }
-                rebuildNotices()
-                renderCandidates()
-                updateControls()
-            }
+            selectConnectionMode(index)
         }
+        connectionModeGroup = modeGroup
         context.addCardInset(connectionCard, modeGroup)
 
         modeHintText = context.text(modeDescriptionText(modeCompatible), TextStyles.BodyMedium, TextTone.SECONDARY)
         context.addCardInset(connectionCard, modeHintText!!)
+
+        quickInstallButton = context.button("一键推送本工具箱到车机", style = ButtonStyle.FILLED) {
+            startQuickCarInstall(QuickInstallSource.INSTALL_PAGE)
+        }
+        context.addCardInset(connectionCard, quickInstallButton!!)
 
         searchButton = context.button(defaultSearchButtonLabel(modeCompatible), style = ButtonStyle.TONAL) {
             onSearchButtonClick()
@@ -505,6 +509,8 @@ class AdbInstallPage(
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         context.addSpace(installSection, 14)
+        quickSpinner = context.circularProgress(24f, 3f)
+        installSection.addView(quickSpinner)
         status = context.text(statusText, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -521,6 +527,8 @@ class AdbInstallPage(
             cancel,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
+        quickActions = context.cardColumn()
+        context.addCardInset(installSection, quickActions!!)
 
         noticeContainer = context.cardColumn()
         supporting.addView(
@@ -559,6 +567,289 @@ class AdbInstallPage(
         if (root == null) return
         runCatching { TransitionManager.endTransitions(root) }
         root.beginSmoothLayoutChange(emphasizeExit = emphasizeExit)
+    }
+
+    private fun selectDestination(index: Int) {
+        val nextLocal = index == 0
+        if (localDestination == nextLocal) return
+        if (nextLocal && isSearching) stopDiscovery("已切换为本机安装，搜索已停止。")
+        if (!nextLocal && localAdbProbing) stopLocalAdbProbe("已切换为其他设备安装，检测已停止。")
+        localDestination = nextLocal
+        logAction("installer", "target", "切换安装目标=${if (localDestination) "本机" else "ADB"}", DiagnosticResult.SUCCESS)
+        statusText = if (localDestination) {
+            "本机安装使用「关于」页全局所选执行方式；未能提交时可打开系统安装界面。"
+        } else "安装方式：其他设备（ADB）。请搜索附近设备后选择并连接。"
+        if (localDestination && localAdbStatus == null && !localAdbProbing) probeLocalAdb(autoTriggered = true)
+        if (!localDestination) refreshSubnetSummary()
+        rebuildNotices()
+        updateControls()
+    }
+
+    private fun selectConnectionMode(index: Int) {
+        val nextCompatible = index == 0
+        if (modeCompatible == nextCompatible) return
+        if (isSearching) stopDiscovery("连接方式已变更，搜索已停止。")
+        modeCompatible = nextCompatible
+        val selectedMode = if (modeCompatible) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD
+        selectedEndpoint = null
+        candidateEndpoints = emptyList()
+        hasSearched = false
+        searchPhaseLabel = defaultSearchIdleHint(modeCompatible)
+        host = ""
+        connectionPort = if (modeCompatible) "5555" else ""
+        settingSelectedCandidate = true
+        try {
+            hostInput?.text?.clear()
+            connectionPortInput?.setText(connectionPort)
+        } finally { settingSelectedCandidate = false }
+        scope.launch {
+            withContext(IO) {
+                adbInstaller.select(null)
+                adbInstaller.switchMode(selectedMode)
+            }
+            if (disposed) return@launch
+            statusText = if (modeCompatible) "已切换到「直连」模式。点击“搜索附近设备”即可查找同网络车机。"
+                else "已切换到「配对」模式。请在设备开发者选项中开启无线调试后再搜索。"
+            rebuildNotices()
+            renderCandidates()
+            updateControls()
+        }
+    }
+
+    private fun selfApkLabel(): String = "本机深蓝L06工具箱（v${BuildConfig.VERSION_NAME}，离线自取）"
+
+    private fun startQuickCarInstall(source: QuickInstallSource) {
+        if (disposed || isBusy || localAdbProbing || quickCancelling) return
+        if (quickCoordinator != null || quickInstaller != null) {
+            cancelQuickCarInstall { startQuickCarInstall(source) }
+            return
+        }
+        quickSource = source
+        quickMode = true
+        localDestination = false
+        modeCompatible = true
+        selectedApk = null
+        fileText = selfApkLabel()
+        selectedEndpoint = null
+        candidateEndpoints = emptyList()
+        manualInputExpanded = false
+        quickCommandPending = false
+        val runToken = ++quickRunGeneration
+        quickStage = QuickCarInstallStage.CheckingPrerequisites
+        isBusy = true
+        statusText = QuickCarInstallUiPolicy.resolve(quickStage!!).message
+        setSegmentSelection(destinationGroup, 1)
+        setSegmentSelection(connectionModeGroup, 0)
+        manualPanel?.visibility = View.GONE
+        rebuildNotices()
+        renderCandidates()
+        rebuildQuickActions()
+        updateControls()
+        scope.launch {
+            try {
+                // 手动安装器与一键安装器不共享会话，迟到的取消不会关闭新会话。
+                withContext(IO) {
+                    synchronized(quickSessionMonitor) {
+                        if (!disposed && runToken == quickRunGeneration) adbInstaller.disconnect()
+                    }
+                }
+                if (disposed || runToken != quickRunGeneration) return@launch
+                val installer = AdbInstaller(activity, initialMode = AdbMode.L06_COMPATIBLE)
+                quickInstaller = installer
+                val coordinator = QuickCarInstallCoordinator(activity, source, installer = installer) { stage ->
+                    // onStage 持有 coordinator 内部锁；这里只排队，绝不同步反调它。
+                    scope.launch { if (!disposed) applyQuickCarStage(runToken, stage) }
+                }
+                quickCoordinator = coordinator
+                withContext(IO) {
+                    synchronized(quickSessionMonitor) {
+                        if (!disposed && runToken == quickRunGeneration) coordinator.start()
+                    }
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (!disposed && runToken == quickRunGeneration) {
+                    recordQuickUiFailure(error)
+                    applyQuickCarStage(runToken, QuickCarInstallStage.Failed("", error.javaClass.simpleName))
+                }
+            }
+        }
+    }
+
+    private fun applyQuickCarStage(runToken: Long, stage: QuickCarInstallStage) {
+        if (disposed || runToken != quickRunGeneration || quickCancelling) return
+        quickStage = stage
+        quickCommandPending = false
+        val state = QuickCarInstallUiPolicy.resolve(stage)
+        isBusy = state.busy
+        statusText = state.message
+        searchPhaseLabel = state.message
+        when (stage) {
+            is QuickCarInstallStage.Scanning -> {
+                candidateEndpoints = stage.candidates
+                stage.progress?.let { subnetSummaryText = it.subnetSummary }
+                hasSearched = true
+            }
+            is QuickCarInstallStage.MultipleCandidates -> candidateEndpoints = stage.candidates
+            is QuickCarInstallStage.Connecting -> selectedEndpoint = stage.endpoint
+            is QuickCarInstallStage.NoDeviceFound -> { candidateEndpoints = emptyList(); hasSearched = true }
+            else -> Unit
+        }
+        if (stage !is QuickCarInstallStage.PasswordRequired) dismissQuickPasswordDialog()
+        renderCandidates()
+        rebuildQuickActions()
+        updateControls()
+        if (stage is QuickCarInstallStage.PasswordRequired) showQuickPasswordDialog(runToken, stage)
+    }
+
+    private fun rebuildQuickActions() {
+        val actions = quickActions ?: return
+        actions.removeAllViews()
+        val stage = quickStage ?: return
+        if (!quickMode || quickCancelling) return
+        val context = activity.uiContext
+        val state = QuickCarInstallUiPolicy.resolve(stage)
+        if (state.showNetworkSettings) {
+            context.addCardInset(actions, context.button("打开网络设置", style = ButtonStyle.TONAL) {
+                val opened = runCatching { activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }.isSuccess ||
+                    runCatching { activity.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }.isSuccess
+                if (!opened) activity.showMessage("无法打开网络设置，请在系统设置中连接 Wi-Fi 或开启个人热点")
+            })
+        }
+        state.retryLabel?.let { label ->
+            context.addCardInset(actions, context.button(label, style = ButtonStyle.FILLED) { startQuickCarInstall(quickSource) })
+        }
+        if (!state.busy) {
+            context.addCardInset(actions, context.button(
+                if (state.succeeded) "继续安装其他 APK 到车机" else "返回手动选择 APK", style = ButtonStyle.OUTLINED
+            ) { leaveQuickMode { chooseApk() } })
+        }
+    }
+
+    /** 使旧回调先失效，再在后台完成可能 join 的取消和连接释放。 */
+    private fun cancelQuickCarInstall(after: (() -> Unit)? = null) {
+        if (quickCancelling || disposed) return
+        val runToken = ++quickRunGeneration
+        val coordinator = quickCoordinator
+        val installer = quickInstaller
+        quickCoordinator = null
+        quickInstaller = null
+        quickCancelling = true
+        quickCommandPending = false
+        isBusy = true
+        dismissQuickPasswordDialog()
+        statusText = "正在取消一键任务并关闭车机连接，请稍候…"
+        rebuildQuickActions()
+        updateControls()
+        AdbUpdateCancellation.cancel(AdbUpdateCancellationPort {
+            releaseQuickResources(coordinator, installer)
+        }) {
+            activity.runOnUiThread {
+                if (!disposed && runToken == quickRunGeneration) {
+                    quickCancelling = false
+                    applyQuickCarStage(runToken, QuickCarInstallStage.Cancelled(""))
+                    after?.invoke()
+                }
+            }
+        }
+    }
+
+    private fun leaveQuickMode(after: () -> Unit = {}) {
+        if (isBusy || quickCancelling) return
+        cancelQuickCarInstall {
+            quickMode = false
+            quickStage = null
+            selectedApk = null
+            fileText = "尚未选择 APK"
+            selectedEndpoint = null
+            candidateEndpoints = emptyList()
+            host = ""
+            connectionPort = "5555"
+            hasSearched = false
+            searchPhaseLabel = defaultSearchIdleHint(modeCompatible)
+            statusText = "请选择 APK，搜索并连接车机后继续安装。"
+            renderCandidates()
+            rebuildNotices()
+            rebuildQuickActions()
+            updateControls()
+            after()
+        }
+    }
+
+    private fun setSegmentSelection(group: MaterialButtonToggleGroup?, index: Int) {
+        group?.getChildAt(index)?.let { group.check(it.id) }
+    }
+
+    private fun releaseQuickResources(coordinator: QuickCarInstallCoordinator?, installer: AdbInstaller?) {
+        synchronized(quickSessionMonitor) {
+            runCatching { coordinator?.cancel() }.onFailure { recordQuickUiFailure(it) }
+            runCatching { installer?.cancelOperationAndAwait() }.onFailure { recordQuickUiFailure(it) }
+            runCatching { installer?.close() }.onFailure { recordQuickUiFailure(it) }
+        }
+    }
+
+    private fun recordQuickUiFailure(error: Throwable) {
+        ToolboxDiagnostics.event("quick_car_install", "failure", DiagnosticResult.FAILURE,
+            QuickCarInstallDiagnostics.formatDetail("failure", quickSource, errorType = error.javaClass.simpleName))
+    }
+
+    private fun dismissQuickPasswordDialog() {
+        val dialog = quickPasswordDialog
+        quickPasswordDialog = null
+        dialog?.dismiss()
+    }
+
+    private fun showQuickPasswordDialog(runToken: Long, stage: QuickCarInstallStage.PasswordRequired) {
+        if (quickPasswordDialog?.isShowing == true || activity.isFinishing || activity.isDestroyed) return
+        val prompt = MaterialAlertDialogBuilder(activity.uiContext)
+        val (boundedInput, input) = buildDialogInputView(prompt.context, "车机调试密码",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        input.imeOptions = input.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        val dialog = prompt.setTitle("需要车机调试密码")
+            .setMessage(QuickCarInstallUiPolicy.resolve(stage).message + "；验证通过前不会上传 APK。")
+            .setView(boundedInput).setCancelable(false)
+            .setNegativeButton("取消", null).setPositiveButton("继续", null).create()
+        quickPasswordDialog = dialog
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                input.text?.clear()
+                cancelQuickCarInstall()
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val editable = input.text
+                if (editable.isNullOrEmpty()) {
+                    (input.parent?.parent as? TextInputLayout)?.error = "请输入车机调试密码"
+                    return@setOnClickListener
+                }
+                val password = CharArray(editable.length) { editable[it] }
+                editable.replace(0, editable.length, "\u0000".repeat(editable.length))
+                editable.clear()
+                val coordinator = quickCoordinator
+                dismissQuickPasswordDialog()
+                quickCommandPending = true
+                statusText = "正在验证输入的调试密码…"
+                updateControls()
+                // 独立后台线程确保页面立刻关闭时，输入副本也总会清零。
+                Thread({
+                    try { coordinator?.retryWithPassword(password) }
+                    catch (error: Exception) {
+                        recordQuickUiFailure(error)
+                        scope.launch {
+                            if (!disposed && runToken == quickRunGeneration && !quickCancelling) {
+                                applyQuickCarStage(runToken, QuickCarInstallStage.Failed("", error.javaClass.simpleName))
+                            }
+                        }
+                    } finally { password.fill('\u0000') }
+                }, "quick-car-password").apply { isDaemon = true }.start()
+            }
+        }
+        dialog.setOnDismissListener {
+            input.text?.clear()
+            if (quickPasswordDialog === dialog) quickPasswordDialog = null
+        }
+        dialog.show()
+        activity.fitDialogWindow(dialog)
     }
 
     private fun openLocalAdbConfig() {
@@ -615,6 +906,10 @@ class AdbInstallPage(
     }
 
     private fun toggleManualPanel() {
+        if (quickMode) {
+            if (!isBusy) leaveQuickMode { toggleManualPanel() }
+            return
+        }
         manualInputExpanded = !manualInputExpanded
         prepareLayoutTransition(focusPaneRoot, emphasizeExit = !manualInputExpanded)
         manualPanel?.visibility = if (manualInputExpanded) View.VISIBLE else View.GONE
@@ -623,8 +918,14 @@ class AdbInstallPage(
     }
 
     private fun chooseApk() {
+        if (disposed || isBusy) return
+        if (quickMode) {
+            leaveQuickMode { chooseApk() }
+            return
+        }
         logAction("installer", "select", "打开 APK 选择器")
         activity.chooseApk { uri ->
+            if (disposed || quickMode) return@chooseApk
             selectedApk = uri
             fileText = if (uri == null) "尚未选择 APK" else uri.queryDisplayName(activity)
             statusText = if (uri == null) "已取消选择，可继续处理当前 APK。" else "已选择安装包。请先核对来源，再开始安装。"
@@ -782,6 +1083,10 @@ class AdbInstallPage(
     }
 
     private fun onSearchButtonClick() {
+        if (quickMode) {
+            if (!isBusy) leaveQuickMode { discoverWireless() }
+            return
+        }
         if (isSearching) {
             stopDiscovery("已停止搜索。")
             return
@@ -909,6 +1214,7 @@ class AdbInstallPage(
         rows.removeAllViews()
         if (candidateEndpoints.isEmpty()) {
             val emptyHint = when {
+                quickMode -> quickStage?.let { QuickCarInstallUiPolicy.resolve(it).message }.orEmpty()
                 isSearching && modeCompatible -> "正在扫描当前网络（含 IPv4 与 IPv6 的 5555 端口），发现设备后将立即显示在这里…"
                 isSearching -> "正在监听无线调试配对与连接广播，请在设备开发者选项中打开「无线调试」…"
                 hasSearched && modeCompatible -> "未发现支持直连的设备。请检查：\n1）手机与车机连在同一个 Wi-Fi 或个人热点；\n2）路由器未开启「AP 隔离 / 客户端隔离」；\n3）若无法自动发现，可展开下方「手动输入地址」直接填入车机 IPv6。"
@@ -953,6 +1259,7 @@ class AdbInstallPage(
             content.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
             val chipLabel = when {
+                quickMode -> QuickCarTargetPolicy.targetHintLabel(endpoint)
                 selected -> "已选中"
                 endpoint.kind == AdbServiceKind.PAIRING -> "去配对"
                 endpoint.host.contains(':') -> "IPv6"
@@ -972,8 +1279,10 @@ class AdbInstallPage(
             )
 
             val itemCard = context.card(content, if (selected) CardStyle.TONAL else CardStyle.OUTLINED).apply {
-                isClickable = true
-                isFocusable = true
+                val canSelect = !quickMode || (quickStage is QuickCarInstallStage.MultipleCandidates && !quickCommandPending && !quickCancelling)
+                isEnabled = canSelect
+                isClickable = canSelect
+                isFocusable = canSelect
                 attachPressFeedback(0.985f)
                 setOnClickListener { onEndpointClicked(endpoint) }
             }
@@ -990,6 +1299,28 @@ class AdbInstallPage(
     }
 
     private fun onEndpointClicked(endpoint: AdbEndpoint) {
+        if (disposed) return
+        if (quickMode) {
+            if (quickStage !is QuickCarInstallStage.MultipleCandidates || quickCommandPending || quickCancelling) return
+            val coordinator = quickCoordinator ?: return
+            val runToken = quickRunGeneration
+            quickCommandPending = true
+            selectedEndpoint = endpoint
+            statusText = "正在连接所选车机…"
+            renderCandidates()
+            updateControls()
+            scope.launch {
+                try { withContext(IO) { coordinator.continueWithSelectedEndpoint(endpoint) } }
+                catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    if (!disposed && runToken == quickRunGeneration && !quickCancelling) {
+                        recordQuickUiFailure(error)
+                        applyQuickCarStage(runToken, QuickCarInstallStage.Failed("", error.javaClass.simpleName))
+                    }
+                }
+            }
+            return
+        }
         if (isSearching) stopDiscovery("已停止搜索并选中设备。")
         selectedEndpoint = endpoint
         host = endpoint.host
@@ -1420,6 +1751,14 @@ class AdbInstallPage(
         }
 
         localSectionContainer?.visibility = targetLocalSectionVis
+        // GONE 的子视图仍会收到 attach；远程入口不挂载状态面板，避免隐式探测本机 ADB。
+        if (localDestination && backendStatusPanel == null) {
+            backendStatusPanel = PrivilegeBackendStatusPanel(activity)
+            localSectionContainer?.addView(backendStatusPanel, 0)
+        } else if (!localDestination && backendStatusPanel != null) {
+            localSectionContainer?.removeView(backendStatusPanel)
+            backendStatusPanel = null
+        }
         localAdbContainer?.visibility = if (localDestination && PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB) View.VISIBLE else View.GONE
         if (localDestination) {
             val statusSnapshot = localAdbStatus
@@ -1447,10 +1786,20 @@ class AdbInstallPage(
         connectionPortLayout?.hint = portHintText(modeCompatible)
 
         choose?.text = if (selectedApk == null) "选择 APK" else "更换 APK"
+        choose?.isEnabled = !isBusy && !quickCancelling
         fileInfo?.setTextAnimated(fileText)
+        setControlTreeEnabled(destinationGroup, !quickCancelling && (!quickMode || !isBusy))
+        setControlTreeEnabled(connectionModeGroup, !quickCancelling && (!quickMode || !isBusy))
+        hostInput?.isEnabled = !quickMode
+        connectionPortInput?.isEnabled = !quickMode
+        quickInstallButton?.visibility = if (!localDestination && !quickMode) View.VISIBLE else View.GONE
+        quickInstallButton?.isEnabled = !isBusy && !localAdbProbing
 
         val connectedEndpoint = adbInstaller.currentEndpoint()
         when {
+            quickCancelling -> connectionBadge?.updateBadge("取消中", BadgeTone.ACTIVE)
+            quickStage is QuickCarInstallStage.Succeeded && quickMode -> connectionBadge?.updateBadge("已完成", BadgeTone.SUCCESS)
+            quickMode && isBusy -> connectionBadge?.updateBadge("一键推送中", BadgeTone.ACTIVE)
             isSearching -> connectionBadge?.updateBadge("搜索中", BadgeTone.ACTIVE)
             connectedEndpoint != null -> connectionBadge?.updateBadge("已连接", BadgeTone.SUCCESS)
             selectedEndpoint != null -> connectionBadge?.updateBadge("待连接", BadgeTone.ACTIVE)
@@ -1471,12 +1820,14 @@ class AdbInstallPage(
             searchButton?.text = nextSearchLabel
             searchButton?.requestLayout()
         }
-        searchButton?.isEnabled = isSearching || !isBusy
-        searchSpinner?.visibility = if (isSearching) View.VISIBLE else View.GONE
+        searchButton?.isEnabled = !quickCancelling && (isSearching || !isBusy)
+        val quickScanning = quickMode && (quickStage is QuickCarInstallStage.CheckingPrerequisites || quickStage is QuickCarInstallStage.Scanning)
+        searchSpinner?.visibility = if (isSearching || (quickScanning && !quickCancelling)) View.VISIBLE else View.GONE
         searchStateText?.text = searchPhaseLabel
+        searchStateText?.setTextAppearance(if (quickMode && quickStage is QuickCarInstallStage.MultipleCandidates) TextStyles.TitleMedium else TextStyles.BodyMedium)
 
         searchProgressBar?.let { bar ->
-            if (isSearching) {
+            if (isSearching && !quickMode) {
                 val targetIndeterminate = !searchHasDeterminateProgress
                 if (bar.isIndeterminate != targetIndeterminate) {
                     if (bar.visibility == View.VISIBLE) bar.visibility = View.GONE
@@ -1503,12 +1854,16 @@ class AdbInstallPage(
             if (manualInputExpanded) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
         )
         pairButton?.visibility = targetPairVis
-        pairButton?.isEnabled = !isBusy
-        connectButton?.isEnabled = !isBusy && (selectedEndpoint != null || host.isNotBlank() || !manualInputExpanded)
-        disconnectButton?.isEnabled = !isBusy && connectedEndpoint != null
+        pairButton?.isEnabled = !isBusy && !quickMode
+        connectButton?.isEnabled = !isBusy && !quickMode && (selectedEndpoint != null || host.isNotBlank() || !manualInputExpanded)
+        disconnectButton?.isEnabled = !isBusy && !quickMode && connectedEndpoint != null
 
         status?.setTextAnimated(statusText)
+        val emphasized = quickMode && (quickStage is QuickCarInstallStage.AwaitingCarAuth || quickStage is QuickCarInstallStage.Succeeded)
+        status?.setTextAppearance(if (emphasized) TextStyles.TitleMedium else TextStyles.BodyMedium)
+        status?.typeface = if (emphasized) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         install?.text = if (localDestination) "安装到本机" else "安装到已选设备"
+        install?.visibility = if (quickMode) View.GONE else View.VISIBLE
         install?.isEnabled = !isBusy && selectedApk != null &&
             (localDestination || (selectedEndpoint != null && connectedEndpoint == selectedEndpoint))
 
@@ -1518,11 +1873,35 @@ class AdbInstallPage(
         if (busyVisibilityChanged) {
             prepareLayoutTransition(supportingInstallSection, emphasizeExit = !isBusy)
         }
-        progress?.visibility = targetBusyVis
+        val quickUi = quickStage?.takeIf { quickMode }?.let(QuickCarInstallUiPolicy::resolve)
+        val progressMode = if (quickCancelling) QuickCarProgressMode.INDETERMINATE else quickUi?.progressMode
+        quickSpinner?.visibility = if (quickMode && isBusy && !quickScanning &&
+            progressMode != QuickCarProgressMode.HIDDEN) View.VISIBLE else View.GONE
+        progress?.let { bar ->
+            val show = if (quickMode) progressMode != QuickCarProgressMode.HIDDEN else isBusy
+            val indeterminate = if (quickMode) progressMode != QuickCarProgressMode.DETERMINATE else true
+            if (bar.isIndeterminate != indeterminate) {
+                bar.visibility = View.GONE
+                bar.isIndeterminate = indeterminate
+            }
+            if (!indeterminate) bar.setProgressCompat(quickUi?.percent ?: 0, true)
+            bar.visibility = if (show) View.VISIBLE else View.GONE
+        }
         cancel?.visibility = targetBusyVis
+        cancel?.isEnabled = !quickCancelling
+        cancel?.text = if (quickCancelling) "正在取消…" else "取消操作"
+    }
+
+    private fun setControlTreeEnabled(view: View?, enabled: Boolean) {
+        view?.isEnabled = enabled
+        if (view is ViewGroup) for (index in 0 until view.childCount) setControlTreeEnabled(view.getChildAt(index), enabled)
     }
 
     override fun cancel() {
+        if (quickMode) {
+            cancelQuickCarInstall()
+            return
+        }
         if (isSearching) {
             stopDiscovery("操作已取消")
             return
@@ -1569,12 +1948,30 @@ class AdbInstallPage(
 
     override fun dispose() {
         if (disposed) return
+        // Job.cancel 后 finally 可先清掉 busy 标志，先固定本次需要取消的本机操作。
+        val cancelLocalOperations = localDestination && (installJob?.isActive == true || localAdbProbing)
         disposed = true
-        cancel()
+        quickRunGeneration++
+        dismissQuickPasswordDialog()
         pairingDialog?.dismiss()
+        pairingDialog = null
         localAdbPasswordDialog?.dismiss()
-        runCatching { adbInstaller.close() }
+        localAdbPasswordDialog = null
+        installJob?.cancel()
+        adbJob?.cancel()
+        localAdbJob?.cancel()
+        val coordinator = quickCoordinator
+        val installer = quickInstaller
+        quickCoordinator = null
+        quickInstaller = null
         scope.cancel()
+        // cancel/join、ADB 关闭均可能等待网络收尾，页面销毁不等待它们。
+        AdbUpdateCancellation.cancel(AdbUpdateCancellationPort {
+            releaseQuickResources(coordinator, installer)
+            if (cancelLocalOperations) runCatching { PrivilegeRuntime.cancelOperations() }
+            runCatching { adbInstaller.cancelOperationAndAwait() }
+            runCatching { adbInstaller.close() }
+        }) { }
     }
 
     private fun buildDialogInputView(

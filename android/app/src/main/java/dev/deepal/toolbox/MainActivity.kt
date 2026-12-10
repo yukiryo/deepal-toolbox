@@ -52,6 +52,10 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.ambient.AmbientRhythmSettings
+import dev.deepal.toolbox.adb.DeviceRole
+import dev.deepal.toolbox.adb.DeviceRoleDetector
+import dev.deepal.toolbox.adb.QuickCarInstallDiagnostics
+import dev.deepal.toolbox.adb.QuickInstallSource
 import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
@@ -70,6 +74,7 @@ import dev.deepal.toolbox.tools.ForceLandscapePage
 import dev.deepal.toolbox.tools.HudLyricsPage
 import dev.deepal.toolbox.tools.SplitApkPage
 import dev.deepal.toolbox.ui.BadgeTone
+import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.ConditionalScrollView
 import dev.deepal.toolbox.ui.DisplayScalePolicy
@@ -83,9 +88,13 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.ToolboxMotion
 import dev.deepal.toolbox.ui.addPageHeader
+import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.card
+import dev.deepal.toolbox.ui.cardColumn
+import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
@@ -347,10 +356,13 @@ class MainActivity : AppCompatActivity() {
 
     fun showOnboarding(manual: Boolean) {
         if (isFinishing || isDestroyed) return
-        OnboardingDialog.show(this, uiContext, scalePercent, manual) { _ ->
+        OnboardingDialog.show(this, uiContext, scalePercent, manual,
+            showPhoneQuickInstall = isPhoneQuickInstallEligible(),
+            onQuickInstallToCar = { openQuickInstallToCar(QuickInstallSource.ONBOARDING) }
+        ) { reason ->
             if (!manual && deferredStartupUpdate) {
                 deferredStartupUpdate = false
-                if (!isFinishing && !isDestroyed) {
+                if (reason != OnboardingPolicy.REASON_PHONE_QUICK_INSTALL && !isFinishing && !isDestroyed) {
                     lifecycleScope.launch {
                         checkSilentUpdate()
                     }
@@ -1469,6 +1481,23 @@ class MainActivity : AppCompatActivity() {
             setPadding(uiContext.dp(24f), uiContext.dp(18f), uiContext.dp(24f), uiContext.dp(20f))
         }
         uiContext.addPageHeader(column, "工具箱", "为深蓝 L06 车机打造的实用工具集。")
+        if (isPhoneQuickInstallEligible()) {
+            val quickCard = uiContext.cardColumn().apply {
+                val padding = uiContext.dp(20f)
+                setPadding(padding, padding, padding, padding)
+            }
+            uiContext.addCardHeader(quickCard, "一键安装到深蓝 L06 车机",
+                uiContext.statusBadge("手机快捷安装", BadgeTone.ACTIVE), titleAppearance = TextStyles.TitleMedium)
+            uiContext.addCardInset(quickCard, uiContext.text(
+                "车机连同一 Wi-Fi 或手机热点，离线推送当前版本（v${BuildConfig.VERSION_NAME}）并在车机自动打开。",
+                TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
+            uiContext.addCardInset(quickCard, uiContext.button("一键安装到车机", style = ButtonStyle.FILLED) {
+                openQuickInstallToCar(QuickInstallSource.HOME_CARD)
+            })
+            column.addView(uiContext.card(quickCard, CardStyle.TONAL),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            uiContext.addSpace(column, 16)
+        }
         val snapshot = ToolboxPreferences.readSnapshot(this)
         if (wideLayout) {
             TOOLS.chunked(2).forEachIndexed { rowIndex, pair ->
@@ -1573,6 +1602,21 @@ class MainActivity : AppCompatActivity() {
             }
             else -> null
         }
+
+    private fun isPhoneQuickInstallEligible(): Boolean = DeviceRoleDetector.detect(this) == DeviceRole.PHONE_OR_OTHER
+
+    fun openQuickInstallToCar(source: QuickInstallSource) {
+        if (!canLeaveTool()) return
+        val next = AdbInstallPage(this, quickCarInstallSource = source)
+        toolPage?.dispose()
+        toolPage = next
+        currentToolId = "adb-install"
+        toolTitle = "安装 APK"
+        showingAbout = false
+        ToolboxDiagnostics.event("quick_car_install", "start", DiagnosticResult.START,
+            QuickCarInstallDiagnostics.formatDetail("start", source = source))
+        renderTool(animate = true)
+    }
 
     private fun openTool(tool: ToolDefinition) {
         if (currentToolId == tool.id) {

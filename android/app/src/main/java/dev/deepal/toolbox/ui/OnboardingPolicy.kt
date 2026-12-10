@@ -10,6 +10,7 @@ object OnboardingPolicy {
     const val REASON_SKIPPED = "skipped"
     const val REASON_CANCELLED = "cancelled"
     const val REASON_UPGRADE_SKIPPED = "upgrade_skipped"
+    const val REASON_PHONE_QUICK_INSTALL = "phone_quick_install"
 
     const val BOOT_DEVICE_STORE = "boot-start-device"
     val IGNORED_BOOT_DEVICE_KEYS = setOf("lastStage", "lastStageAt")
@@ -71,6 +72,9 @@ object OnboardingPolicy {
         decision == LaunchDecision.SHOW_ONBOARDING
 
     fun normalizeStep(step: Int): Int = step.coerceIn(STEP_WELCOME, TOTAL_STEPS)
+
+    fun showPhoneQuickInstallBanner(step: Int, isPhoneQuickInstallEligible: Boolean): Boolean =
+        normalizeStep(step) == STEP_WELCOME && isPhoneQuickInstallEligible
 
     fun stepTitle(step: Int): String = when (normalizeStep(step)) {
         STEP_WELCOME -> "欢迎使用深蓝L06工具箱"
