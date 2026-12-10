@@ -107,6 +107,47 @@ class QuickCarInstallUiPolicyTest {
         }
     }
 
+    @Test fun quickBadgeExplainsEveryStageWithoutLeakingStageDetails() {
+        val states = listOf(
+            null to "准备中",
+            QuickCarInstallStage.CheckingPrerequisites to "进行中",
+            QuickCarInstallStage.Scanning("private", null, emptyList()) to "进行中",
+            QuickCarInstallStage.MultipleCandidates(listOf(car)) to "等待选车机",
+            QuickCarInstallStage.Connecting(car) to "进行中",
+            QuickCarInstallStage.AwaitingCarAuth(car) to "等待车机允许",
+            QuickCarInstallStage.PasswordRequired(car, false) to "需要密码",
+            QuickCarInstallStage.UploadingAndInstalling(car, "private", 40) to "进行中",
+            QuickCarInstallStage.Succeeded(car, "private") to "已完成",
+            QuickCarInstallStage.MissingNetwork("private") to "未完成",
+            QuickCarInstallStage.NoDeviceFound("private") to "未完成",
+            QuickCarInstallStage.Failed("private", "private") to "未完成",
+            QuickCarInstallStage.Cancelled("private") to "已取消"
+        )
+        states.forEach { (stage, label) ->
+            assertEquals(label, QuickCarInstallUiPolicy.resolveQuickBadge(stage, cancelling = false))
+            assertEquals("取消中", QuickCarInstallUiPolicy.resolveQuickBadge(stage, cancelling = true))
+        }
+    }
+
+    @Test fun retryingOrLeavingAnyTerminalStageDoesNotShowCancellation() {
+        listOf(QuickCarInstallStage.Succeeded(car, "component"),
+            QuickCarInstallStage.MissingNetwork(""), QuickCarInstallStage.NoDeviceFound(""),
+            QuickCarInstallStage.Failed("", "IOException"), QuickCarInstallStage.Cancelled("")).forEach { stage ->
+            assertFalse(QuickCarInstallUiPolicy.shouldShowCancellation(stage, hasActiveTask = true))
+            assertFalse(QuickCarInstallUiPolicy.shouldShowCancellation(stage, hasActiveTask = false))
+        }
+    }
+
+    @Test fun onlyAnActiveUnfinishedTaskShowsCancellation() {
+        listOf(null, QuickCarInstallStage.CheckingPrerequisites,
+            QuickCarInstallStage.MultipleCandidates(listOf(car)),
+            QuickCarInstallStage.AwaitingCarAuth(car), QuickCarInstallStage.PasswordRequired(car, true),
+            QuickCarInstallStage.UploadingAndInstalling(car, "正在安装", 100)).forEach { stage ->
+            assertTrue(QuickCarInstallUiPolicy.shouldShowCancellation(stage, hasActiveTask = true))
+            assertFalse(QuickCarInstallUiPolicy.shouldShowCancellation(stage, hasActiveTask = false))
+        }
+    }
+
     @Test fun phoneEntriesAreHiddenForAllCarSignals() {
         for (launcher in listOf(false, true)) for (density in listOf(320, 960, 1280)) for (carMode in listOf(false, true)) {
             val eligible = DeviceRolePolicy.detect(launcher, density, carMode) == DeviceRole.PHONE_OR_OTHER
@@ -128,10 +169,17 @@ class QuickCarInstallUiPolicyTest {
             val detail = QuickCarInstallDiagnostics.formatDetail("failure", source, detailCode = attack, errorType = attack)
             events.appendText(ToolboxDiagnostics.formatEventLine("quick_car_install", "failure", DiagnosticResult.FAILURE, detail, null)!!)
         }
+        QuickInstallSource.entries.forEach { source ->
+            listOf(DiagnosticResult.START, DiagnosticResult.SUCCESS).forEach { result ->
+                events.appendText(ToolboxDiagnostics.formatEventLine("quick_car_install", "release", result,
+                    "source=${source.name} quiet=true", null)!!)
+            }
+        }
         val report = ToolboxDiagnostics.readReportContent(directory, "诊断导出\n")
         QuickInstallSource.entries.forEach { assertTrue(report.contains("source=${it.name}")) }
         sensitive.forEach { assertFalse("导出泄露 $it", report.contains(it)) }
         assertTrue(report.contains("error_type=Other"))
+        assertTrue(report.contains("quiet=true"))
     }
 
     @Test fun quickEntryAndExitKeepUpdatingTheMountedPage() {
@@ -144,5 +192,45 @@ class QuickCarInstallUiPolicyTest {
         assertTrue(leave.contains("updateControls()"))
     }
 
-    private fun source(name: String): String = File("src/main/java/dev/deepal/toolbox", name).readText()
+    @Test fun quickStatusCardPrecedesSettingsAndOwnsTheOnlyQuickProgress() {
+        val page = source("tools/AdbInstallPage.kt")
+        val settings = page.substringAfter("private fun buildSettingsPane(").substringBefore("private fun buildStatusPane(")
+        val supporting = page.substringAfter("private fun buildStatusPane(").substringBefore("private fun rebuildNotices(")
+        val controls = page.substringAfter("private fun updateControls(").substringBefore("private fun setControlTreeEnabled(")
+        assertTrue("手机首屏必须先展示一键状态卡", settings.contains("val quickCard = context.addPaneCard(focus, null)"))
+        assertTrue(settings.indexOf("val quickCard =") < settings.indexOf("val destinationCard ="))
+        listOf("quickBadge =", "quickStatus =", "quickSpinner =", "quickProgress =", "quickCancel =", "quickActions =").forEach {
+            assertTrue("顶部卡片缺少 $it", settings.contains(it))
+            assertFalse("支持窗格重复创建 $it", supporting.contains(it))
+        }
+        assertTrue(controls.contains("quickCardHost?.visibility = if (quickMode) View.VISIBLE else View.GONE"))
+        assertTrue(controls.contains("supportingInstallSection?.visibility = if (quickMode) View.GONE else View.VISIBLE"))
+        assertTrue("候选设备列表必须保留", settings.contains("candidateRows = context.cardColumn()"))
+    }
+
+    @Test fun completedQuickSessionsExitBeforePublishingCancellationText() {
+        val page = source("tools/AdbInstallPage.kt")
+        val cancellation = page.substringAfter("private fun cancelQuickCarInstall(").substringBefore("private fun leaveQuickMode(")
+        val quietBranch = cancellation.substringAfter("if (!showCancellation)").substringBefore("quickCancelling = true")
+        assertTrue("终态必须先走安静释放分支", cancellation.contains("QuickCarInstallUiPolicy.shouldShowCancellation("))
+        assertTrue(quietBranch.contains("releaseQuickResources(coordinator, installer)"))
+        assertTrue(quietBranch.contains("after?.invoke()"))
+        assertTrue(quietBranch.contains("return"))
+        assertFalse(quietBranch.contains("正在取消"))
+        assertFalse(quietBranch.contains("QuickCarInstallStage.Cancelled"))
+    }
+
+    @Test fun localBackendPanelIsMountedOnDemandWithoutProbingFromQuickEntry() {
+        val page = source("tools/AdbInstallPage.kt")
+        val settings = page.substringAfter("private fun buildSettingsPane(").substringBefore("private fun buildStatusPane(")
+        val controls = page.substringAfter("private fun updateControls(").substringBefore("private fun setControlTreeEnabled(")
+        assertTrue(settings.contains("backendStatusPanel = if (localDestination) PrivilegeBackendStatusPanel(activity) else null"))
+        assertTrue(controls.contains("if (localDestination && backendStatusPanel == null)"))
+        assertTrue(controls.contains("localSectionContainer?.addView(backendStatusPanel, 0)"))
+        val init = page.substringAfter("    init {").substringBefore("override fun refreshLayout()")
+        assertTrue(init.contains("if (quickCarInstallSource != null) {\n            localDestination = false"))
+        assertTrue(init.contains("if (localDestination) {\n            probeLocalAdb(autoTriggered = true)"))
+    }
+
+    private fun source(name: String): String = File("src/main/java/dev/deepal/toolbox", name).readText().replace("\r\n", "\n")
 }

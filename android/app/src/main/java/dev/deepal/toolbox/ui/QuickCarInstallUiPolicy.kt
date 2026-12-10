@@ -17,6 +17,21 @@ data class QuickCarInstallUiState(
 
 /** 只把已知状态转换为界面文案，不直接展示底层异常、路径或调试协议文本。 */
 object QuickCarInstallUiPolicy {
+    fun resolveQuickBadge(stage: QuickCarInstallStage?, cancelling: Boolean): String = when {
+        cancelling -> "取消中"
+        stage == null -> "准备中"
+        stage is QuickCarInstallStage.MultipleCandidates -> "等待选车机"
+        stage is QuickCarInstallStage.AwaitingCarAuth -> "等待车机允许"
+        stage is QuickCarInstallStage.PasswordRequired -> "需要密码"
+        stage is QuickCarInstallStage.Succeeded -> "已完成"
+        stage is QuickCarInstallStage.Cancelled -> "已取消"
+        !resolve(stage).busy -> "未完成"
+        else -> "进行中"
+    }
+
+    fun shouldShowCancellation(stage: QuickCarInstallStage?, hasActiveTask: Boolean): Boolean =
+        hasActiveTask && (stage == null || resolve(stage).busy)
+
     fun resolve(stage: QuickCarInstallStage): QuickCarInstallUiState = when (stage) {
         QuickCarInstallStage.CheckingPrerequisites -> QuickCarInstallUiState("1 / 4 · 正在检查网络与本机工具箱安装包…")
         is QuickCarInstallStage.Scanning -> {

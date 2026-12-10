@@ -27,6 +27,7 @@ import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.BuildConfig
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.AdbDiscoveryProgress
 import dev.deepal.toolbox.adb.AdbEndpoint
 import dev.deepal.toolbox.adb.AdbGateway
@@ -78,6 +79,7 @@ import dev.deepal.toolbox.ui.cappedScroll
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.circularProgress
+import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
@@ -149,6 +151,11 @@ class AdbInstallPage(
     private var connectionModeGroup: MaterialButtonToggleGroup? = null
     private var backendStatusPanel: View? = null
     private var quickInstallButton: MaterialButton? = null
+    private var quickCardHost: MaterialCardView? = null
+    private var quickBadge: MaterialTextView? = null
+    private var quickStatus: MaterialTextView? = null
+    private var quickProgress: LinearProgressIndicator? = null
+    private var quickCancel: MaterialButton? = null
     private var quickActions: LinearLayout? = null
     private var quickSpinner: CircularProgressIndicator? = null
     private var selectedApk: Uri? = null
@@ -257,6 +264,37 @@ class AdbInstallPage(
         val context = activity.uiContext
         focusPaneRoot = focus
 
+        val quickCard = context.addPaneCard(focus, null)
+        quickCardHost = quickCard.paneCardHost().apply {
+            setCardBackgroundColor(context.colorOf(R.color.deepal_primary_container))
+            visibility = if (quickMode) View.VISIBLE else View.GONE
+        }
+        quickBadge = context.statusBadge(QuickCarInstallUiPolicy.resolveQuickBadge(quickStage, quickCancelling), BadgeTone.ACTIVE)
+        context.addCardHeader(quickCard, "一键推送到深蓝 L06 车机", quickBadge, titleAppearance = TextStyles.TitleMedium)
+        val quickStatusRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        quickSpinner = context.circularProgress(24f, 3f)
+        quickStatusRow.addView(quickSpinner, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = context.dp(12f) })
+        quickStatus = context.text(statusText, TextStyles.BodyMedium, TextTone.PRIMARY).apply {
+            setTextColor(context.colorOf(R.color.deepal_on_primary_container))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        // allow-two-column: 快捷状态圆环与阶段文案同行排布，不是双列面板
+        quickStatusRow.addView(quickStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        context.addCardInset(quickCard, quickStatusRow)
+        quickProgress = context.progress().apply {
+            showAnimationBehavior = LinearProgressIndicator.SHOW_NONE
+            hideAnimationBehavior = LinearProgressIndicator.HIDE_NONE
+        }
+        context.addCardInset(quickCard, quickProgress!!)
+        quickCancel = context.button("取消操作", style = ButtonStyle.OUTLINED) { cancelQuickCarInstall() }
+        context.addCardInset(quickCard, quickCancel!!)
+        quickActions = context.cardColumn()
+        context.addCardInset(quickCard, quickActions!!)
 
         val destinationCard = context.addPaneCard(focus, "安装方式")
         val destGroup = context.segmentedGroup(
@@ -509,8 +547,6 @@ class AdbInstallPage(
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         context.addSpace(installSection, 14)
-        quickSpinner = context.circularProgress(24f, 3f)
-        installSection.addView(quickSpinner)
         status = context.text(statusText, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -527,9 +563,6 @@ class AdbInstallPage(
             cancel,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        quickActions = context.cardColumn()
-        context.addCardInset(installSection, quickActions!!)
-
         noticeContainer = context.cardColumn()
         supporting.addView(
             noticeContainer!!,
@@ -729,15 +762,33 @@ class AdbInstallPage(
     /** 使旧回调先失效，再在后台完成可能 join 的取消和连接释放。 */
     private fun cancelQuickCarInstall(after: (() -> Unit)? = null) {
         if (quickCancelling || disposed) return
+        val showCancellation = QuickCarInstallUiPolicy.shouldShowCancellation(
+            quickStage, hasActiveTask = quickCoordinator != null || quickInstaller != null
+        )
         val runToken = ++quickRunGeneration
         val coordinator = quickCoordinator
         val installer = quickInstaller
         quickCoordinator = null
         quickInstaller = null
-        quickCancelling = true
         quickCommandPending = false
-        isBusy = true
         dismissQuickPasswordDialog()
+        if (!showCancellation) {
+            isBusy = false
+            val releaseDetail = "source=${quickSource.name} quiet=true"
+            ToolboxDiagnostics.event("quick_car_install", "release", DiagnosticResult.START, releaseDetail)
+            AdbUpdateCancellation.cancel(AdbUpdateCancellationPort {
+                releaseQuickResources(coordinator, installer)
+                ToolboxDiagnostics.event("quick_car_install", "release", DiagnosticResult.SUCCESS, releaseDetail)
+            }) { }
+            after?.invoke()
+            if (after == null) {
+                if (quickStage?.let { QuickCarInstallUiPolicy.resolve(it).busy } == true) leaveQuickMode()
+                else updateControls()
+            }
+            return
+        }
+        quickCancelling = true
+        isBusy = true
         statusText = "正在取消一键任务并关闭车机连接，请稍候…"
         rebuildQuickActions()
         updateControls()
@@ -1733,6 +1784,8 @@ class AdbInstallPage(
     private fun updateControls() {
         if (disposed) return
         val adb = AdbGateway.state(activity)
+        quickCardHost?.visibility = if (quickMode) View.VISIBLE else View.GONE
+        supportingInstallSection?.visibility = if (quickMode) View.GONE else View.VISIBLE
 
         val targetLocalSectionVis = if (localDestination) View.VISIBLE else View.GONE
         val targetConnectionCardVis = if (!localDestination) View.VISIBLE else View.GONE
@@ -1821,8 +1874,8 @@ class AdbInstallPage(
             searchButton?.requestLayout()
         }
         searchButton?.isEnabled = !quickCancelling && (isSearching || !isBusy)
-        val quickScanning = quickMode && (quickStage is QuickCarInstallStage.CheckingPrerequisites || quickStage is QuickCarInstallStage.Scanning)
-        searchSpinner?.visibility = if (isSearching || (quickScanning && !quickCancelling)) View.VISIBLE else View.GONE
+        searchSpinner?.visibility = if (isSearching && !quickMode) View.VISIBLE else View.GONE
+        searchStateText?.visibility = if (quickMode) View.GONE else View.VISIBLE
         searchStateText?.text = searchPhaseLabel
         searchStateText?.setTextAppearance(if (quickMode && quickStage is QuickCarInstallStage.MultipleCandidates) TextStyles.TitleMedium else TextStyles.BodyMedium)
 
@@ -1859,15 +1912,23 @@ class AdbInstallPage(
         disconnectButton?.isEnabled = !isBusy && !quickMode && connectedEndpoint != null
 
         status?.setTextAnimated(statusText)
+        quickStatus?.setTextAnimated(statusText)
         val emphasized = quickMode && (quickStage is QuickCarInstallStage.AwaitingCarAuth || quickStage is QuickCarInstallStage.Succeeded)
-        status?.setTextAppearance(if (emphasized) TextStyles.TitleMedium else TextStyles.BodyMedium)
-        status?.typeface = if (emphasized) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        quickStatus?.setTextAppearance(if (emphasized) TextStyles.TitleMedium else TextStyles.BodyMedium)
+        quickStatus?.typeface = if (emphasized) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        val quickTone = when {
+            quickCancelling -> BadgeTone.ACTIVE
+            quickStage is QuickCarInstallStage.Succeeded -> BadgeTone.SUCCESS
+            quickStage?.let { !QuickCarInstallUiPolicy.resolve(it).busy } == true -> BadgeTone.WARNING
+            else -> BadgeTone.ACTIVE
+        }
+        quickBadge?.updateBadge(QuickCarInstallUiPolicy.resolveQuickBadge(quickStage, quickCancelling), quickTone)
         install?.text = if (localDestination) "安装到本机" else "安装到已选设备"
         install?.visibility = if (quickMode) View.GONE else View.VISIBLE
         install?.isEnabled = !isBusy && selectedApk != null &&
             (localDestination || (selectedEndpoint != null && connectedEndpoint == selectedEndpoint))
 
-        val targetBusyVis = if (isBusy) View.VISIBLE else View.GONE
+        val targetBusyVis = if (isBusy && !quickMode) View.VISIBLE else View.GONE
         val busyVisibilityChanged = (progress != null && progress?.visibility != targetBusyVis) ||
             (cancel != null && cancel?.visibility != targetBusyVis)
         if (busyVisibilityChanged) {
@@ -1875,11 +1936,11 @@ class AdbInstallPage(
         }
         val quickUi = quickStage?.takeIf { quickMode }?.let(QuickCarInstallUiPolicy::resolve)
         val progressMode = if (quickCancelling) QuickCarProgressMode.INDETERMINATE else quickUi?.progressMode
-        quickSpinner?.visibility = if (quickMode && isBusy && !quickScanning &&
-            progressMode != QuickCarProgressMode.HIDDEN) View.VISIBLE else View.GONE
-        progress?.let { bar ->
-            val show = if (quickMode) progressMode != QuickCarProgressMode.HIDDEN else isBusy
-            val indeterminate = if (quickMode) progressMode != QuickCarProgressMode.DETERMINATE else true
+        quickSpinner?.visibility = if (quickMode && isBusy &&
+            progressMode == QuickCarProgressMode.INDETERMINATE) View.VISIBLE else View.GONE
+        quickProgress?.let { bar ->
+            val show = quickMode && isBusy && progressMode != QuickCarProgressMode.HIDDEN
+            val indeterminate = progressMode != QuickCarProgressMode.DETERMINATE
             if (bar.isIndeterminate != indeterminate) {
                 bar.visibility = View.GONE
                 bar.isIndeterminate = indeterminate
@@ -1887,9 +1948,11 @@ class AdbInstallPage(
             if (!indeterminate) bar.setProgressCompat(quickUi?.percent ?: 0, true)
             bar.visibility = if (show) View.VISIBLE else View.GONE
         }
+        progress?.visibility = targetBusyVis
         cancel?.visibility = targetBusyVis
-        cancel?.isEnabled = !quickCancelling
-        cancel?.text = if (quickCancelling) "正在取消…" else "取消操作"
+        quickCancel?.visibility = if (quickMode && isBusy) View.VISIBLE else View.GONE
+        quickCancel?.isEnabled = !quickCancelling
+        quickCancel?.text = if (quickCancelling) "正在取消…" else "取消操作"
     }
 
     private fun setControlTreeEnabled(view: View?, enabled: Boolean) {
