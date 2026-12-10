@@ -2,7 +2,7 @@
 
 深蓝L06工具箱是专为深蓝 L06 车机打造的原生实用工具箱，采用 Kotlin 与原生 Android Material 3 组件开发，运行轻量、流畅。专注于解决车机大屏上第三方应用的比例适配、横竖屏兼容、HUD 抬头显示歌词与氛围灯联动以及本地/无线应用安装等日常痛点。
 
-- **本实验分支版本**：Android `2.0.0-alpha.2 / versionCode 79`（APK 内 DPI 组件 `0.3.3`）
+- **实验版本**：Android `2.0.0-alpha.2 / versionCode 79`（APK 内 DPI 组件 `0.3.3`）
 - **最新稳定版本**：[v1.4.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v1.4.0)
 - **开源协议**：[GNU GPL-3.0](LICENSE)
 
@@ -11,7 +11,7 @@
 ## 下载与安装
 
 - **稳定版下载**：前往 [最新稳定 Release](https://github.com/yukiryo/deepal-toolbox/releases/latest) 下载正式安装包。
-- **实验版下载**：从 [GitHub Releases](https://github.com/yukiryo/deepal-toolbox/releases) 中标记为 **Pre-release** 的版本手动下载安装；本分支使用方法与限制见 [alpha.2 试用指南](PRERELEASE.md)。应用内更新检查继续使用稳定渠道。
+- **实验版下载**：从 [GitHub Releases](https://github.com/yukiryo/deepal-toolbox/releases) 中标记为 **Pre-release** 的版本手动下载安装；使用方法与限制见 [alpha.2 试用指南](PRERELEASE.md)。应用内更新检查继续使用稳定渠道。
 - **升级覆盖安装**：新旧正式版均使用同一签名发布，直接在车机覆盖安装即可保留全部配置。
 - **全局执行方式**：在「关于」页直接选择「本机 ADB（推荐）」或「Shizuku」，默认使用本机 ADB。自动缩放、强制横屏、本机安装与更新、媒体卡片安装和开机恢复统一跟随所选方式，各工具页不再单独切换，也不会在两种方式之间静默回退；「其他设备（ADB）」独立配置。
 
@@ -36,7 +36,7 @@
 ### 3. 强制锁定横屏
 解决部分第三方应用在车机横屏下出现显示方向颠倒、左右黑边或强行竖屏的问题（需 Android 14 及以上和已就绪的所选执行方式）。
 - **系统级按应用覆写**：通过所选执行方式按所选应用逐包下发 Android 14 系统级方向与窗口缩放兼容规则，不修改系统全局方向或显示设置，也不强杀目标应用。
-- **零后台常驻与精准台账还原**：规则写入后由系统持久化生效，无需前台常驻服务；停用、移出列表或卸载应用后自动逐项精准还原，并在开机后等待所选执行方式就绪自动校对与清理未完成项。
+- **零后台常驻与设置还原**：规则写入后由系统保存，无需前台常驻服务；停用、移出列表或卸载应用后自动逐项恢复原有设置，并在开机后等待所选执行方式就绪处理未完成项。
 
 ### 4. 修改 APK（分屏兼容 / 应用内 DPI）
 在车机本地对第三方安装包进行针对性适配修改。
@@ -71,7 +71,7 @@
 - **遇到问题如何反馈？**
   请进入 **「关于 → 诊断与反馈 → 导出诊断日志」** 生成已自动脱敏的日志，并附带车机版本与复现步骤前往 [GitHub Issues](https://github.com/yukiryo/deepal-toolbox/issues) 提交反馈。
 - **找不到详细操作指引？**
-  稳定版操作参阅 [稳定版使用说明](outputs/深蓝L06工具箱-使用说明.md)；本实验分支的执行方式、安装与回退限制参阅 [alpha.2 试用指南](PRERELEASE.md)。
+  稳定版操作参阅 [稳定版使用说明](outputs/深蓝L06工具箱-使用说明.md)；实验版本的执行方式、安装与回退限制参阅 [alpha.2 试用指南](PRERELEASE.md)。
 
 ---
 
@@ -126,4 +126,4 @@ cd android
 ```
 
 ### 包内预置资产透明说明
-为确保开箱即用与完整可验证，仓库 `android/app/src/main/assets/` 包含自研本地改造运行时 `runtime.dex`（及校验 `runtime.sha256`）与媒体卡片占位桥模板 `bridge/template.apk`（及校验 `template.sha256`、`slots.json`），所有构建产物均经过 `scripts/verify-android.ps1` 校验包名、权限与摘要一致性；详细来源与第三方许可边界请参阅 [`THIRD_PARTY_NOTICES/README.md`](THIRD_PARTY_NOTICES/README.md)。
+仓库 `android/app/src/main/assets/` 包含自研本地改造运行时 `runtime.dex`（及校验文件 `runtime.sha256`）与媒体卡片占位桥模板 `bridge/template.apk`（及校验文件 `template.sha256`、槽位信息 `slots.json`）；详细来源与第三方许可请参阅 [`THIRD_PARTY_NOTICES/README.md`](THIRD_PARTY_NOTICES/README.md)。
