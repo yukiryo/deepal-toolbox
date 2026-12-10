@@ -229,7 +229,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             listOf(
                 "仅对所选应用逐包写入 5 项 Android 14 系统级横屏兼容覆写，不修改系统全局方向或显示设置。",
                 "写入后由系统持久化生效，无需后台常驻服务；不强杀目标应用，若已在后台运行请手动关闭后重开。",
-                "停用、移除应用或卸载后自动逐项精准还原；若本机 ADB 暂未就绪，将在下次就绪后自动补还。"
+                "停用、移除应用或卸载后自动逐项精准还原；若所选执行方式暂未就绪，将在下次就绪后自动补还。"
             )
         )
     }
@@ -768,7 +768,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             }
         )
         pendingResetRows.addView(
-            context.text("待精准还原应用（已移除/停用，等待本机 ADB 清理）：", TextStyles.BodySmall, TextTone.ERROR)
+            context.text("待精准还原应用（已移除/停用，等待所选执行方式恢复）：", TextStyles.BodySmall, TextTone.ERROR)
         )
         pendingEntries.forEach { entry ->
             val rb = readbacks[entry.packageName]

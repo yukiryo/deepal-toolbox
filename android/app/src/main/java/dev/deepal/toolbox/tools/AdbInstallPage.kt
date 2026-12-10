@@ -536,7 +536,9 @@ class AdbInstallPage(
         val lines = when {
             localDestination -> listOf(
                 "使用「关于」页全局选择的执行方式安装；只有尚未提交时才可使用系统安装界面。",
-                "遇车机调试密码时先自动使用内置默认值，仅被车机拒绝时再弹窗手输。",
+                if (PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB)
+                    "遇车机调试密码时先自动使用内置默认值，仅被车机拒绝时再弹窗手输。"
+                else "Shizuku 需要已启动并授权；可在当前页打开 Shizuku 或主动申请授权。",
                 "支持先在「修改 APK」页调整分屏或内嵌 DPI 后再直接跳转到本页安装。"
             )
             modeCompatible -> listOf(

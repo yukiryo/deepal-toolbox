@@ -11,6 +11,8 @@ import dev.deepal.toolbox.privilege.PrivilegeSwitchJournal
 import dev.deepal.toolbox.privilege.PrivilegeSwitchRecovery
 import dev.deepal.toolbox.privilege.PrivilegeSwitchRecord
 import dev.deepal.toolbox.privilege.PrivilegeSwitchStatus
+import dev.deepal.toolbox.privilege.PrivilegeDiagnostics
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -71,7 +73,8 @@ class AutoScaleHandoverTest {
 
     private class Harness(
         initial: PrivilegeSession = PrivilegeSession(PrivilegeBackend.SHIZUKU, 4L),
-        val port: FakePort = FakePort()
+        val port: FakePort = FakePort(),
+        diagnostics: PrivilegeDiagnostics = PrivilegeDiagnostics.DEFAULT
     ) {
         val store = MemoryPreferences()
         val journal = PrivilegeSwitchJournal(store.prefs)
@@ -86,6 +89,7 @@ class AutoScaleHandoverTest {
                 if (choiceSaves) savedChoices += backend
                 choiceSaves
             },
+            diagnostics = diagnostics,
             restoreTimeoutMs = 50L,
             exitTimeoutMs = 50L
         )
@@ -190,6 +194,29 @@ class AutoScaleHandoverTest {
         h.store.values["entry"] = org.json.JSONObject(raw).apply { remove("bootCount"); remove("oldExecutionUid"); remove("reconnect") }.toString()
         assertEquals(-1, h.journal.read().record!!.bootCount)
         assertEquals(AutoScaleSwitchStatus.PAUSED, h.handover.recover())
+    }
+
+    @Test fun realOfflineAndRebootRecoveryEventsExportWithoutRawInstanceMetadata() {
+        val directory = java.nio.file.Files.createTempDirectory("recovery-export").toFile()
+        try {
+            val log = java.io.File(directory, "events.current.txt")
+            val diagnostics = PrivilegeDiagnostics { stage, result, detail, error ->
+                log.appendText(ToolboxDiagnostics.formatEventLine("privilege", stage, result, detail, error)!!)
+            }
+            val h = Harness(port = FakePort(state = AutoScaleOldInstanceState.UNKNOWN), diagnostics = diagnostics)
+            h.port.currentBootCount = 9
+            val rawIdentity = "private-boot-value|SHIZUKU|2000|123456"
+            h.port.identity = PrivilegeSwitchJournal.instanceId(rawIdentity)
+            assertEquals(AutoScaleSwitchStatus.OFFLINE_SAVED_PAUSED, h.handover.switchTo(PrivilegeBackend.LOCAL_ADB))
+            h.port.currentBootCount = 10
+            assertEquals(AutoScaleSwitchStatus.RECOVERED, h.handover.recover())
+            val report = ToolboxDiagnostics.readReportContent(directory, "version=2.0.0-alpha.2\n")
+            listOf("switch_paused", "recover_boot_changed", "recover_completed", "old=SHIZUKU", "target=LOCAL_ADB").forEach {
+                assertTrue("导出遗漏恢复事件 $it", report.contains(it))
+            }
+            assertFalse(report.contains(rawIdentity))
+            assertFalse(report.contains("private-boot-value"))
+        } finally { directory.deleteRecursively() }
     }
 
     @Test

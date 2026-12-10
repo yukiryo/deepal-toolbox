@@ -128,7 +128,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
     }
 
     private fun requestSwitch(target: PrivilegeBackend) {
-        if (switching || PrivilegeRuntime.operationState != PrivilegeOperationState.IDLE || target == displayBackend) {
+        if (switching || recovering || PrivilegeRuntime.operationState != PrivilegeOperationState.IDLE || target == displayBackend) {
             render()
             return
         }
@@ -169,7 +169,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
             selected = displayBackend,
             localAdb = availabilities[PrivilegeBackend.LOCAL_ADB] ?: PrivilegeAvailability.NOT_CONNECTED,
             shizuku = availabilities[PrivilegeBackend.SHIZUKU] ?: PrivilegeAvailability.NOT_INSTALLED,
-            switching = switching,
+            switching = switching || recovering,
             operationState = operationState
         )
         rendering = true
@@ -180,7 +180,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
             radio.isEnabled = option.enabled
         }
         rendering = false
-        progress.visibility = if (switching || operationState == PrivilegeOperationState.SWITCHING) VISIBLE else GONE
+        progress.visibility = if (switching || recovering || operationState == PrivilegeOperationState.SWITCHING) VISIBLE else GONE
         val stateMessage = current?.takeIf { it.backend == displayBackend }?.message ?: when (displayBackend) {
             PrivilegeBackend.LOCAL_ADB -> "本机 ADB 未就绪时，可在下方配置端口或无线调试。"
             PrivilegeBackend.SHIZUKU -> "Shizuku 不可用时，可在下方启动、安装或授权。"
