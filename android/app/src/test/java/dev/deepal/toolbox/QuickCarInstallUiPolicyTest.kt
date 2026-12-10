@@ -205,6 +205,7 @@ class QuickCarInstallUiPolicyTest {
         }
         assertTrue(controls.contains("quickCardHost?.visibility = if (quickMode) View.VISIBLE else View.GONE"))
         assertTrue(controls.contains("supportingInstallSection?.visibility = if (quickMode) View.GONE else View.VISIBLE"))
+        assertTrue("隐藏顶部快捷卡不能改变手动页的首卡间距", controls.contains("val gap = if (quickMode) activity.uiContext.dp(PanePolicy.GAP_DP) else 0"))
         assertTrue("候选设备列表必须保留", settings.contains("candidateRows = context.cardColumn()"))
     }
 

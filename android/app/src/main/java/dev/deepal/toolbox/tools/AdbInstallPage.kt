@@ -93,6 +93,7 @@ import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.twoPanePageRoot
 import dev.deepal.toolbox.ui.updateBadge
+import dev.deepal.toolbox.ui.layout.PanePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -151,6 +152,7 @@ class AdbInstallPage(
     private var connectionModeGroup: MaterialButtonToggleGroup? = null
     private var backendStatusPanel: View? = null
     private var quickInstallButton: MaterialButton? = null
+    private var destinationCardHost: MaterialCardView? = null
     private var quickCardHost: MaterialCardView? = null
     private var quickBadge: MaterialTextView? = null
     private var quickStatus: MaterialTextView? = null
@@ -297,6 +299,7 @@ class AdbInstallPage(
         context.addCardInset(quickCard, quickActions!!)
 
         val destinationCard = context.addPaneCard(focus, "安装方式")
+        destinationCardHost = destinationCard.paneCardHost()
         val destGroup = context.segmentedGroup(
             listOf("本机安装", "其他设备（ADB）"),
             if (localDestination) 0 else 1
@@ -563,6 +566,7 @@ class AdbInstallPage(
             cancel,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
+        context.addSpace(installSection, 12)
         noticeContainer = context.cardColumn()
         supporting.addView(
             noticeContainer!!,
@@ -1786,6 +1790,14 @@ class AdbInstallPage(
         val adb = AdbGateway.state(activity)
         quickCardHost?.visibility = if (quickMode) View.VISIBLE else View.GONE
         supportingInstallSection?.visibility = if (quickMode) View.GONE else View.VISIBLE
+        destinationCardHost?.let { card ->
+            val params = card.layoutParams as LinearLayout.LayoutParams
+            val gap = if (quickMode) activity.uiContext.dp(PanePolicy.GAP_DP) else 0
+            if (params.topMargin != gap) {
+                params.topMargin = gap
+                card.layoutParams = params
+            }
+        }
 
         val targetLocalSectionVis = if (localDestination) View.VISIBLE else View.GONE
         val targetConnectionCardVis = if (!localDestination) View.VISIBLE else View.GONE
