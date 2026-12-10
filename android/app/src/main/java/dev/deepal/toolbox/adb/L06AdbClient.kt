@@ -198,7 +198,9 @@ internal class L06AdbClient(
     private val selected: () -> Boolean,
     private val currentSession: () -> Long,
     private val localBindAddress: InetAddress? = null,
-    private val connectTimeoutMs: Int = 8_000
+    private val connectTimeoutMs: Int = 8_000,
+    private val authConfirmTimeoutMs: Int = 60_000,
+    private val onAwaitingDeviceAuth: (() -> Unit)? = null
 ) : AutoCloseable {
     private val socket = Socket()
     private lateinit var input: DataInputStream
@@ -242,6 +244,7 @@ internal class L06AdbClient(
     }
 
     private fun connectSocket() {
+        check(!closed && selected() && sessionId == currentSession()) { "设备连接已取消，未发起授权。" }
         require(endpoint.kind == AdbServiceKind.LEGACY) { "L06 兼容模式只支持传统 ADB 连接服务。" }
         val address = AdbNetworkPolicy.numericAddress(endpoint.host, endpoint.interfaceIndex)
         socket.tcpNoDelay = true
@@ -259,6 +262,7 @@ internal class L06AdbClient(
             val frame = nextFrame()
             when (frame.command) {
                 AdbWireCodec.CNXN -> {
+                    socket.soTimeout = 15_000
                     require(frame.arg1 > 0) { "设备公布的 ADB 帧上限无效。" }
                     peerMaxData = AdbWireCodec.maxFramePayload(frame.arg1)
                     check(selected() && sessionId == currentSession()) { "设备连接已过期，旧会话已关闭。" }
@@ -268,6 +272,10 @@ internal class L06AdbClient(
                 AdbWireCodec.STLS -> throw IllegalStateException("设备要求标准 ADB 无线配对，请使用标准 ADB 模式。")
                 AdbWireCodec.AUTH -> {
                     require(frame.arg0 == 1 && frame.payload.size == 20) { "设备 ADB 授权请求无效。" }
+                    if (authStep == 1) {
+                        onAwaitingDeviceAuth?.invoke()
+                        socket.soTimeout = authConfirmTimeoutMs
+                    }
                     val (type, payload) = if (authStep == 0) 2 to identity.sign(frame.payload) else 3 to identity.publicPayload()
                     writeFrame(AdbWireCodec.AUTH, type, 0, payload)
                     authStep++
@@ -838,12 +846,12 @@ internal class L06AdbClient(
         if (closed) return
         closed = true
         connected = false
+        runCatching { socket.close() }
         pendingVerificationChannel = null
         pendingVerificationPromptObserved = false
         authorizedShellChannel = null
         pendingPayloads.clear()
         acknowledgedChannels.clear()
         closedChannels.clear()
-        runCatching { socket.close() }
     }
 }

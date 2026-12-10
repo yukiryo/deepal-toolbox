@@ -27,6 +27,65 @@ import org.junit.Test
 
 class L06AdbClientProtocolTest {
     @Test
+    fun publicKeyNotifiesBeforeSendingAndUsesTheConfirmationTimeout() {
+        val notified = AtomicBoolean(false)
+        FakeDevice(holdAuthorization = true, onPublicKeyReceived = { assertTrue(notified.get()) }).use { device ->
+            withClient(device, authConfirmTimeoutMs = 180, onAwaitingDeviceAuth = { notified.set(true) }) { client, _ ->
+                val started = System.nanoTime()
+                try {
+                    client.connect(1)
+                    throw AssertionError("An unconfirmed host key must time out.")
+                } catch (_: java.net.SocketTimeoutException) { }
+                val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                assertTrue(notified.get())
+                assertTrue(device.publicKeyReceived.await(1, TimeUnit.SECONDS))
+                assertTrue("Confirmation timeout was not applied: ${elapsed}ms", elapsed in 100..2_000)
+                assertTrue(clientSocket(client).isClosed)
+            }
+        }
+    }
+
+    @Test
+    fun confirmedHostRestoresTheRegularSocketTimeout() {
+        FakeDevice().use { device ->
+            var notifications = 0
+            withClient(device, authConfirmTimeoutMs = 250, onAwaitingDeviceAuth = { notifications++ }) { client, _ ->
+                client.connect(1)
+                assertEquals(1, notifications)
+                assertEquals(15_000, clientSocket(client).soTimeout)
+            }
+        }
+    }
+
+    @Test
+    fun cancellingWhileWaitingForHostConfirmationInterruptsTheSocketRead() {
+        FakeDevice(holdAuthorization = true).use { device ->
+            withClient(device, authConfirmTimeoutMs = 60_000) { client, _ ->
+                val failure = AtomicReference<Throwable?>()
+                val worker = Thread {
+                    try { client.connect(1) } catch (error: Throwable) { failure.set(error) }
+                }.apply { start() }
+                try {
+                    assertTrue(device.publicKeyReceived.await(3, TimeUnit.SECONDS))
+                    val started = System.nanoTime()
+                    client.cancelInstall()
+                    worker.join(1_000)
+                    assertFalse(worker.isAlive)
+                    assertTrue(failure.get() is java.io.IOException)
+                    assertTrue(clientSocket(client).isClosed)
+                    assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 1_000)
+                } finally {
+                    client.close()
+                    worker.join(1_000)
+                }
+            }
+        }
+    }
+
+    private fun clientSocket(client: L06AdbClient): Socket =
+        L06AdbClient::class.java.getDeclaredField("socket").apply { isAccessible = true }.get(client) as Socket
+
+    @Test
     fun authTokenRequiresRawSha1DigestSignatureAndValidAndroidPublicKeyBeforeShell() {
         FakeDevice().use { device ->
             withClient(device) { client, apk ->
@@ -330,6 +389,8 @@ class L06AdbClientProtocolTest {
     private fun withClient(
         device: FakeDevice,
         currentSession: () -> Long = { 1L },
+        authConfirmTimeoutMs: Int = 60_000,
+        onAwaitingDeviceAuth: (() -> Unit)? = null,
         action: (L06AdbClient, File) -> Unit
     ) {
         val directory = Files.createTempDirectory("l06-adb-protocol-").toFile()
@@ -341,7 +402,8 @@ class L06AdbClientProtocolTest {
         ) as RSAPublicKey
         val client = L06AdbClient(
             AdbEndpoint("127.0.0.1", device.port), null, keys,
-            selected = { true }, currentSession = currentSession
+            selected = { true }, currentSession = currentSession,
+            authConfirmTimeoutMs = authConfirmTimeoutMs, onAwaitingDeviceAuth = onAwaitingDeviceAuth
         )
         try {
             action(client, apk)
@@ -352,7 +414,7 @@ class L06AdbClientProtocolTest {
         }
     }
 
-    private class FakeDevice(
+    internal class FakeDevice(
         private val expectedVerification: CharArray? = null,
         private val rejectVerification: Boolean = false,
         private val delayedPrompt: Boolean = false,
@@ -362,6 +424,10 @@ class L06AdbClientProtocolTest {
         private val blockOnFirstSyncWrite: Boolean = false,
         private val promptDelayMs: Long = 0L,
         private val noPassword: Boolean = false,
+        private val holdAuthorization: Boolean = false,
+        private val onPublicKeyReceived: (() -> Unit)? = null,
+        private val rejectFirstVerification: Boolean = false,
+        private val blockOnRelaunch: Boolean = false,
     ) : AutoCloseable {
         private val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val port = listener.localPort
@@ -371,6 +437,12 @@ class L06AdbClientProtocolTest {
         val syncWriteEntered = CountDownLatch(1)
         val releaseSyncWrite = CountDownLatch(1)
         val protocolFailed = AtomicBoolean(false)
+        val publicKeyReceived = CountDownLatch(1)
+        val confirmAuthorization = CountDownLatch(1)
+        val relaunchEntered = CountDownLatch(1)
+        val releaseRelaunch = CountDownLatch(1)
+        val verificationAttempts = CopyOnWriteArrayList<Boolean>()
+        val installCommands = CopyOnWriteArrayList<String>()
         lateinit var expectedPublicKey: RSAPublicKey
         @Volatile var signatureVerified = false
         @Volatile var publicKeyVerified = false
@@ -456,6 +528,7 @@ class L06AdbClientProtocolTest {
                     send(AdbWireCodec.AUTH, 1, 0, token)
                 }
                 3 -> {
+                    onPublicKeyReceived?.invoke()
                     check(signatureVerified)
                     val text = frame.payload.toString(Charsets.US_ASCII)
                     val bytes = Base64.getDecoder().decode(text.substringBefore(' '))
@@ -471,6 +544,9 @@ class L06AdbClientProtocolTest {
                     check(BigInteger(1, rrBytes.reversedArray()) == BigInteger.ONE.shiftLeft(4096).mod(modulus))
                     check(fields.int == expectedPublicKey.publicExponent.toInt())
                     publicKeyVerified = true
+                    publicKeyReceived.countDown()
+                    if (holdAuthorization && !confirmAuthorization.await(5, TimeUnit.SECONDS)) return
+                    if (closed) return
                     hostAuthorized = true
                     authEvents += "public_key"
                     send(AdbWireCodec.CNXN, 0x01000000, peerMaxData, "device::\u0000".toByteArray())
@@ -529,12 +605,17 @@ class L06AdbClientProtocolTest {
             if (!authenticated && promptSent) {
                 events += "verification"
                 val supplied = bytes.toString(Charsets.UTF_8).trimEnd('\n').toCharArray()
-                val expected = expectedVerification?.copyOf() ?: L06DefaultVerification.forObservedPrompt(true)!!
+                val expected = if (rejectFirstVerification && verificationAttempts.isEmpty()) {
+                    L06DefaultVerification.forObservedPrompt(true)!!
+                } else expectedVerification?.copyOf() ?: L06DefaultVerification.forObservedPrompt(true)!!
                 verificationMatched = supplied.contentEquals(expected)
+                verificationAttempts += verificationMatched
                 supplied.fill('\u0000')
                 expected.fill('\u0000')
                 bytes.fill(0)
-                if (rejectVerification) write(channel, "password:\n".toByteArray())
+                if (rejectVerification || !verificationMatched || rejectFirstVerification && verificationAttempts.size == 1) {
+                    write(channel, "password:\n".toByteArray())
+                }
                 else {
                     authenticated = true
                     write(channel, "shell@device:/ $ \n".toByteArray())
@@ -551,7 +632,15 @@ class L06AdbClientProtocolTest {
                     return
                 }
                 val result = when {
-                    command.contains("pm install") -> { events += "install"; "Success\r\n" }
+                    command.contains("pm install") -> {
+                        installCommands += command
+                        events += "install"
+                        if (command.contains("am start -n")) {
+                            relaunchEntered.countDown()
+                            if (blockOnRelaunch) check(releaseRelaunch.await(5, TimeUnit.SECONDS))
+                        }
+                        "Success\r\n"
+                    }
                     command.startsWith("rm -f") -> { events += "cleanup"; "" }
                     else -> { events += "proof"; "" }
                 }
@@ -622,6 +711,8 @@ class L06AdbClientProtocolTest {
 
         override fun close() {
             closed = true
+            confirmAuthorization.countDown()
+            releaseRelaunch.countDown()
             socket?.close()
             listener.close()
             worker.join(2_000)
