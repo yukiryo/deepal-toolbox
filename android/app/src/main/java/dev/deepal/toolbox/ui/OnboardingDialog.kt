@@ -435,7 +435,7 @@ object OnboardingDialog {
             context.addSpace(stepContainer, 10)
 
             stepContainer.addView(
-                context.card(PrivilegeBackendChoicePanel(activity), CardStyle.OUTLINED),
+                context.card(PrivilegeBackendStatusPanel(activity), CardStyle.OUTLINED),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = context.dp(8f)
                 }

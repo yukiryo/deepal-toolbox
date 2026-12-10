@@ -26,7 +26,7 @@ import dev.deepal.toolbox.ui.AppPickerDialog
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.LocalAdbConfigDialog
-import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
+import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -137,7 +137,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
             title = "强制锁定横屏",
-            subtitle = "通过本机 ADB 为指定应用启用 Android 14 系统级横屏兼容，不改动系统全局方向，零后台常驻。",
+            subtitle = "通过全局所选执行方式为指定应用启用 Android 14 系统级横屏兼容，不改动系统全局方向，零后台常驻。",
             focusContent = { focus -> buildAppsPane(focus) },
             supportingContent = { supporting -> buildControlPane(supporting) }
         )
@@ -147,8 +147,6 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     /** 主窗格：已选应用列表、系统回读状态与待还原残留区（仅单层卡片，不套卡中卡）。 */
     private fun buildAppsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        val backendCard = context.addPaneCard(focus, "执行方式")
-        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
         val appsCard = context.addPaneCard(focus, "目标应用")
         listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
         context.addCardInset(appsCard, listHint)
@@ -170,13 +168,15 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     /** 支持窗格：本机 ADB 状态、横屏总开关、系统回读、全部还原与边界说明。 */
     private fun buildControlPane(supporting: LinearLayout) {
         val context = activity.uiContext
+        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
+        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
         adbChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
-        val adbSec = context.addSupportingSection(supporting, "本机 ADB 状态", adbChip)
+        val adbSec = context.addSupportingSection(supporting, "所选方式状态", adbChip)
         context.addSpace(adbSec, 12)
-        adbText = context.text("正在检测本机 ADB 服务状态。", TextStyles.BodyMedium, TextTone.SECONDARY)
+        adbText = context.text("正在检测所选执行方式状态。", TextStyles.BodyMedium, TextTone.SECONDARY)
         adbSec.addView(adbText)
         context.addSpace(adbSec, 12)
-        probeBtn = context.button("重新检测本机 ADB", style = ButtonStyle.TONAL) { reprobeLocalAdb() }
+        probeBtn = context.button("重新检测", style = ButtonStyle.TONAL) { reprobeLocalAdb() }
         adbSec.addView(
             probeBtn,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -337,7 +337,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun reprobeLocalAdb() {
-        runOperation("重新检测本机 ADB", "probe") {
+        runOperation("重新检测", "probe") {
             requirePlatform()
             val status = withContext(Dispatchers.IO) {
                 PrivilegeRuntime.state(activity.applicationContext).also {

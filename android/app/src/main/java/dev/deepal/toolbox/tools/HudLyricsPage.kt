@@ -28,7 +28,7 @@ import dev.deepal.toolbox.ui.PageRefreshSnapshot
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
+import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
 import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addListRow
@@ -137,8 +137,6 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     /** 主窗格：同步开关、歌词来源、歌词显示、主页媒体卡片与媒体读取权限（同页顺排）。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        val backendCard = context.addPaneCard(focus, "执行方式")
-        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
         val syncCard = context.addPaneCard(focus, "同步到 HUD")
         toggle = context.materialSwitch("", state.enabled) { value ->
             if (updating || disposed) return@materialSwitch
@@ -379,6 +377,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     /** 支持窗格：运行状态、正在播放、错误提示与匹配说明（无卡中卡）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
+        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
+        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
         statusChip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
         val main = context.addSupportingSection(supporting, "运行状态", statusChip)
         context.addSpace(main, 8)

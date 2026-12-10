@@ -23,7 +23,7 @@ import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
+import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
 import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addListRow
@@ -100,8 +100,6 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     /** 主窗格：后台与开机开关、将恢复的功能清单与后台权限。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        val backendCard = context.addPaneCard(focus, "执行方式")
-        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
         val protectCard = context.addPaneCard(focus, "后台与开机")
         backgroundToggle = context.materialSwitch("", backgroundEnabled) { value ->
             if (updating || disposed) return@materialSwitch
@@ -175,6 +173,8 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     /** 支持窗格：本机 ADB 同步状态、最近恢复记录与运行边界说明（无嵌套卡片）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
+        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
+        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
         val adbSec = context.addSupportingSection(supporting, "所选执行方式开机恢复")
         context.addSpace(adbSec, 12)
         localAdbStatusText = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {

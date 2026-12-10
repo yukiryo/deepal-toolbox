@@ -54,7 +54,7 @@ data class PrivilegeBackendOption(
 
 enum class PrivilegeBackendAction { NONE, CONFIGURE_ADB, INSTALL_SHIZUKU, START_SHIZUKU, AUTHORIZE_SHIZUKU }
 
-/** 七个入口共享的展示策略。 */
+/** 关于页全局选择和各页状态动作共用的展示策略。 */
 object PrivilegeBackendChoicePolicy {
     fun options(
         selected: PrivilegeBackend,

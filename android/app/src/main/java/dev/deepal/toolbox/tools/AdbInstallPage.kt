@@ -46,7 +46,7 @@ import dev.deepal.toolbox.ui.LocalAdbConfigDialog
 import dev.deepal.toolbox.privilege.PrivilegeBackend
 import dev.deepal.toolbox.privilege.PrivilegeBackendState
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
-import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
+import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -187,7 +187,7 @@ class AdbInstallPage(
             selectedApk = initialApk
             fileText = "$initialSourceLabel\n${initialName ?: "安装包.apk"}"
             statusText = if (initialSourceLabel.startsWith("来自应用更新")) {
-                "更新安装包已准备好。将优先通过本机 ADB 安装，不可用时自动打开系统安装界面。"
+                "更新安装包已准备好。将通过全局所选执行方式安装；尚未提交时可使用系统安装界面。"
             } else {
                 "修改后的 APK 已准备好。请确认安装目标，再点击安装。"
             }
@@ -205,7 +205,7 @@ class AdbInstallPage(
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
             title = "安装 APK",
-            subtitle = "支持本机 ADB（直连/本机无线调试）、系统安装兜底或局域网无线 ADB 远程安装。",
+            subtitle = "本机安装使用全局所选执行方式，也可通过局域网 ADB 安装到其他设备。",
             focusContent = { focus -> buildSettingsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -218,8 +218,6 @@ class AdbInstallPage(
         val context = activity.uiContext
         focusPaneRoot = focus
 
-        val backendCard = context.addPaneCard(focus, "执行方式")
-        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
 
         val destinationCard = context.addPaneCard(focus, "安装方式")
         val destGroup = context.segmentedGroup(
@@ -237,7 +235,7 @@ class AdbInstallPage(
             localDestination = nextLocal
             logAction("installer", "target", "切换安装目标=${if (localDestination) "本机" else "ADB"}", DiagnosticResult.SUCCESS)
             statusText = if (localDestination) {
-                "本机安装使用上方所选执行方式；未能提交时可打开系统安装界面。"
+                "本机安装使用「关于」页全局所选执行方式；未能提交时可打开系统安装界面。"
             } else {
                 "安装方式：其他设备（ADB）。请搜索附近设备后选择并连接。"
             }
@@ -302,6 +300,7 @@ class AdbInstallPage(
 
         localSectionContainer = context.cardColumn().apply {
             visibility = if (localDestination) View.VISIBLE else View.GONE
+            addView(PrivilegeBackendStatusPanel(activity))
             context.addCardInset(this, localAdbContainer!!)
         }
         context.addCardInset(destinationCard, localSectionContainer!!)
@@ -536,7 +535,7 @@ class AdbInstallPage(
         container.removeAllViews()
         val lines = when {
             localDestination -> listOf(
-                "默认优先本机 5555 端口或已配置的本机无线调试静默安装，不可用时自动调起系统安装界面。",
+                "使用「关于」页全局选择的执行方式安装；只有尚未提交时才可使用系统安装界面。",
                 "遇车机调试密码时先自动使用内置默认值，仅被车机拒绝时再弹窗手输。",
                 "支持先在「修改 APK」页调整分屏或内嵌 DPI 后再直接跳转到本页安装。"
             )
@@ -1402,7 +1401,7 @@ class AdbInstallPage(
         if (disposed) return
         val adb = AdbGateway.state(activity)
 
-        val targetLocalSectionVis = if (localDestination && PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB) View.VISIBLE else View.GONE
+        val targetLocalSectionVis = if (localDestination) View.VISIBLE else View.GONE
         val targetConnectionCardVis = if (!localDestination) View.VISIBLE else View.GONE
         val targetPairVis = if (!localDestination && !modeCompatible) View.VISIBLE else View.GONE
 
@@ -1419,7 +1418,7 @@ class AdbInstallPage(
         }
 
         localSectionContainer?.visibility = targetLocalSectionVis
-        localAdbContainer?.visibility = targetLocalSectionVis
+        localAdbContainer?.visibility = if (localDestination && PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB) View.VISIBLE else View.GONE
         if (localDestination) {
             val statusSnapshot = localAdbStatus
             val configuredPort = LocalAdbSettings.getPort(activity)

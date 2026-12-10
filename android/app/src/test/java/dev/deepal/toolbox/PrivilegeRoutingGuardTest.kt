@@ -16,21 +16,31 @@ class PrivilegeRoutingGuardTest {
         }
     }
 
-    @Test fun sharedInlineSelectorUsesNativeRadioGroupAndGlobalGate() {
+    @Test fun aboutIsTheOnlyInlineSelectorAndUsesGlobalGate() {
         val text = File(source, "ui/PrivilegeBackendChoicePanel.kt").readText()
         assertTrue("两项必须属于同一个单选组", text.contains("RadioGroup("))
         assertTrue(text.contains("MaterialRadioButton("))
         assertTrue("需要全局门禁状态，不能只看页面局部 busy", text.contains("PrivilegeRuntime.operationState"))
         assertFalse(text.contains("MaterialAlertDialogBuilder"))
-        listOf("ui/OnboardingDialog.kt", "tools/AboutPage.kt", "tools/AutoScalePage.kt", "tools/ForceLandscapePage.kt",
+        val about = File(source, "tools/AboutPage.kt").readText()
+        assertTrue(about.contains("PrivilegeBackendChoicePanel(activity)"))
+        assertTrue(about.contains("addPaneCard(focus, \"执行方式\")"))
+        listOf("ui/OnboardingDialog.kt", "tools/AutoScalePage.kt", "tools/ForceLandscapePage.kt",
             "tools/AdbInstallPage.kt", "tools/HudLyricsPage.kt", "tools/BackgroundBootPage.kt").forEach { path ->
             val page = File(source, path).readText()
-            assertTrue("$path 未接入共用选择组件", page.contains("PrivilegeBackendChoicePanel(activity)"))
+            assertFalse("$path 仍有重复选择入口", page.contains("PrivilegeBackendChoicePanel"))
             if (path.startsWith("tools/")) {
                 assertTrue(page.contains("twoPanePageRoot("))
-                assertTrue(page.contains("addPaneCard(focus, \"执行方式\")"))
             }
         }
+        val onboarding = File(source, "ui/OnboardingDialog.kt").readText()
+        assertTrue(onboarding.contains("PrivilegeBackendStatusPanel(activity)"))
+        val statusPanel = File(source, "ui/PrivilegeBackendStatusPanel.kt")
+        assertTrue("状态组件必须按全局选择检测", statusPanel.exists())
+        assertTrue(statusPanel.readText().contains("PrivilegeRuntime.state(activity.applicationContext)"))
+        assertTrue(statusPanel.readText().contains("可在「关于」更改"))
+        assertFalse(statusPanel.readText().contains("RadioGroup"))
+        assertFalse(onboarding.contains("ShizukuGateway.requestPermission"))
     }
 
     @Test fun localInstallPageRoutesProbesAndCancellationThroughTheSharedRuntime() {

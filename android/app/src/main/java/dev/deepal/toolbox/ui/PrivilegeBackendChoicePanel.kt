@@ -1,7 +1,5 @@
 package dev.deepal.toolbox.ui
 
-import android.content.Intent
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -21,7 +19,6 @@ import dev.deepal.toolbox.privilege.PrivilegeBackendState
 import dev.deepal.toolbox.privilege.PrivilegeBackendAction
 import dev.deepal.toolbox.privilege.PrivilegeOperationState
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
-import dev.deepal.toolbox.shizuku.ShizukuGateway
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,7 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 引导和本机系统操作页面共用的 Material 3 直选组件。 */
+/** 关于页唯一的全局 Material 3 直选组件。 */
 class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLayout(activity.uiContext) {
     private val context = activity.uiContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -143,7 +140,9 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
         probeJob = scope.launch {
             val probed = withContext(Dispatchers.IO) {
                 PrivilegeBackend.entries.associateWith { backend ->
-                    runCatching { PrivilegeRuntime.state(activity.applicationContext, backend) }.getOrNull()
+                    if (backend == PrivilegeRuntime.selected(activity.applicationContext)) {
+                        runCatching { PrivilegeRuntime.state(activity.applicationContext, backend) }.getOrNull()
+                    } else PrivilegeRuntime.cachedState(activity.applicationContext, backend)
                 }
             }
             if (!isAttachedToWindow) return@launch
@@ -199,30 +198,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
     }
 
     private fun addAvailabilityAction(action: PrivilegeBackendAction, enabled: Boolean) {
-        val button = when (action) {
-            PrivilegeBackendAction.NONE -> return
-            PrivilegeBackendAction.CONFIGURE_ADB -> context.button("配置本机 ADB", style = ButtonStyle.OUTLINED) {
-                LocalAdbConfigDialog.show(activity) { refreshed ->
-                    latestState = PrivilegeRuntime.cachedState(activity.applicationContext)
-                    detail.setTextAnimated(refreshed.message)
-                    lastSwitchResult = null
-                    refresh()
-                }
-            }
-            PrivilegeBackendAction.INSTALL_SHIZUKU -> context.button("查看 Shizuku 安装说明", style = ButtonStyle.OUTLINED) {
-                    runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/"))) }
-                        .onFailure { activity.showMessage("无法打开 Shizuku 安装说明") }
-                }
-            PrivilegeBackendAction.AUTHORIZE_SHIZUKU -> context.button("申请 Shizuku 授权", style = ButtonStyle.OUTLINED) {
-                    ShizukuGateway.requestPermission(activity.applicationContext)
-                        .onFailure { activity.showMessage(it.message ?: "未能申请 Shizuku 授权") }
-                    refresh()
-                }
-            PrivilegeBackendAction.START_SHIZUKU -> context.button("启动 Shizuku", style = ButtonStyle.OUTLINED) {
-                    ShizukuGateway.open(activity.applicationContext)
-                        .onFailure { activity.showMessage(it.message ?: "无法打开 Shizuku") }
-                }
-        }
+        val button = PrivilegeBackendActions.button(activity, action) { refresh() } ?: return
         button.isEnabled = enabled
         actionHost.addView(button, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
