@@ -14,6 +14,7 @@ import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
+import android.provider.Settings
 import dev.deepal.toolbox.adb.LocalAdbRuntime
 import dev.deepal.toolbox.adb.LocalAdbSettings
 import dev.deepal.toolbox.adb.LocalAdbStatus
@@ -27,6 +28,9 @@ import dev.deepal.toolbox.privilege.PrivilegeOperationGate
 import dev.deepal.toolbox.privilege.PrivilegeOperationState
 import dev.deepal.toolbox.privilege.PrivilegeSession
 import dev.deepal.toolbox.privilege.PrivilegeSwitchJournal
+import dev.deepal.toolbox.privilege.PrivilegeSwitchRecord
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
+import dev.deepal.toolbox.privilege.ShizukuShellTransport
 import dev.deepal.toolbox.shizuku.ShizukuGateway
 import dev.deepal.toolbox.shizuku.ShizukuState
 import org.json.JSONArray
@@ -37,6 +41,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CompletableFuture
 
 /** Small static ABI. All service connection/IPC and recovery work runs off the UI thread. */
 object AutoScaleBridge {
@@ -87,6 +92,10 @@ object AutoScaleBridge {
     private var exitedIdentity: AutoScaleBridgePolicy.ConnectionIdentity? = null
     @Volatile
     private var recoveryRestoreTarget: IBinder? = null
+    @Volatile private var remoteBackend: PrivilegeBackend? = null
+    @Volatile private var recoveryBackend: PrivilegeBackend? = null
+    @Volatile private var lastRecoveryAtMs = 0L
+    @Volatile private var recoveryLedgerUid = -1
     private val diagnosticValues = HashMap<String, String>()
     @Volatile
     internal var restoreRevision = ""
@@ -96,14 +105,21 @@ object AutoScaleBridge {
     private class LocalAdbAttempt(
         val session: PrivilegeSession,
         val generation: Long,
-        val token: String
+        val token: String,
+        val recovery: CompletableFuture<IBinder>? = null
     )
 
     private class ShizukuConnection(
         val session: PrivilegeSession,
-        val generation: Long
+        val generation: Long,
+        val recovery: CompletableFuture<IBinder>? = null
     ) : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            if (recovery != null) {
+                if (binder != null && runCatching { binder.isBinderAlive() }.getOrDefault(false)) recovery.complete(binder)
+                else recovery.completeExceptionally(IllegalStateException("旧 Shizuku 服务不可用"))
+                return
+            }
             worker.execute { shizukuConnected(this, binder) }
         }
 
@@ -208,6 +224,19 @@ object AutoScaleBridge {
                 return null
             }
         val current = gate.session
+        if (attempt.recovery != null) {
+            val record = PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(context)).read().record
+            val valid = daemonBinder != null && serviceVersion == AutoScaleUserService.SERVICE_VERSION &&
+                AutoScaleDaemonProtocol.matchesToken(attempt.token, token) &&
+                record?.oldBackend == PrivilegeBackend.LOCAL_ADB && record.generation == attempt.session.generation &&
+                AutoScaleFreeze.switching(gate.state) && runCatching { daemonBinder.isBinderAlive() }.getOrDefault(false)
+            if (!valid) return null
+            if (attempt.recovery.complete(daemonBinder!!)) {
+                synchronized(LOCK) { if (expectedLocalAdb === attempt) expectedLocalAdb = null }
+                return life
+            }
+            return null
+        }
         val accepted = daemonBinder != null && AutoScaleDaemonProtocol.acceptsRegistration(
             expectedVersion = AutoScaleUserService.SERVICE_VERSION,
             receivedVersion = serviceVersion,
@@ -254,6 +283,7 @@ object AutoScaleBridge {
                 runCatching { previousRemote.unlinkToDeath(previousDeath, 0) }
             }
             remote = daemonBinder
+            remoteBackend = attempt.session.backend
             daemonDeath = deathRecipient
             cached = ServiceSnapshot(-1L, "{}")
             sent = ""
@@ -288,36 +318,19 @@ object AutoScaleBridge {
 
     private fun binderIdentity(binder: IBinder?): String = binder?.let { Integer.toHexString(System.identityHashCode(it)) } ?: "none"
 
-    private fun clearRemote(destroyPrevious: Boolean = false, leaseHeld: Boolean = false) {
-        val previous: IBinder?
-        val death: IBinder.DeathRecipient?
+    private fun hasLiveRemote(): Boolean = listOfNotNull(remote, recoveryRestoreTarget)
+        .any { runCatching { it.isBinderAlive() }.getOrDefault(false) }
+
+    private fun clearRemote() {
         synchronized(LOCK) {
-            previous = remote
-            death = daemonDeath
+            val previous = remote
+            val death = daemonDeath
+            if (previous != null && death != null) runCatching { previous.unlinkToDeath(death, 0) }
             remote = null
             daemonDeath = null
+            remoteBackend = null
             cached = ServiceSnapshot(-1L, "{}")
             sent = ""
-        }
-        if (previous != null) {
-            if (destroyPrevious && runCatching { previous.isBinderAlive() }.getOrDefault(false)) {
-                if (leaseHeld) {
-                    runCatching { transactOn(previous, AutoScaleUserService.DESTROY, null, null) }
-                } else {
-                    val lease = gate.tryAcquire(PrivilegeOperation.AUTO_SCALE)
-                    if (lease != null) {
-                        try {
-                            transactOn(previous, AutoScaleUserService.DESTROY, null, null)
-                        } catch (_: Throwable) {
-                        } finally {
-                            lease.close()
-                        }
-                    }
-                }
-            }
-            if (death != null) {
-                runCatching { previous.unlinkToDeath(death, 0) }
-            }
         }
     }
 
@@ -339,7 +352,7 @@ object AutoScaleBridge {
         if (Build.VERSION.SDK_INT < 34 || !adbStatus.ready) return
         if (session.backend != PrivilegeBackend.LOCAL_ADB) return
         val barrier = PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read()
-        if (!AutoScaleBridgePolicy.launchAllowed(barrier.blocksAutoScale, barrier.record?.oldBackend, session.backend)) return
+        if (barrier.blocksAutoScale || hasLiveRemote()) return
         val lease = gate.tryAcquire(PrivilegeOperation.AUTO_SCALE)
         if (lease == null) {
             change("launch_deferred", "reason=gate state=${gate.state}")
@@ -350,7 +363,18 @@ object AutoScaleBridge {
                 change("launch_deferred", "reason=session_changed")
                 return
             }
-            clearRemote(destroyPrevious = true, leaseHeld = true)
+            if (hasLiveRemote() || PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read().blocksAutoScale) return
+            val evidence = runCatching {
+                AutoScaleRecoveryProbe.classify(LocalAdbRuntime.execShell(app,
+                    AutoScaleRecoveryProbe.command(app.packageName, Process.myUid(), -1)))
+            }.getOrDefault(AutoScaleRecoveryProbe.Result.UNKNOWN)
+            if (evidence != AutoScaleRecoveryProbe.Result.GONE_SAFE) {
+                event("daemon_launch_deferred", "reason=old_instance_or_ledger evidence=$evidence")
+                // 正常启动同样不能绕过未知旧实例；释放当前操作门禁后走统一恢复。
+                worker.execute { afterHandover(handover(app).reconnect()) }
+                return
+            }
+            clearRemote()
             val generation = connectionState.begin()
             val token = UUID.randomUUID().toString()
             val attempt = LocalAdbAttempt(session, generation, token)
@@ -406,7 +430,7 @@ object AutoScaleBridge {
     private fun beginShizukuConnection(app: Context, session: PrivilegeSession, reason: String) {
         if (session.backend != PrivilegeBackend.SHIZUKU) return
         val barrier = PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read()
-        if (!AutoScaleBridgePolicy.launchAllowed(barrier.blocksAutoScale, barrier.record?.oldBackend, session.backend)) return
+        if (barrier.blocksAutoScale || hasLiveRemote()) return
         val args = shizukuArgs ?: Shizuku.UserServiceArgs(
             ComponentName(app, AutoScaleUserService::class.java)
         )
@@ -505,6 +529,7 @@ object AutoScaleBridge {
                 runCatching { previousRemote.unlinkToDeath(previousDeath, 0) }
             }
             remote = binder
+            remoteBackend = connection.session.backend
             daemonDeath = deathRecipient
             cached = ServiceSnapshot(-1L, "{}")
             sent = ""
@@ -522,6 +547,10 @@ object AutoScaleBridge {
 
     private fun shizukuDisconnected(connection: ShizukuConnection) {
         if (shizukuConnection !== connection) return
+        if (hasLiveRemote()) {
+            lastError = "Shizuku 连接已断开，旧监测服务退出尚未确认，请重新连接以安全恢复。"
+            return
+        }
         shizukuConnection = null
         if (connectionState.lost(
                 connection.generation,
@@ -625,29 +654,17 @@ object AutoScaleBridge {
         }
         val session = gate.session
         val recovery = PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read()
-        var recoveryOnly = false
         if (recovery.blocksAutoScale) {
-            val record = recovery.record
-            if (record == null || record.oldBackend != session.backend) {
-                change(
-                    "recovery_barrier",
-                    "status=${recovery.status.name} blocked=true"
-                )
-                return
-            }
-            // 旧后端仍是当前会话时允许以只恢复模式接回，绝不重新启用自动缩放。
-            recoveryOnly = true
-            change(
-                "recovery_barrier",
-                "status=${recovery.status.name} old=${record.oldBackend.name} recovery_only=true"
-            )
+            change("recovery_barrier", "status=${recovery.status.name} blocked=true")
+            retryRecovery(app)
+            return
         } else {
             change("recovery_barrier", "status=CLEAR blocked=false")
         }
         try {
             when (session.backend) {
-                PrivilegeBackend.LOCAL_ADB -> refreshLocalAdb(app, session, forceProbe, recoveryOnly)
-                PrivilegeBackend.SHIZUKU -> refreshShizuku(app, session, forceProbe, recoveryOnly)
+                PrivilegeBackend.LOCAL_ADB -> refreshLocalAdb(app, session, forceProbe, false)
+                PrivilegeBackend.SHIZUKU -> refreshShizuku(app, session, forceProbe, false)
             }
         } catch (error: Throwable) {
             failure("refresh_failed", error)
@@ -796,7 +813,7 @@ object AutoScaleBridge {
             AutoScaleBridgePolicy.StateDisposition.Reject -> {
                 lastError = connectionState.error()
                 event("service_state_rejected", "reason=backend_or_version backend=${session.backend.name}")
-                clearRemote()
+                // 保留存活句柄供恢复/重连核验，不能丢弃后立即拉起第二实例。
                 return
             }
             AutoScaleBridgePolicy.StateDisposition.Accept -> Unit
@@ -858,7 +875,7 @@ object AutoScaleBridge {
             val adbStatus = localAdbStatus ?: LocalAdbRuntime.cachedStatus()
             val adbReady = adbStatus?.ready == true
             val connected = generation > 0L && connectionState.ready(generation) &&
-                target != null && target.isBinderAlive()
+                remoteBackend == session.backend && target != null && target.isBinderAlive()
             val requested = settings()
             val rules = AutoScaleRules.parse(requested.rulesJson)
             val first = rules.first()
@@ -871,6 +888,8 @@ object AutoScaleBridge {
                 PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read().blocksAutoScale
             }.getOrDefault(true)
             val shizuku = shizukuState
+            val selectedReady = if (session.backend == PrivilegeBackend.LOCAL_ADB) adbReady || connected else
+                shizuku?.let { it.running && it.granted && !it.preV11 } == true
             val status = when {
                 Build.VERSION.SDK_INT < 34 -> "需要 Android 14 或更高版本"
                 recoveryBlocked -> "执行方式已更改，自动缩放待恢复"
@@ -918,7 +937,7 @@ object AutoScaleBridge {
                 .put("backend", session.backend.name)
                 .put("backendGeneration", session.generation)
                 .put("recoveryBlocked", recoveryBlocked)
-                .put("localAdbReady", if (session.backend == PrivilegeBackend.LOCAL_ADB) adbReady || connected else connected)
+                .put("localAdbReady", selectedReady)
                 .put(
                     "localAdbTransport",
                     adbStatus?.transport?.name ?: if (connected) LocalAdbTransportKind.DIRECT_5555.name else LocalAdbTransportKind.NONE.name
@@ -929,7 +948,7 @@ object AutoScaleBridge {
                     shizuku?.message ?: "正在检测 Shizuku 服务…"
                 })
                 .put("localAdbPort", adbStatus?.directPort ?: LocalAdbSettings.getPort(app))
-                .put("permissionGranted", adbReady || connected)
+                .put("permissionGranted", selectedReady)
                 .put("enabled", enabled)
                 .put("connected", connected)
                 .put("acknowledged", acknowledged)
@@ -1021,28 +1040,18 @@ object AutoScaleBridge {
                     lastError = "执行方式切换或恢复进行中，请稍后重试"
                     return@execute
                 }
+                val outcome = handover(app).reconnect()
+                event("reconnect_handover", "result=$outcome")
+                afterHandover(outcome)
+                if (outcome != AutoScaleSwitchStatus.RECOVERED && outcome != AutoScaleSwitchStatus.NOTHING_TO_RECOVER) {
+                    lastError = "旧监测服务恢复或退出尚未确认。请在关于页恢复旧执行方式后重试。"
+                    return@execute
+                }
                 lastError = ""
                 connectionState.reset()
-                val session = gate.session
-                when (session.backend) {
-                    PrivilegeBackend.LOCAL_ADB -> {
-                        clearRemote(destroyPrevious = true)
-                        val adbStatus = LocalAdbRuntime.probe(app, forceWirelessDiscovery = false)
-                        localAdbStatus = adbStatus
-                        lastProbeAtMs = SystemClock.elapsedRealtime()
-                        if (!adbStatus.ready) {
-                            lastError = adbStatus.message
-                            change("reconnect_adb_unavailable", "transport=${adbStatus.transport.name}")
-                            return@execute
-                        }
-                        beginLocalAdbConnection(app, adbStatus, session, reason = "reconnect")
-                    }
-                    PrivilegeBackend.SHIZUKU -> {
-                        detachShizuku(remove = false)
-                        clearRemote()
-                        refresh(true)
-                    }
-                }
+                clearRemote()
+                detachShizuku(remove = false)
+                refresh(true)
             } catch (error: Throwable) {
                 failure("reconnect_failed", error)
                 lastError = AutoScaleUserService.message(error)
@@ -1063,6 +1072,11 @@ object AutoScaleBridge {
                 val target = remote
                 if (target != null && target.isBinderAlive() && connectionState.ready(activeGeneration)) {
                     refresh(false)
+                    return@execute
+                }
+                if (hasLiveRemote()) {
+                    val result = handover(app).reconnect()
+                    afterHandover(result)
                     return@execute
                 }
                 when (session.backend) {
@@ -1298,11 +1312,29 @@ object AutoScaleBridge {
 
     fun recoverBackend(c: Context): AutoScaleSwitchStatus {
         ensure(c)
+        check(Looper.myLooper() != Looper.getMainLooper()) { "恢复必须在后台线程执行" }
         val app = context ?: c.applicationContext
         val result = handover(app).recover()
         event("backend_recover", "result=${result.name}")
         afterHandover(result)
         return result
+    }
+
+    fun recoverBackendAsync(c: Context, callback: (AutoScaleSwitchStatus) -> Unit = {}) {
+        ensure(c)
+        worker.execute { callback(recoverBackend(c)) }
+    }
+
+    /** 页面、后台与开机等待共用，冷却期内不反复连接旧执行方式。 */
+    fun retryRecovery(c: Context) {
+        if (gate.state != PrivilegeOperationState.IDLE) return
+        if (!PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(c)).read().blocksAutoScale) return
+        val now = SystemClock.elapsedRealtime()
+        synchronized(LOCK) {
+            if (lastRecoveryAtMs != 0L && now - lastRecoveryAtMs < 20_000L) return
+            lastRecoveryAtMs = now
+        }
+        recoverBackendAsync(c)
     }
 
     /** 页面入口使用的异步切换：不阻塞主线程，结果在后台线程回调。 */
@@ -1343,31 +1375,165 @@ object AutoScaleBridge {
     private fun afterHandover(result: AutoScaleSwitchStatus) {
         when (result) {
             AutoScaleSwitchStatus.COMPLETED,
-            AutoScaleSwitchStatus.OFFLINE_SAVED_PAUSED -> {
+            AutoScaleSwitchStatus.RECOVERED -> {
                 connectionState.reset()
                 clearRemote()
                 detachShizuku(remove = false)
                 exitedIdentity = null
                 recoveryRestoreTarget = null
+                recoveryBackend = null
+                store().edit().putBoolean("pendingRestore", false).commit()
                 sent = ""
                 lastError = ""
                 worker.execute { refresh(true) }
+            }
+            AutoScaleSwitchStatus.OFFLINE_SAVED_PAUSED -> {
+                // 保留可恢复的旧 Binder 与身份；当前全局选择可以用于其他功能，但不启动第二守护。
+                lastError = "自动缩放待恢复。请在关于页恢复旧执行方式。"
+                retryRecovery(context ?: return)
             }
             else -> Unit
         }
     }
 
+    private fun probeOldLedger(app: Context, record: PrivilegeSwitchRecord, restoredPid: Int = -1): AutoScaleRecoveryProbe.Result {
+        val command = AutoScaleRecoveryProbe.command(app.packageName, Process.myUid(), record.oldExecutionUid, restoredPid)
+        recoveryLedgerUid = -1
+        return runCatching {
+            // 此处只读核验旧实例，不修改选择、不执行其他业务、不向旧目录写入。
+            val result = when (record.oldBackend) {
+                PrivilegeBackend.LOCAL_ADB -> {
+                    if (LocalAdbRuntime.probe(app).ready) LocalAdbRuntime.execShell(app, command)
+                    else {
+                        val state = ShizukuGateway.state(app)
+                        if (!state.running || !state.granted || state.preV11) return AutoScaleRecoveryProbe.Result.UNKNOWN
+                        ShizukuShellTransport.session().exec(command)
+                    }
+                }
+                PrivilegeBackend.SHIZUKU -> {
+                    val state = ShizukuGateway.state(app)
+                    if (state.running && state.granted && !state.preV11) ShizukuShellTransport.session().exec(command)
+                    else {
+                        if (gate.session.backend != PrivilegeBackend.LOCAL_ADB || !LocalAdbRuntime.probe(app).ready) return AutoScaleRecoveryProbe.Result.UNKNOWN
+                        LocalAdbRuntime.execShell(app, command)
+                    }
+                }
+            }
+            recoveryLedgerUid = AutoScaleRecoveryProbe.pendingLedgerUid(result)
+            AutoScaleRecoveryProbe.classify(result)
+        }.getOrElse { error ->
+            event("recovery_probe_failed", "old=${record.oldBackend} error=${error.javaClass.simpleName}")
+            AutoScaleRecoveryProbe.Result.UNKNOWN
+        }
+    }
+
+    private fun bindRecoveryShizuku(app: Context, record: PrivilegeSwitchRecord): Boolean {
+        check(AutoScaleFreeze.switching(gate.state))
+        val future = CompletableFuture<IBinder>()
+        val args = shizukuArgs ?: Shizuku.UserServiceArgs(ComponentName(app, AutoScaleUserService::class.java))
+            .daemon(true).tag(USER_SERVICE_TAG).version(AutoScaleUserService.SERVICE_VERSION)
+            .processNameSuffix("auto_scale").debuggable(false).also { shizukuArgs = it }
+        val connection = ShizukuConnection(PrivilegeSession(PrivilegeBackend.SHIZUKU, record.generation),
+            record.generation, future)
+        shizukuConnection = connection
+        return runCatching {
+            Shizuku.bindUserService(args, connection)
+            recoveryRestoreTarget = future.get(RESTORE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            recoveryBackend = PrivilegeBackend.SHIZUKU
+            event("recovery_bound", "old=SHIZUKU")
+            true
+        }.getOrElse {
+            future.cancel(false)
+            runCatching { Shizuku.unbindUserService(args, connection, false) }
+            event("recovery_bind_failed", "old=SHIZUKU error=${it.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private fun launchRecoveryLocalAdb(app: Context, record: PrivilegeSwitchRecord): Boolean {
+        check(AutoScaleFreeze.switching(gate.state))
+        // 只有旧账本只读核验已确认没有活跃守护后才能来到这里；恢复实例永不收到启用配置。
+        if (!LocalAdbRuntime.probe(app).ready || hasLiveRemote()) return false
+        val uid = runCatching { LocalAdbRuntime.execShell(app, "id -u").stdout.trim().toInt() }.getOrDefault(-1)
+        if (uid != recoveryLedgerUid || (record.oldExecutionUid != -1 && record.oldExecutionUid != uid)) {
+            lastError = "旧账本属于不同执行身份，请使用原本机 ADB 身份恢复。"
+            return false
+        }
+        val future = CompletableFuture<IBinder>()
+        val attempt = LocalAdbAttempt(PrivilegeSession(PrivilegeBackend.LOCAL_ADB, record.generation),
+            record.generation, UUID.randomUUID().toString(), future)
+        synchronized(LOCK) { expectedLocalAdb = attempt }
+        return try {
+            val command = AutoScaleDaemonProtocol.buildLaunchCommand(app.packageName, Process.myUid(),
+                "${app.packageName}.autoscale.daemon", attempt.token, AutoScaleUserService.SERVICE_VERSION)
+            if (LocalAdbRuntime.execShell(app, command).exitCode != 0) return false
+            recoveryRestoreTarget = future.get(RESTORE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            recoveryBackend = PrivilegeBackend.LOCAL_ADB
+            event("recovery_bound", "old=LOCAL_ADB mode=restore_only")
+            true
+        } catch (error: Throwable) {
+            event("recovery_bind_failed", "old=LOCAL_ADB error=${error.javaClass.simpleName}")
+            false
+        } finally {
+            future.cancel(false)
+            synchronized(LOCK) { if (expectedLocalAdb === attempt) expectedLocalAdb = null }
+        }
+    }
+
     private fun handoverPort(app: Context): AutoScaleHandover.Port = object : AutoScaleHandover.Port {
+        private var oldBackend: PrivilegeBackend? = null
+        private fun target(): IBinder? = recoveryRestoreTarget?.takeIf { recoveryBackend == oldBackend }
+            ?: remote?.takeIf { remoteBackend == oldBackend }
+
+        override fun bootCount(): Int = runCatching {
+            Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        }.getOrDefault(-1)
+
+        private fun snapshot(old: PrivilegeBackend): String? {
+            val binder = remote?.takeIf { remoteBackend == old }
+                ?: recoveryRestoreTarget?.takeIf { recoveryBackend == old } ?: return null
+            return runCatching { transactOn(binder, AutoScaleUserService.STATE, null, null) }.getOrNull()
+        }
+
+        override fun instanceId(old: PrivilegeBackend): String? = snapshot(old)?.let { AutoScaleRecoveryProbe.instanceId(it, old) }
+        override fun executionUid(old: PrivilegeBackend): Int = snapshot(old)?.let(AutoScaleRecoveryProbe::executionUid) ?: -1
+
         override fun oldState(old: PrivilegeBackend): AutoScaleOldInstanceState {
-            val session = gate.session
-            val target = remote
-            if (session.backend == old && target != null &&
-                runCatching { target.isBinderAlive() }.getOrDefault(false)
-            ) {
+            oldBackend = old
+            if (target()?.let { runCatching { it.isBinderAlive() }.getOrDefault(false) } == true) {
                 return AutoScaleOldInstanceState.CONNECTED
             }
             val exited = exitedIdentity
-            if (exited != null && exited.backend == old && exited.generation == activeGeneration) return AutoScaleOldInstanceState.CONFIRMED_GONE
+            val record = PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read().record
+                ?: return AutoScaleOldInstanceState.UNKNOWN
+            if (record.restoreState == dev.deepal.toolbox.privilege.PrivilegeRestoreState.CONFIRMED &&
+                exited != null && exited.backend == old && exited.generation == activeGeneration) {
+                return AutoScaleOldInstanceState.CONFIRMED_GONE
+            }
+            if (old == PrivilegeBackend.SHIZUKU) {
+                val state = runCatching { ShizukuGateway.state(app) }.getOrNull()
+                if (state?.let { it.running && it.granted && !it.preV11 } == true) {
+                    val uid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
+                    if (record.oldExecutionUid == -1 || record.oldExecutionUid == uid) {
+                        return if (bindRecoveryShizuku(app, record)) AutoScaleOldInstanceState.CONNECTED else AutoScaleOldInstanceState.UNKNOWN
+                    }
+                    lastError = "旧 Shizuku 身份与当前服务不同，请使用原授权身份恢复旧账本。"
+                    return AutoScaleOldInstanceState.UNKNOWN
+                }
+            }
+            val evidence = probeOldLedger(app, record)
+            event("recovery_probe", "old=$old evidence=$evidence")
+            when (evidence) {
+                AutoScaleRecoveryProbe.Result.GONE_SAFE -> {
+                    if (store().edit().putBoolean("pendingRestore", false).commit()) return AutoScaleOldInstanceState.CONFIRMED_GONE
+                }
+                AutoScaleRecoveryProbe.Result.LEDGER_PENDING -> {
+                    if (old == PrivilegeBackend.LOCAL_ADB && launchRecoveryLocalAdb(app, record)) return AutoScaleOldInstanceState.CONNECTED
+                    lastError = "旧账本尚未恢复，请连接旧执行方式后在关于页重试。"
+                }
+                AutoScaleRecoveryProbe.Result.RUNNING -> lastError = "旧监测服务仍存活，正在等待恢复后退出，请稍后在关于页重试。"
+                AutoScaleRecoveryProbe.Result.UNKNOWN -> lastError = "无法读取或核验旧服务账本，请保持旧执行方式可用后在关于页重试。"
+            }
             return AutoScaleOldInstanceState.UNKNOWN
         }
 
@@ -1376,7 +1542,7 @@ object AutoScaleBridge {
         }.getOrDefault(true)
 
         override fun sendRestore(): Boolean {
-            val target = remote ?: return false
+            val target = target() ?: return false
             return runCatching {
                 transactOn(target, AutoScaleUserService.RESTORE, null, null)
                 true
@@ -1384,15 +1550,29 @@ object AutoScaleBridge {
         }
 
         override fun awaitRestored(timeoutMs: Long): Boolean {
-            val target = remote ?: return false
+            val target = target() ?: return false
             return AutoScaleRestoreAwaiter(
-                backend = oldBackendForRestore(),
+                backend = oldBackend ?: return false,
                 version = AutoScaleUserService.SERVICE_VERSION,
-                current = { remote === target && runCatching { target.isBinderAlive() }.getOrDefault(false) },
+                current = { target() === target && runCatching { target.isBinderAlive() }.getOrDefault(false) },
                 read = {
                     runCatching { transactOn(target, AutoScaleUserService.STATE, null, null) }.getOrNull()
                 },
-                confirmed = {
+                confirmed = confirmed@{
+                    val record = PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read().record
+                    val raw = runCatching { transactOn(target, AutoScaleUserService.STATE, null, null) }.getOrNull()
+                    val identity = raw?.let { AutoScaleRecoveryProbe.instanceId(it, oldBackend ?: return@confirmed false) }
+                    val inMemoryOriginal = remote === target && remoteBackend == oldBackend
+                    val recordedOriginal = identity != null && identity == record?.oldInstanceId
+                    if (!inMemoryOriginal && !recordedOriginal) {
+                        // 新恢复实例必须能只读证明：除自己以外没有旧进程，所有原账本已安全恢复。
+                        val pid = runCatching { JSONObject(raw ?: "{}").getInt("pid") }.getOrDefault(-1)
+                        if (record == null || identity == null || pid <= 0 ||
+                            probeOldLedger(app, record, restoredPid = pid) != AutoScaleRecoveryProbe.Result.GONE_SAFE) {
+                            return@confirmed false
+                        }
+                    }
+                    event("recovery_identity_verified", "old=$oldBackend recorded_match=$recordedOriginal memory_match=$inMemoryOriginal")
                     // 旧进程身份已核对；清除过期偏好，避免延迟死亡在下一次恢复时再次阻塞。
                     store().edit().putBoolean("pendingRestore", false).commit()
                 },
@@ -1401,12 +1581,10 @@ object AutoScaleBridge {
             ).await(timeoutMs)
         }
 
-        private fun oldBackendForRestore(): PrivilegeBackend = gate.session.backend
-
         override fun requestExit(old: PrivilegeBackend): Boolean {
             return when (old) {
                 PrivilegeBackend.LOCAL_ADB -> {
-                    val target = remote ?: return false
+                    val target = target() ?: return false
                     runCatching {
                         transactOn(target, AutoScaleUserService.DESTROY, null, null)
                         true
@@ -1422,7 +1600,7 @@ object AutoScaleBridge {
         }
 
         override fun awaitExit(old: PrivilegeBackend, timeoutMs: Long): Boolean {
-            val target = remote
+            val target = target()
             if (target == null) return exitedIdentity?.backend == old && exitedIdentity?.generation == activeGeneration
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
             while (SystemClock.elapsedRealtime() < deadline) {

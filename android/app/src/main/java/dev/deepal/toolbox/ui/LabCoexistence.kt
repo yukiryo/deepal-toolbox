@@ -7,10 +7,12 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 
 internal object LabCoexistence {
+    private var activeDialog: androidx.appcompat.app.AlertDialog? = null
     fun requiresConfirmation(currentPackage: String, releaseInstalled: Boolean): Boolean =
         currentPackage.endsWith(".lab") && releaseInstalled
 
     fun confirm(activity: MainActivity, proceed: () -> Unit) {
+        if (activeDialog?.isShowing == true) return
         val installed = try {
             activity.packageManager.getPackageInfo("dev.deepal.toolbox", 0)
             true
@@ -26,7 +28,8 @@ internal object LabCoexistence {
             }
             .setNegativeButton("取消") { _, _ ->
                 ToolboxDiagnostics.event("privilege", "lab_coexistence", DiagnosticResult.SUCCESS, "user_confirmed=false")
-            }.create()
+            }.setOnDismissListener { activeDialog = null }.create()
+        activeDialog = dialog
         dialog.show()
         activity.fitDialogWindow(dialog, maxWidthDp = 560f)
     }

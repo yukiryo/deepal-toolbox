@@ -51,6 +51,9 @@ class AutoScaleHandover(
     private val exitTimeoutMs: Long = 10_000L
 ) {
     interface Port {
+        fun instanceId(old: PrivilegeBackend): String? = null
+        fun executionUid(old: PrivilegeBackend): Int = -1
+        fun bootCount(): Int = -1
         fun oldState(old: PrivilegeBackend): AutoScaleOldInstanceState
         fun pendingRestoreFlag(): Boolean
         fun sendRestore(): Boolean
@@ -87,8 +90,10 @@ class AutoScaleHandover(
                     oldBackend = session.backend,
                     targetBackend = target,
                     generation = maxOf(checkpoint, session.generation) + 1,
-                    oldInstanceId = null,
-                    restoreState = PrivilegeRestoreState.UNKNOWN
+                    oldInstanceId = port.instanceId(session.backend),
+                    restoreState = PrivilegeRestoreState.UNKNOWN,
+                    bootCount = port.bootCount(),
+                    oldExecutionUid = port.executionUid(session.backend)
                 )
                 if (!journal.begin(candidate)) {
                     return reject("switch", target, "begin_failed", AutoScaleSwitchStatus.BARRIER_WRITE_FAILED)
@@ -105,11 +110,26 @@ class AutoScaleHandover(
     }
 
     /** 不改变选择，仅按已有屏障恢复：在线恢复+退出，离线仅在确认安全时清除。 */
-    fun recover(): AutoScaleSwitchStatus {
+    fun recover(): AutoScaleSwitchStatus = recoverOrReconnect(false)
+
+    /** 同方式重连也先落屏障并完成恢复/退出；失败保留句柄、记录和重试入口。 */
+    fun reconnect(): AutoScaleSwitchStatus = recoverOrReconnect(true)
+
+    private fun recoverOrReconnect(reconnect: Boolean): AutoScaleSwitchStatus {
         val lease = gate.tryBeginRecovery()
             ?: return reject("recover", null, "busy", AutoScaleSwitchStatus.BUSY)
         try {
-            val recovery = journal.read()
+            var recovery = journal.read()
+            if (reconnect && recovery.status == PrivilegeSwitchStatus.CLEAR) {
+                val session = lease.session
+                val checkpoint = journal.generation ?: return AutoScaleSwitchStatus.BLOCKED_CORRUPT
+                val record = PrivilegeSwitchRecord(session.backend, session.backend,
+                    maxOf(checkpoint, session.generation) + 1, port.instanceId(session.backend),
+                    PrivilegeRestoreState.UNKNOWN, bootCount = port.bootCount(),
+                    oldExecutionUid = port.executionUid(session.backend), reconnect = true)
+                if (!journal.begin(record)) return AutoScaleSwitchStatus.BARRIER_WRITE_FAILED
+                recovery = journal.read()
+            }
             when (recovery.status) {
                 PrivilegeSwitchStatus.CLEAR -> return AutoScaleSwitchStatus.NOTHING_TO_RECOVER
                 PrivilegeSwitchStatus.PENDING -> Unit
@@ -117,6 +137,13 @@ class AutoScaleHandover(
             }
             var record = recovery.record
                 ?: return AutoScaleSwitchStatus.NOTHING_TO_RECOVER
+            if (record.bootCount > 0 && port.bootCount() > 0 && record.bootCount != port.bootCount()) {
+                // 同一系统重启证据：原进程与任务窗口覆写均不跨重启保留，不需访问旧身份目录。
+                record = record.copy(restoreState = PrivilegeRestoreState.CONFIRMED, exitConfirmed = true)
+                if (!journal.update(record)) return updateFailed(record)
+                log("recover_boot_changed", record)
+                return completeRecovered(record)
+            }
             if (record.restoreState == PrivilegeRestoreState.CONFIRMED && record.exitConfirmed) {
                 return completeRecovered(record)
             }

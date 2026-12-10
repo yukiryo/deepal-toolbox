@@ -207,6 +207,9 @@ class AutoScaleUserService private constructor(
                 .put("runtimeReady", ready)
                 .put("capabilityChecked", capabilityChecked)
                 .put("backend", backend.name)
+                .put("pid", android.os.Process.myPid())
+                .put("executionUid", android.os.Process.myUid())
+                .put("bootId", port?.bootId.orEmpty())
                 .put("serviceVersion", SERVICE_VERSION)
                 .toString()
         } catch (ignored: Exception) {

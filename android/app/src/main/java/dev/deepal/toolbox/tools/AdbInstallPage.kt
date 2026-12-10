@@ -698,7 +698,7 @@ class AdbInstallPage(
                 }
             } catch (error: CancellationException) {
                 if (!disposed) {
-                    statusText = "已取消本机安装。"
+                    statusText = "已取消安装等待；如已提交系统，请先检查应用列表或系统通知，再决定是否重试。"
                 }
                 throw error
             } finally {

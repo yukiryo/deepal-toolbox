@@ -40,6 +40,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
         visibility = GONE
     }
     private val actionHost = LinearLayout(context).apply { orientation = VERTICAL }
+    private val recoveryHost = LinearLayout(context).apply { orientation = VERTICAL }
     private val detail = context.text("正在检测执行方式…", TextStyles.BodyMedium, TextTone.SECONDARY)
     private val result = context.text("", TextStyles.BodySmall, TextTone.SECONDARY).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -53,6 +54,8 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
     private var lastSwitchResult: String? = null
     private var rendering = false
     private var actionKey: Pair<PrivilegeBackendAction, Boolean>? = null
+    private var recoveryKey: Pair<PrivilegeBackend?, Boolean>? = null
+    private var recovering = false
     private val selection = PrivilegeBackendSelection(
         selected = { PrivilegeRuntime.selected(activity.applicationContext) },
         switch = { target, callback -> PrivilegeRuntime.switchAsync(activity.applicationContext, target, callback) },
@@ -101,6 +104,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
         addView(detail, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         context.addSpace(this, 8)
         addView(actionHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(recoveryHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(result, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         render()
         addOnAttachStateChangeListener(object : OnAttachStateChangeListener {
@@ -160,7 +164,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
     private fun render() {
         val current = latestState
         val operationState = PrivilegeRuntime.operationState
-        val blocked = switching || operationState != PrivilegeOperationState.IDLE
+        val blocked = switching || recovering || operationState != PrivilegeOperationState.IDLE
         val optionsState = PrivilegeBackendChoicePolicy.options(
             selected = displayBackend,
             localAdb = availabilities[PrivilegeBackend.LOCAL_ADB] ?: PrivilegeAvailability.NOT_CONNECTED,
@@ -194,6 +198,40 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
             actionKey = nextActionKey
             actionHost.removeAllViews()
             if (action != PrivilegeBackendAction.NONE) addAvailabilityAction(action, !blocked)
+        }
+        val old = PrivilegeRuntime.switchRecoveryRecord(activity.applicationContext).record?.oldBackend
+        val nextRecoveryKey = old to blocked
+        if (nextRecoveryKey != recoveryKey) {
+            recoveryKey = nextRecoveryKey
+            recoveryHost.removeAllViews()
+            if (old != null) {
+                val oldState = PrivilegeRuntime.cachedState(activity.applicationContext, old)
+                PrivilegeBackendActions.button(activity,
+                    PrivilegeBackendChoicePolicy.action(old, oldState.availability))?.let { button ->
+                    button.isEnabled = !blocked
+                    recoveryHost.addView(button, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                }
+                recoveryHost.addView(context.button("恢复旧执行方式（${old.label}）", style = ButtonStyle.TONAL) {
+                    recovering = true
+                    result.text = "正在恢复旧窗口并等待旧服务退出…"
+                    ToolboxDiagnostics.event("privilege_ui", "backend_recover", DiagnosticResult.START, "old=$old")
+                    render()
+                    PrivilegeRuntime.recoverAsync(activity.applicationContext) { status ->
+                        mainHandler.post {
+                            recovering = false
+                            result.text = when (status) {
+                                AutoScaleSwitchStatus.RECOVERED, AutoScaleSwitchStatus.NOTHING_TO_RECOVER -> "旧服务恢复和退出已确认，可继续使用当前执行方式。"
+                                else -> "旧服务恢复或退出尚未确认（$status）。请保持 ${old.label} 可用，稍后重试。"
+                            }
+                            ToolboxDiagnostics.event("privilege_ui", "backend_recover",
+                                if (status == AutoScaleSwitchStatus.RECOVERED) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                                "old=$old result=$status")
+                            refresh()
+                            render()
+                        }
+                    }
+                }.apply { isEnabled = !blocked }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
         }
     }
 

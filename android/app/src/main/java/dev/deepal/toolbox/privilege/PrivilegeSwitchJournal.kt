@@ -15,10 +15,14 @@ data class PrivilegeSwitchRecord(
     val generation: Long,
     val oldInstanceId: String?,
     val restoreState: PrivilegeRestoreState,
-    val exitConfirmed: Boolean = false
+    val exitConfirmed: Boolean = false,
+    val bootCount: Int = -1,
+    val oldExecutionUid: Int = -1,
+    val reconnect: Boolean = false
 ) {
     init {
-        require(oldBackend != targetBackend && generation > 0)
+        require((oldBackend != targetBackend || reconnect) && generation > 0)
+        require(bootCount >= -1 && oldExecutionUid in listOf(-1, 0, 2000))
         require(oldInstanceId == null || oldInstanceId.matches(Regex("[a-f0-9]{24}")))
     }
 }
@@ -53,7 +57,10 @@ class PrivilegeSwitchJournal(
                 generation = json.getLong("generation"),
                 oldInstanceId = if (json.isNull("oldInstanceId")) null else json.getString("oldInstanceId"),
                 restoreState = PrivilegeRestoreState.valueOf(json.getString("restoreState")),
-                exitConfirmed = json.getBoolean("exitConfirmed")
+                exitConfirmed = json.getBoolean("exitConfirmed"),
+                bootCount = json.optInt("bootCount", -1),
+                oldExecutionUid = json.optInt("oldExecutionUid", -1),
+                reconnect = json.optBoolean("reconnect", false)
             )
             check(record.generation == checkpoint)
             PrivilegeSwitchRecovery(PrivilegeSwitchStatus.PENDING, record)
@@ -107,6 +114,9 @@ class PrivilegeSwitchJournal(
                 .put("oldInstanceId", record.oldInstanceId ?: JSONObject.NULL)
                 .put("restoreState", record.restoreState.name)
                 .put("exitConfirmed", record.exitConfirmed)
+                .put("bootCount", record.bootCount)
+                .put("oldExecutionUid", record.oldExecutionUid)
+                .put("reconnect", record.reconnect)
             preferences.edit().putString(KEY_ENTRY, json.toString()).putLong(KEY_GENERATION, record.generation).commit()
         }
         val saved = result.getOrDefault(false)

@@ -94,6 +94,14 @@ object PrivilegeRuntime {
         AutoScaleBridge.switchBackendAsync(context, target, callback)
     }
 
+    fun switchRecoveryRecord(context: Context): PrivilegeSwitchRecovery =
+        PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(context.applicationContext)).read()
+
+    fun recoverAsync(context: Context, callback: (AutoScaleSwitchStatus) -> Unit) {
+        if (!initialize(context)) { callback(AutoScaleSwitchStatus.FAILED); return }
+        AutoScaleBridge.recoverBackendAsync(context.applicationContext, callback)
+    }
+
     fun cancelOperations() {
         // 门禁持有期间不能变更所选方式，所以取消严格跟随当前实际通道。
         PrivilegeBackendRouter.route(gate.session.backend,

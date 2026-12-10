@@ -350,6 +350,7 @@ class BootRestoreService : Service() {
 
                 if (!autoScaleDone) {
                     if (AutoScaleFreeze.frozen(this@BootRestoreService)) {
+                        dev.deepal.toolbox.autoscale.AutoScaleBridge.retryRecovery(this@BootRestoreService)
                         // 切换/恢复屏障期间不重拉旧后端，也不计为完成；门禁释放后按新后端继续。
                         autoStatusText = "执行方式切换或恢复中，自动缩放暂停"
                         if (!autoScaleFrozenLogged) {

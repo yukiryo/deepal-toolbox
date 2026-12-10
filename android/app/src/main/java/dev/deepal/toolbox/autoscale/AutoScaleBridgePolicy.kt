@@ -27,6 +27,4 @@ internal object AutoScaleBridgePolicy {
         evidence.restoreState == PrivilegeRestoreState.CONFIRMED && evidence.exitConfirmed &&
             oldState == AutoScaleOldInstanceState.CONFIRMED_GONE
 
-    fun launchAllowed(recoveryBlocks: Boolean, recordOldBackend: PrivilegeBackend?, sessionBackend: PrivilegeBackend): Boolean =
-        !recoveryBlocks || recordOldBackend == sessionBackend
 }

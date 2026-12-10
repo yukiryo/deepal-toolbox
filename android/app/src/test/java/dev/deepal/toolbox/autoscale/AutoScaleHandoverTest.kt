@@ -38,6 +38,11 @@ class AutoScaleHandoverTest {
         var exited: Boolean = true
     ) : AutoScaleHandover.Port {
         val calls = mutableListOf<String>()
+        var currentBootCount = -1
+        var identity: String? = null
+        override fun bootCount(): Int = currentBootCount
+        override fun instanceId(old: PrivilegeBackend): String? = identity
+        override fun executionUid(old: PrivilegeBackend): Int = 2000
         override fun oldState(old: PrivilegeBackend): AutoScaleOldInstanceState {
             calls += "oldState:${old.name}"
             return state
@@ -106,6 +111,85 @@ class AutoScaleHandoverTest {
         assertEquals(PrivilegeSwitchStatus.CLEAR, h.journal.read().status)
         assertEquals(5L, h.journal.generation)
         assertEquals(PrivilegeOperationState.IDLE, h.gate.state)
+    }
+
+    @Test fun switchingPersistsVerifiedIdentityAndBootCountBeforeContactingOldInstance() {
+        val h = Harness(port = FakePort(state = AutoScaleOldInstanceState.UNKNOWN))
+        h.port.currentBootCount = 9
+        h.port.identity = PrivilegeSwitchJournal.instanceId("boot|SHIZUKU|2000|123")
+        assertEquals(AutoScaleSwitchStatus.OFFLINE_SAVED_PAUSED, h.handover.switchTo(PrivilegeBackend.LOCAL_ADB))
+        val saved = h.journal.read().record!!
+        assertEquals(h.port.identity, saved.oldInstanceId)
+        assertEquals(9, saved.bootCount)
+        assertEquals(2000, saved.oldExecutionUid)
+    }
+
+    @Test fun changedBootCountConfirmsOldProcessAndWindowGoneEvenWhenOldBackendIsUnavailable() {
+        val h = Harness(port = FakePort(state = AutoScaleOldInstanceState.UNKNOWN, pendingRestore = true))
+        h.port.currentBootCount = 10
+        assertTrue(h.journal.begin(record().copy(bootCount = 9)))
+        assertEquals(AutoScaleSwitchStatus.RECOVERED, h.handover.recover())
+        assertTrue(h.port.calls.isEmpty())
+        assertFalse(h.journal.read().blocksAutoScale)
+    }
+
+    @Test fun unknownBootCountsCannotBeUsedAsExitEvidence() {
+        listOf(-1 to 10, 9 to -1, 0 to 10, 9 to 9).forEach { (saved, current) ->
+            val h = Harness(port = FakePort(state = AutoScaleOldInstanceState.UNKNOWN))
+            h.port.currentBootCount = current
+            assertTrue(h.journal.begin(record().copy(bootCount = saved)))
+            assertEquals(AutoScaleSwitchStatus.PAUSED, h.handover.recover())
+            assertTrue(h.journal.read().blocksAutoScale)
+        }
+    }
+
+    @Test fun recoveryUsesRecordedOldBackendAfterOfflineChoiceWasCommitted() {
+        val h = Harness(port = FakePort(state = AutoScaleOldInstanceState.UNKNOWN))
+        assertEquals(AutoScaleSwitchStatus.OFFLINE_SAVED_PAUSED, h.handover.switchTo(PrivilegeBackend.LOCAL_ADB))
+        h.port.state = AutoScaleOldInstanceState.CONNECTED
+        h.port.calls.clear()
+        assertEquals(AutoScaleSwitchStatus.RECOVERED, h.handover.recover())
+        assertEquals("oldState:SHIZUKU", h.port.calls.first())
+        assertTrue(h.port.calls.contains("awaitExit:SHIZUKU"))
+        assertEquals(PrivilegeBackend.LOCAL_ADB, h.gate.session.backend)
+    }
+
+    @Test fun reconnectRestoresAndConfirmsExitWithoutChangingBackend() {
+        val h = Harness()
+        assertEquals(AutoScaleSwitchStatus.RECOVERED, h.handover.reconnect())
+        assertEquals(listOf("oldState:SHIZUKU", "sendRestore", "awaitRestored", "requestExit:SHIZUKU", "awaitExit:SHIZUKU"), h.port.calls)
+        assertEquals(shizukuSession, h.gate.session)
+        assertTrue(h.savedChoices.isEmpty())
+        assertFalse(h.journal.read().blocksAutoScale)
+    }
+
+    @Test fun reconnectTimeoutKeepsDurableBarrierAndRecoversOnRetry() {
+        val h = Harness(port = FakePort(exited = false))
+        assertEquals(AutoScaleSwitchStatus.EXIT_TIMEOUT, h.handover.reconnect())
+        assertTrue(h.journal.read().record!!.reconnect)
+        assertEquals(PrivilegeOperationState.IDLE, h.gate.state)
+        h.port.exited = true
+        h.port.calls.clear()
+        assertEquals(AutoScaleSwitchStatus.RECOVERED, h.handover.reconnect())
+        assertFalse(h.port.calls.contains("sendRestore"))
+        assertTrue(h.port.calls.contains("awaitExit:SHIZUKU"))
+    }
+
+    @Test fun reconnectWithExistingOfflineBarrierRecoversRecordedOldBackend() {
+        val h = Harness(initial = PrivilegeSession(PrivilegeBackend.LOCAL_ADB, 5))
+        assertTrue(h.journal.begin(record()))
+        assertEquals(AutoScaleSwitchStatus.RECOVERED, h.handover.reconnect())
+        assertEquals("oldState:SHIZUKU", h.port.calls.first())
+        assertEquals(PrivilegeBackend.LOCAL_ADB, h.gate.session.backend)
+    }
+
+    @Test fun legacyRecordWithoutBootMetadataStaysReadableAndConservative() {
+        val h = Harness(port = FakePort(state = AutoScaleOldInstanceState.UNKNOWN))
+        assertTrue(h.journal.begin(record()))
+        val raw = h.store.values["entry"] as String
+        h.store.values["entry"] = org.json.JSONObject(raw).apply { remove("bootCount"); remove("oldExecutionUid"); remove("reconnect") }.toString()
+        assertEquals(-1, h.journal.read().record!!.bootCount)
+        assertEquals(AutoScaleSwitchStatus.PAUSED, h.handover.recover())
     }
 
     @Test

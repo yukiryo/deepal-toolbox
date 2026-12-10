@@ -357,6 +357,11 @@ class AutoScaleRuntimeTest {
             File(legacy, LegacyRootLedger.JOURNAL).writeText("broken")
             assertEquals(LegacyRootLedger.JOURNAL_BAK, LegacyRootLedger.selectSource(legacy)!!.name)
             File(legacy, LegacyRootLedger.JOURNAL).writeText("{\"version\":1,\"source\":\"primary\"}")
+            val loadSource = File("src/main/java/dev/deepal/toolbox/autoscale/AndroidTaskPort.kt")
+                .readText().substringAfter("fun load():")
+            assertTrue("运行时必须先恢复 .bak 再读主账本",
+                loadSource.indexOf("Os.rename(legacyBackup.path, journal.path)") in
+                    0 until loadSource.indexOf("if (!journal.exists())"))
             assertEquals(
                 "AndroidTaskPort.load 优先恢复备份账本",
                 LegacyRootLedger.JOURNAL_BAK,

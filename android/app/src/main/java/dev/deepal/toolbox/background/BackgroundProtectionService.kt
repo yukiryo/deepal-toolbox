@@ -129,6 +129,7 @@ class BackgroundProtectionService : Service() {
     }
 
     private fun runMaintenanceTick() {
+        dev.deepal.toolbox.autoscale.AutoScaleBridge.retryRecovery(this)
         // 切换/恢复屏障期间冻结旧后端重试；门禁释放后下一轮自动重新读取所选后端与代次。
         if (ToolboxPreferences.autoScaleBootDesired(this) && !AutoScaleFreeze.frozen(this)) {
             val rules = ToolboxPreferences.readAutoScaleRules(ToolboxPreferences.autoScale(this))
