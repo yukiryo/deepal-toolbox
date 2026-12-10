@@ -26,11 +26,21 @@ class DiagnosticsTest {
             }
             diagnostics.event("failure", DiagnosticResult.FAILURE,
                 "backend=SHIZUKU generation=7 password=sample-private-value /data/user/0/sample/cache/file.txt pairing_code=654321 /sdcard/Download/private-note.txt D:\\private\\sample-note.txt")
+            val recoveryEvents = mapOf(
+                "daemon_launch_probe" to "mode=current_identity evidence=LEDGER_PENDING",
+                "recovery_probe" to "old=SHIZUKU reason=unsupported_api android_api=33",
+                "recovery_probe_unavailable" to "old=LOCAL_ADB selected=LOCAL_ADB",
+                "recovery_bind_deferred" to "old=SHIZUKU reason=identity_unverified pending_ledger=true"
+            )
+            recoveryEvents.forEach { (stage, detail) ->
+                events.appendText(ToolboxDiagnostics.formatEventLine("autoscale", stage, DiagnosticResult.START, detail, null)!!)
+            }
             val report = ToolboxDiagnostics.readReportContent(directory, "header\n")
             assertTrue(report.startsWith("header\n"))
             listOf("MEDIA_CARD", "acquire", "busy", "release", "SHIZUKU", "generation=7").forEach {
                 assertTrue("导出遗漏 $it", report.contains(it))
             }
+            recoveryEvents.keys.forEach { assertTrue("导出遗漏恢复事件 $it", report.contains(it)) }
             listOf("sample-private-value", "/data/user/0", "654321", "/sdcard/", "D:\\private").forEach { assertFalse("导出泄露 $it", report.contains(it)) }
         } finally { directory.deleteRecursively() }
     }

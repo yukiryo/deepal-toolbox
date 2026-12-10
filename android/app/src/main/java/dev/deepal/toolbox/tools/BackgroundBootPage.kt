@@ -125,8 +125,8 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             logAction("boot", "toggle", "开机自动恢复=$value", DiagnosticResult.SUCCESS)
             update()
             if (value) activity.requestBackgroundPermissions()
-        }.apply { contentDescription = "开机后恢复已开启功能并自动同步本机 ADB 规则" }
-        context.addListRow(protectCard, "开机自动恢复", "开机后恢复已开启功能，并在本机 ADB 就绪时自动恢复监测与横屏规则。", trailing = bootToggle)
+        }.apply { contentDescription = "开机后恢复已开启功能，并在所选执行方式就绪时恢复规则" }
+        context.addListRow(protectCard, "开机自动恢复", "开机后恢复已开启功能，并在所选执行方式就绪时自动恢复监测与横屏规则。", trailing = bootToggle)
 
         val restoreCard = context.addPaneCard(focus, "将恢复的功能")
         bgRestoreBadge = context.statusBadge("未开启")
@@ -170,7 +170,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         )
     }
 
-    /** 支持窗格：本机 ADB 同步状态、最近恢复记录与运行边界说明（无嵌套卡片）。 */
+    /** 支持窗格：所选执行方式同步状态、最近恢复记录与运行边界说明（无嵌套卡片）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
         val backendStatus = context.addSupportingSection(supporting, "系统操作状态")

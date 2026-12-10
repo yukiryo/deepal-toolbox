@@ -42,12 +42,13 @@ class AutoScaleHandoverTest {
         val calls = mutableListOf<String>()
         var currentBootCount = -1
         var identity: String? = null
+        var stateProbe: ((PrivilegeBackend) -> AutoScaleOldInstanceState)? = null
         override fun bootCount(): Int = currentBootCount
         override fun instanceId(old: PrivilegeBackend): String? = identity
         override fun executionUid(old: PrivilegeBackend): Int = 2000
         override fun oldState(old: PrivilegeBackend): AutoScaleOldInstanceState {
             calls += "oldState:${old.name}"
-            return state
+            return stateProbe?.invoke(old) ?: state
         }
         override fun pendingRestoreFlag(): Boolean {
             calls += "pendingRestoreFlag"
@@ -520,6 +521,57 @@ class AutoScaleHandoverTest {
         }
         assertTrue(h.savedChoices.isEmpty())
         assertNull(h.journal.read().record)
+    }
+
+    @Test fun unsupportedPlatformsSwitchWithoutCreatingServicesOrRetainingStalePendingRestore() {
+        listOf(26, 33).forEach { api ->
+            val h = Harness(port = FakePort(pendingRestore = true))
+            h.port.stateProbe = { old ->
+                AutoScaleRecoveryProbe.disconnectedState(old, api,
+                    probe = { error("不支持缩放的系统不应查询旧实例") },
+                    confirmGone = { h.port.pendingRestore = false; true },
+                    bindShizuku = { error("不应创建必失败的服务") },
+                    recoverLocalAdb = { error("不应启动 ADB 守护") })
+            }
+            assertEquals(AutoScaleSwitchStatus.COMPLETED, h.handover.switchTo(PrivilegeBackend.LOCAL_ADB))
+            assertEquals(PrivilegeBackend.LOCAL_ADB, h.gate.session.backend)
+            assertEquals(PrivilegeSwitchStatus.CLEAR, h.journal.read().status)
+            assertFalse(h.port.pendingRestore)
+            assertEquals(listOf("oldState:SHIZUKU", "pendingRestoreFlag"), h.port.calls)
+        }
+    }
+
+    @Test fun disconnectedApi34SwitchProbesFirstAndOnlyRestoresInstancesThatActuallyNeedRecovery() {
+        AutoScaleRecoveryProbe.Result.entries.forEach { evidence ->
+            val h = Harness()
+            val reads = mutableListOf<String>()
+            h.port.stateProbe = { old ->
+                AutoScaleRecoveryProbe.disconnectedState(old, 34,
+                    probe = { reads += "probe"; evidence },
+                    confirmGone = { reads += "confirm"; h.port.pendingRestore = false; true },
+                    bindShizuku = { reads += "bind"; true },
+                    recoverLocalAdb = { error("旧后端不是 ADB") })
+            }
+            val status = h.handover.switchTo(PrivilegeBackend.LOCAL_ADB)
+            when (evidence) {
+                AutoScaleRecoveryProbe.Result.GONE_SAFE -> {
+                    assertEquals(AutoScaleSwitchStatus.COMPLETED, status)
+                    assertEquals(listOf("probe", "confirm"), reads)
+                    assertEquals(listOf("oldState:SHIZUKU", "pendingRestoreFlag"), h.port.calls)
+                }
+                AutoScaleRecoveryProbe.Result.RUNNING, AutoScaleRecoveryProbe.Result.LEDGER_PENDING -> {
+                    assertEquals(AutoScaleSwitchStatus.COMPLETED, status)
+                    assertEquals(listOf("probe", "bind"), reads)
+                    assertEquals(listOf("oldState:SHIZUKU", "sendRestore", "awaitRestored", "requestExit:SHIZUKU", "awaitExit:SHIZUKU"), h.port.calls)
+                }
+                AutoScaleRecoveryProbe.Result.UNKNOWN -> {
+                    assertEquals(AutoScaleSwitchStatus.OFFLINE_SAVED_PAUSED, status)
+                    assertEquals(listOf("probe"), reads)
+                    assertEquals(listOf("oldState:SHIZUKU"), h.port.calls)
+                    assertTrue(h.journal.read().blocksAutoScale)
+                }
+            }
+        }
     }
 
     /** Android 接口的内存实现；模拟先改内存、再返回磁盘结果的真实行为。 */

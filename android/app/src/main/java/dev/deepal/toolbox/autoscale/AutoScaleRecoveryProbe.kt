@@ -24,7 +24,35 @@ internal object AutoScaleRecoveryProbe {
         JSONObject(snapshot).getInt("executionUid").takeIf { it == 0 || it == 2000 } ?: -1
     }.getOrDefault(-1)
 
-    fun command(packageName: String, ownerUid: Int, expectedExecutionUid: Int, restoredPid: Int = -1): String {
+    /** 旧后端优先，只读查询返回 null 表示当前身份不可用。 */
+    fun readOldLedger(old: PrivilegeBackend, selected: PrivilegeBackend,
+        read: (PrivilegeBackend) -> LocalShellResult?): LocalShellResult? =
+        read(old) ?: if (selected != old) read(selected) else null
+
+    /** 无活 Binder 时的恢复分流；外部身份访问和持久化仍由桥接层负责。 */
+    fun disconnectedState(old: PrivilegeBackend, api: Int, probe: () -> Result,
+        confirmGone: () -> Boolean, bindShizuku: () -> Boolean,
+        recoverLocalAdb: () -> Boolean): AutoScaleOldInstanceState {
+        // 这些系统版本从未支持任务缩放；无活 Binder 就不应为切换方式创建服务。
+        if (api < 34) return if (confirmGone()) AutoScaleOldInstanceState.CONFIRMED_GONE else AutoScaleOldInstanceState.UNKNOWN
+        return when (val evidence = probe()) {
+            Result.GONE_SAFE -> if (confirmGone()) AutoScaleOldInstanceState.CONFIRMED_GONE else AutoScaleOldInstanceState.UNKNOWN
+            Result.LEDGER_PENDING, Result.RUNNING -> {
+                val connected = if (old == PrivilegeBackend.SHIZUKU) bindShizuku()
+                    else evidence == Result.LEDGER_PENDING && recoverLocalAdb()
+                if (connected) AutoScaleOldInstanceState.CONNECTED else AutoScaleOldInstanceState.UNKNOWN
+            }
+            Result.UNKNOWN -> AutoScaleOldInstanceState.UNKNOWN
+        }
+    }
+
+    fun canRecoverShizuku(expectedUid: Int, ledgerUid: Int, actualUid: Int, pendingLedger: Boolean): Boolean =
+        actualUid in listOf(0, 2000) && (expectedUid == -1 || expectedUid == actualUid) &&
+            // 进程名命中本身不能证明旧实例身份；未知身份只可由唯一待恢复账本补足。
+            (if (pendingLedger) ledgerUid == actualUid else expectedUid == actualUid)
+
+    fun command(packageName: String, ownerUid: Int, expectedExecutionUid: Int, restoredPid: Int = -1,
+        normalLaunch: Boolean = false): String {
         require(AutoScaleDaemonProtocol.isValidPackage(packageName))
         require(restoredPid == -1 || restoredPid > 0)
         val shell = AutoScaleDirectoryPolicy.path(ownerUid, 2000)
@@ -34,19 +62,24 @@ internal object AutoScaleRecoveryProbe {
             "autoscale_boot=\$(cat /proc/sys/kernel/random/boot_id) || exit 42; " +
             "printf 'UID=%s\\nBOOT=%s\\n' \"\$autoscale_uid\" \"\$autoscale_boot\"; " +
             "autoscale_ps=\$(ps -A -ww -o PID,ARGS) || exit 43; " +
-            "if printf '%s\\n' \"\$autoscale_ps\" | awk '\$1 != $restoredPid && ((\$2 ~ /app_process/ && " +
+            "printf '%s\\n' \"\$autoscale_ps\" | awk '\$1 != $restoredPid && ((\$2 ~ /app_process/ && " +
             "index(\$0, \"dev.deepal.toolbox.autoscale.AutoScaleDaemonMain\") && " +
             "index(\$0, \"--pkg $packageName \")) || \$2 == \"$packageName:auto_scale\") " +
-            "{ found=1 } END { exit !found }'; then echo RUNNING; exit 0; fi; " +
+            "{ found=1 } END { exit !found }'; autoscale_scan=\$?; " +
+            "case \"\$autoscale_scan\" in 0) echo RUNNING; exit 0 ;; 1) ;; *) exit 43 ;; esac; " +
             "if [ '$expectedExecutionUid' = 0 ] && [ \"\$autoscale_uid\" != 0 ]; then exit 44; fi; " +
             "for autoscale_dir in '$shell' '$root'; do " +
+            (if (normalLaunch) "if [ \"\$autoscale_uid\" = 2000 ] && [ \"\$autoscale_dir\" = '$root' ]; then continue; fi; " else "") +
             "if [ -L \"\$autoscale_dir\" ]; then exit 45; fi; " +
             "if [ -e \"\$autoscale_dir\" ]; then " +
             "if [ \"\$autoscale_dir\" = '$root' ] && [ \"\$autoscale_uid\" != 0 ]; then " +
             (if (expectedExecutionUid == 2000) "continue; " else "echo UNKNOWN; exit 0; ") +
             "fi; " +
-            "[ -d \"\$autoscale_dir\" ] && [ -r \"\$autoscale_dir\" ] && [ -x \"\$autoscale_dir\" ] || exit 46; " +
+            "[ -d \"\$autoscale_dir\" ] || exit 46; " +
             "autoscale_owner=\$(stat -c %u \"\$autoscale_dir\") || exit 47; " +
+            // root 正常启动只读取自己的隔离目录和旧版 root 目录；shell 账本由另一身份管理。
+            (if (normalLaunch) "if [ \"\$autoscale_uid\" = 0 ] && [ \"\$autoscale_dir\" = '$shell' ] && [ \"\$autoscale_owner\" = 2000 ]; then continue; fi; " else "") +
+            "[ -r \"\$autoscale_dir\" ] && [ -x \"\$autoscale_dir\" ] || exit 46; " +
             "case \"\$autoscale_dir\" in '$root') [ \"\$autoscale_owner\" = 0 ] || exit 48 ;; " +
             "*) if [ \"\$autoscale_owner\" != 2000 ]; then " +
             "[ \"\$autoscale_uid\" = 0 ] && [ \"\$autoscale_owner\" = 0 ] && [ '$expectedExecutionUid' != 2000 ] || exit 48; fi ;; esac; " +

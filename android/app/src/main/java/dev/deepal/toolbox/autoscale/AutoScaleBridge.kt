@@ -366,8 +366,9 @@ object AutoScaleBridge {
             if (hasLiveRemote() || PrivilegeSwitchJournal(ToolboxPreferences.privilegeSwitch(app)).read().blocksAutoScale) return
             val evidence = runCatching {
                 AutoScaleRecoveryProbe.classify(LocalAdbRuntime.execShell(app,
-                    AutoScaleRecoveryProbe.command(app.packageName, Process.myUid(), -1)))
+                    AutoScaleRecoveryProbe.command(app.packageName, Process.myUid(), -1, normalLaunch = true)))
             }.getOrDefault(AutoScaleRecoveryProbe.Result.UNKNOWN)
+            change("daemon_launch_probe", "mode=current_identity evidence=$evidence")
             if (evidence != AutoScaleRecoveryProbe.Result.GONE_SAFE) {
                 event("daemon_launch_deferred", "reason=old_instance_or_ledger evidence=$evidence")
                 // 正常启动同样不能绕过未知旧实例；释放当前操作门禁后走统一恢复。
@@ -502,7 +503,7 @@ object AutoScaleBridge {
             return
         }
         val deathRecipient = IBinder.DeathRecipient {
-            worker.execute { worker.execute { handleInstanceDied(connection.session, connection.generation, binder) } }
+            worker.execute { handleInstanceDied(connection.session, connection.generation, binder) }
         }
         try {
             binder.linkToDeath(deathRecipient, 0)
@@ -1043,6 +1044,7 @@ object AutoScaleBridge {
                 val outcome = handover(app).reconnect()
                 event("reconnect_handover", "result=$outcome")
                 afterHandover(outcome)
+                if (outcome == AutoScaleSwitchStatus.RECOVERED) return@execute
                 if (outcome != AutoScaleSwitchStatus.RECOVERED && outcome != AutoScaleSwitchStatus.NOTHING_TO_RECOVER) {
                     lastError = "旧监测服务恢复或退出尚未确认。请在关于页恢复旧执行方式后重试。"
                     return@execute
@@ -1401,23 +1403,18 @@ object AutoScaleBridge {
         recoveryLedgerUid = -1
         return runCatching {
             // 此处只读核验旧实例，不修改选择、不执行其他业务、不向旧目录写入。
-            val result = when (record.oldBackend) {
-                PrivilegeBackend.LOCAL_ADB -> {
-                    if (LocalAdbRuntime.probe(app).ready) LocalAdbRuntime.execShell(app, command)
-                    else {
+            val result = AutoScaleRecoveryProbe.readOldLedger(record.oldBackend, gate.session.backend) { backend ->
+                when (backend) {
+                    PrivilegeBackend.LOCAL_ADB -> {
+                        if (LocalAdbRuntime.probe(app).ready) LocalAdbRuntime.execShell(app, command) else null
+                    }
+                    PrivilegeBackend.SHIZUKU -> {
                         val state = ShizukuGateway.state(app)
-                        if (!state.running || !state.granted || state.preV11) return AutoScaleRecoveryProbe.Result.UNKNOWN
-                        ShizukuShellTransport.session().exec(command)
+                        if (state.running && state.granted && !state.preV11) ShizukuShellTransport.session().exec(command) else null
                     }
                 }
-                PrivilegeBackend.SHIZUKU -> {
-                    val state = ShizukuGateway.state(app)
-                    if (state.running && state.granted && !state.preV11) ShizukuShellTransport.session().exec(command)
-                    else {
-                        if (gate.session.backend != PrivilegeBackend.LOCAL_ADB || !LocalAdbRuntime.probe(app).ready) return AutoScaleRecoveryProbe.Result.UNKNOWN
-                        LocalAdbRuntime.execShell(app, command)
-                    }
-                }
+            } ?: return AutoScaleRecoveryProbe.Result.UNKNOWN.also {
+                event("recovery_probe_unavailable", "old=${record.oldBackend} selected=${gate.session.backend}")
             }
             recoveryLedgerUid = AutoScaleRecoveryProbe.pendingLedgerUid(result)
             AutoScaleRecoveryProbe.classify(result)
@@ -1427,8 +1424,16 @@ object AutoScaleBridge {
         }
     }
 
-    private fun bindRecoveryShizuku(app: Context, record: PrivilegeSwitchRecord): Boolean {
+    private fun bindRecoveryShizuku(app: Context, record: PrivilegeSwitchRecord, pendingLedger: Boolean): Boolean {
         check(AutoScaleFreeze.switching(gate.state))
+        val state = runCatching { ShizukuGateway.state(app) }.getOrNull()
+        if (state?.let { it.running && it.granted && !it.preV11 } != true) return false
+        val uid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
+        if (!AutoScaleRecoveryProbe.canRecoverShizuku(record.oldExecutionUid, recoveryLedgerUid, uid, pendingLedger)) {
+            lastError = "旧 Shizuku 身份与当前服务不同或尚未确认，请使用原授权身份恢复旧账本。"
+            event("recovery_bind_deferred", "old=SHIZUKU reason=identity_unverified pending_ledger=$pendingLedger")
+            return false
+        }
         val future = CompletableFuture<IBinder>()
         val args = shizukuArgs ?: Shizuku.UserServiceArgs(ComponentName(app, AutoScaleUserService::class.java))
             .daemon(true).tag(USER_SERVICE_TAG).version(AutoScaleUserService.SERVICE_VERSION)
@@ -1510,31 +1515,26 @@ object AutoScaleBridge {
                 exited != null && exited.backend == old && exited.generation == activeGeneration) {
                 return AutoScaleOldInstanceState.CONFIRMED_GONE
             }
-            if (old == PrivilegeBackend.SHIZUKU) {
-                val state = runCatching { ShizukuGateway.state(app) }.getOrNull()
-                if (state?.let { it.running && it.granted && !it.preV11 } == true) {
-                    val uid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
-                    if (record.oldExecutionUid == -1 || record.oldExecutionUid == uid) {
-                        return if (bindRecoveryShizuku(app, record)) AutoScaleOldInstanceState.CONNECTED else AutoScaleOldInstanceState.UNKNOWN
+            var evidence = AutoScaleRecoveryProbe.Result.UNKNOWN
+            return AutoScaleRecoveryProbe.disconnectedState(old, Build.VERSION.SDK_INT,
+                probe = {
+                    probeOldLedger(app, record).also {
+                        evidence = it
+                        event("recovery_probe", "old=$old evidence=$it")
+                        lastError = when (it) {
+                            AutoScaleRecoveryProbe.Result.GONE_SAFE -> ""
+                            AutoScaleRecoveryProbe.Result.LEDGER_PENDING -> "旧账本尚未恢复，请连接旧执行方式后在关于页重试。"
+                            AutoScaleRecoveryProbe.Result.RUNNING -> "旧监测服务仍存活，正在等待恢复后退出，请稍后在关于页重试。"
+                            AutoScaleRecoveryProbe.Result.UNKNOWN -> "无法读取或核验旧服务账本，请保持旧执行方式可用后在关于页重试。"
+                        }
                     }
-                    lastError = "旧 Shizuku 身份与当前服务不同，请使用原授权身份恢复旧账本。"
-                    return AutoScaleOldInstanceState.UNKNOWN
-                }
-            }
-            val evidence = probeOldLedger(app, record)
-            event("recovery_probe", "old=$old evidence=$evidence")
-            when (evidence) {
-                AutoScaleRecoveryProbe.Result.GONE_SAFE -> {
-                    if (store().edit().putBoolean("pendingRestore", false).commit()) return AutoScaleOldInstanceState.CONFIRMED_GONE
-                }
-                AutoScaleRecoveryProbe.Result.LEDGER_PENDING -> {
-                    if (old == PrivilegeBackend.LOCAL_ADB && launchRecoveryLocalAdb(app, record)) return AutoScaleOldInstanceState.CONNECTED
-                    lastError = "旧账本尚未恢复，请连接旧执行方式后在关于页重试。"
-                }
-                AutoScaleRecoveryProbe.Result.RUNNING -> lastError = "旧监测服务仍存活，正在等待恢复后退出，请稍后在关于页重试。"
-                AutoScaleRecoveryProbe.Result.UNKNOWN -> lastError = "无法读取或核验旧服务账本，请保持旧执行方式可用后在关于页重试。"
-            }
-            return AutoScaleOldInstanceState.UNKNOWN
+                },
+                confirmGone = {
+                    if (Build.VERSION.SDK_INT < 34) event("recovery_probe", "old=$old reason=unsupported_api android_api=${Build.VERSION.SDK_INT}")
+                    store().edit().putBoolean("pendingRestore", false).commit()
+                },
+                bindShizuku = { bindRecoveryShizuku(app, record, evidence == AutoScaleRecoveryProbe.Result.LEDGER_PENDING) },
+                recoverLocalAdb = { launchRecoveryLocalAdb(app, record) })
         }
 
         override fun pendingRestoreFlag(): Boolean = runCatching {

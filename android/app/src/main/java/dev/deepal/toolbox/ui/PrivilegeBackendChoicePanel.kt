@@ -54,7 +54,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
     private var lastSwitchResult: String? = null
     private var rendering = false
     private var actionKey: Pair<PrivilegeBackendAction, Boolean>? = null
-    private var recoveryKey: Pair<PrivilegeBackend?, Boolean>? = null
+    private var recoveryKey: Triple<PrivilegeBackend?, PrivilegeBackendAction, Boolean>? = null
     private var recovering = false
     private val selection = PrivilegeBackendSelection(
         selected = { PrivilegeRuntime.selected(activity.applicationContext) },
@@ -142,20 +142,22 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
     private fun refresh() {
         if (probeJob?.isActive == true) return
         probeJob = scope.launch {
+            val selected = PrivilegeRuntime.selected(activity.applicationContext)
+            val recoveryOld = PrivilegeRuntime.switchRecoveryRecord(activity.applicationContext).record?.oldBackend
             val probed = withContext(Dispatchers.IO) {
                 PrivilegeBackend.entries.associateWith { backend ->
-                    if (backend == PrivilegeRuntime.selected(activity.applicationContext)) {
+                    if (backend == selected || backend == recoveryOld) {
                         runCatching { PrivilegeRuntime.state(activity.applicationContext, backend) }.getOrNull()
                     } else PrivilegeRuntime.cachedState(activity.applicationContext, backend)
                 }
             }
             if (!isAttachedToWindow) return@launch
-            val selected = PrivilegeRuntime.selected(activity.applicationContext)
-            latestState = probed[selected] ?: PrivilegeRuntime.cachedState(activity.applicationContext, selected)
+            val currentSelected = PrivilegeRuntime.selected(activity.applicationContext)
+            latestState = probed[currentSelected] ?: PrivilegeRuntime.cachedState(activity.applicationContext, currentSelected)
             availabilities = PrivilegeBackend.entries.associateWith { backend ->
                 probed[backend]?.availability ?: PrivilegeRuntime.cachedState(activity.applicationContext, backend).availability
             }
-            if (!switching) displayBackend = selected
+            if (!switching) displayBackend = currentSelected
             if (lastSwitchResult == null) detail.setTextAnimated(latestState?.message.orEmpty())
             render()
         }
@@ -200,14 +202,15 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
             if (action != PrivilegeBackendAction.NONE) addAvailabilityAction(action, !blocked)
         }
         val old = PrivilegeRuntime.switchRecoveryRecord(activity.applicationContext).record?.oldBackend
-        val nextRecoveryKey = old to blocked
+        val oldAction = old?.let {
+            PrivilegeBackendChoicePolicy.action(it, availabilities[it] ?: PrivilegeAvailability.NOT_CONNECTED)
+        } ?: PrivilegeBackendAction.NONE
+        val nextRecoveryKey = Triple(old, oldAction, blocked)
         if (nextRecoveryKey != recoveryKey) {
             recoveryKey = nextRecoveryKey
             recoveryHost.removeAllViews()
             if (old != null) {
-                val oldState = PrivilegeRuntime.cachedState(activity.applicationContext, old)
-                PrivilegeBackendActions.button(activity,
-                    PrivilegeBackendChoicePolicy.action(old, oldState.availability))?.let { button ->
+                PrivilegeBackendActions.button(activity, oldAction) { refresh() }?.let { button ->
                     button.isEnabled = !blocked
                     recoveryHost.addView(button, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
                 }
