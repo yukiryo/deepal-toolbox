@@ -25,6 +25,7 @@ import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.LocalAdbConfigDialog
 import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
+import dev.deepal.toolbox.ui.LabCoexistence
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -568,6 +569,11 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun enableAutoScale() {
+        if (disposed || isBusy) return
+        LabCoexistence.confirm(activity) { if (!disposed && !isBusy) enableConfirmedAutoScale() }
+    }
+
+    private fun enableConfirmedAutoScale() {
         logAction(MODULE, "enable", "点击启用自动缩放", DiagnosticResult.START)
         runOperation("启用自动缩放", "enable") {
             requirePlatform()

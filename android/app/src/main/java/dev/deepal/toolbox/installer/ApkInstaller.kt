@@ -117,11 +117,13 @@ object ApkInstaller {
                 ToolboxDiagnostics.event("installer", "install", DiagnosticResult.SUCCESS,
                     "channel=${outcome.channel} confirmed=${outcome.confirmedInstalled}")
             }.onFailure { error ->
+                if (relaunchSelf) UpdatePreferences.consumePendingSelfRelaunch(appContext)
                 ToolboxDiagnostics.eventChain("installer", "install", "所选执行方式安装未完成", error)
             }
         } catch (cancelled: CancellationException) {
-            ToolboxDiagnostics.event("installer", "install", DiagnosticResult.FAILURE, "所选执行方式安装已取消")
-            throw cancelled
+            if (relaunchSelfOnSuccess) UpdatePreferences.consumePendingSelfRelaunch(appContext)
+            ToolboxDiagnostics.event("installer", "install", DiagnosticResult.FAILURE, "安装等待已取消；已提交时结果未确认，不自动重试")
+            throw CancellationException("安装等待已取消；如已提交，请先检查应用列表或系统通知，再决定是否重试").apply { initCause(cancelled) }
         } catch (error: Throwable) {
             ToolboxDiagnostics.eventChain("installer", "install", "所选执行方式安装未完成", error)
             Result.failure(error)

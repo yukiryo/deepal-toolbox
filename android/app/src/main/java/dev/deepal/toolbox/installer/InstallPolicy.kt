@@ -78,7 +78,7 @@ object DirectInstallStatusPolicy {
 
     fun describeFailure(status: Int, rawMessage: String): String {
         val summary = when (status) {
-            STATUS_PENDING_USER_ACTION -> "系统要求额外人工确认"
+            STATUS_PENDING_USER_ACTION -> "系统要求额外人工确认，本次直装未完成；请改用系统安装界面或检查安装权限"
             STATUS_FAILURE_BLOCKED -> "系统策略阻止了静默安装（状态 $status）"
             STATUS_FAILURE_ABORTED -> "系统中止了本次安装（状态 $status）"
             STATUS_FAILURE_INVALID -> "安装包无效或版本号低于当前版本（状态 $status）"

@@ -10,6 +10,9 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.update.UpdatePreferences
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import dev.deepal.toolbox.privilege.PrivilegeOperationGate
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -102,6 +105,36 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
 
         private val waiters = ConcurrentHashMap<Int, PendingWaiter>()
 
+        /** 提交一次；待确认、超时、取消都结束本次等待，注销后的结果不再产生重开副作用。 */
+        internal suspend fun commitAndAwait(
+            sessionId: Int,
+            token: String,
+            lease: PrivilegeOperationGate.Lease,
+            timeoutMs: Long,
+            cancelPending: () -> Unit,
+            commit: () -> Unit
+        ): DirectInstallCallback? {
+            try {
+                val deferred = register(sessionId, token) { lease.close() }
+                commit()
+                val result = withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ToolboxDiagnostics.event("installer", "direct_wait_end",
+                    if (result?.status == 0) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+                    "result=${if (result == null) "timeout_unknown" else if (result.status == -1) "user_action_required" else "terminal"}")
+                return result
+            } catch (cancelled: CancellationException) {
+                ToolboxDiagnostics.event("installer", "direct_wait_cancelled", DiagnosticResult.FAILURE,
+                    "submitted_result_unknown=true")
+                throw cancelled
+            } finally {
+                unregister(sessionId, token)
+                runCatching { cancelPending() }
+                lease.close()
+                ToolboxDiagnostics.event("installer", "direct_wait_released", DiagnosticResult.SUCCESS,
+                    "waiter_removed=true lease_closed=true")
+            }
+        }
+
         fun register(sessionId: Int, requestToken: String, onTerminal: () -> Unit = {}): CompletableDeferred<DirectInstallCallback> {
             val deferred = CompletableDeferred<DirectInstallCallback>()
             val previous = waiters.put(sessionId, PendingWaiter(requestToken, deferred, onTerminal))
@@ -127,7 +160,7 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
             waiters.compute(sessionId) { _, existing ->
                 if (existing != null && existing.requestToken == requestToken) {
                     matched = existing
-                    if (status == DirectInstallStatusPolicy.STATUS_PENDING_USER_ACTION) existing else null
+                    null
                 } else {
                     existing
                 }
@@ -135,17 +168,15 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
             val waiter = matched
             if (waiter != null) {
                 waiter.deferred.complete(DirectInstallCallback(sessionId, status, message))
-                if (status != DirectInstallStatusPolicy.STATUS_PENDING_USER_ACTION) runCatching { waiter.onTerminal() }
+                runCatching { waiter.onTerminal() }
                 return true
             }
-            if (status == DirectInstallStatusPolicy.STATUS_PENDING_USER_ACTION) {
-                ToolboxDiagnostics.event(
+            ToolboxDiagnostics.event(
                     "installer",
-                    "direct_late_pending",
+                    "direct_callback_ignored",
                     DiagnosticResult.FAILURE,
-                    "收到超时或取消后的待确认回调；session=$sessionId"
+                    "reason=unregistered_or_token_mismatch status=$status"
                 )
-            }
             return false
         }
 

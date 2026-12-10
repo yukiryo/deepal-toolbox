@@ -94,6 +94,14 @@ class PrivilegeRoutingGuardTest {
         assertFalse(File(source, "adb/AdbInstaller.kt").readText().contains("PrivilegeRuntime"))
     }
 
+    @Test fun labEnableRequiresAnExplicitCoexistenceConfirmationAndPackageVisibility() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        assertTrue(manifest.contains("<package android:name=\"dev.deepal.toolbox\""))
+        listOf("tools/AutoScalePage.kt", "tools/ForceLandscapePage.kt").forEach { path ->
+            assertTrue("$path 缺少实验包启用确认", File(source, path).readText().contains("LabCoexistence.confirm("))
+        }
+    }
+
     @Test fun privilegeDiagnosticEventsShareTheAboutExportPath() {
         assertTrue(File(source, "privilege/PrivilegeBackendState.kt").readText().contains("ToolboxDiagnostics.event(\"privilege\""))
         val about = File(source, "tools/AboutPage.kt").readText()

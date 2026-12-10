@@ -38,6 +38,7 @@ class DirectInstallCoordinator(private val port: DirectInstallPort, private val 
         }
         var id = -1
         var submitted = false
+        var pendingUserAction = false
         try {
             currentCoroutineContext().ensureActive()
             onStage("正在通过 Shizuku 创建安装会话…")
@@ -65,6 +66,7 @@ class DirectInstallCoordinator(private val port: DirectInstallPort, private val 
                     submitted = true
                 } ?: throw DirectInstallFailureException(DirectInstallFailureKind.TIMEOUT, "安装已提交但结果尚未确认，请检查应用列表后再决定是否重试")
                 val kind = DirectInstallStatusPolicy.classifyStatus(callback.status)
+                pendingUserAction = kind == DirectInstallFailureKind.USER_ACTION_REQUIRED
                 if (kind != null) throw DirectInstallFailureException(kind, DirectInstallStatusPolicy.describeFailure(callback.status, callback.message))
                 return InstallOutcome(InstallChannel.SHIZUKU_DIRECT, true, "已通过 Shizuku 完成安装")
             }
@@ -77,7 +79,7 @@ class DirectInstallCoordinator(private val port: DirectInstallPort, private val 
                 if (submitted) DirectInstallFailureKind.TIMEOUT else DirectInstallFailureKind.CHANNEL_UNAVAILABLE,
                 if (submitted) "安装已提交但结果未知，请检查应用列表后再决定是否重试" else "Shizuku 安装通道未能提交", error)
         } finally {
-            if (id >= 0 && !submitted) runCatching { port.abandonSession(id) }
+            if (id >= 0 && (!submitted || pendingUserAction)) runCatching { port.abandonSession(id) }
         }
     }
 }

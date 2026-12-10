@@ -27,6 +27,7 @@ import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.LocalAdbConfigDialog
 import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
+import dev.deepal.toolbox.ui.LabCoexistence
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -443,6 +444,12 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun toggleEnabled() {
+        if (disposed || isBusy || activeDialog != null) return
+        if (desiredEnabled) toggleConfirmedEnabled()
+        else LabCoexistence.confirm(activity) { if (!disposed && !isBusy) toggleConfirmedEnabled() }
+    }
+
+    private fun toggleConfirmedEnabled() {
         if (disposed || isBusy || activeDialog != null) return
         val nextEnabled = !desiredEnabled
         if (nextEnabled) {

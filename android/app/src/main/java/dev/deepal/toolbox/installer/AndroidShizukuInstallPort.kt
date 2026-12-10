@@ -10,7 +10,6 @@ import dev.deepal.toolbox.privilege.PrivilegeOperation
 import dev.deepal.toolbox.privilege.PrivilegeOperationGate
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.shizuku.ShizukuGateway
-import kotlinx.coroutines.withTimeoutOrNull
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
@@ -171,24 +170,14 @@ private class AndroidDirectSession(
 
     override suspend fun commitAndAwait(sessionId: Int, timeoutMs: Long, onCommitStarted: () -> Unit): DirectInstallCallback? {
         val token = UUID.randomUUID().toString()
-        // 持有到确定终态；等待者取消或超时后仍由真实系统回调释放，避免切换后重复提交。
         val pendingLease = PrivilegeRuntime.acquire(appContext, PrivilegeOperation.INSTALL, operation)
-        val deferred = DirectInstallResultReceiver.register(sessionId, token) { pendingLease.close() }
-        val pending = DirectInstallResultReceiver.resultPendingIntent(appContext, sessionId, token, relaunchSelf)
-        var commitAttempted = false
-        var terminalResult = false
-        try {
+        var pending: android.app.PendingIntent? = null
+        return DirectInstallResultReceiver.commitAndAwait(sessionId, token, pendingLease, timeoutMs,
+            cancelPending = { pending?.cancel() }) {
+            val callback = DirectInstallResultReceiver.resultPendingIntent(appContext, sessionId, token, relaunchSelf)
+            pending = callback
             onCommitStarted()
-            commitAttempted = true
-            session.commit(pending.intentSender)
-            val result = withTimeoutOrNull(timeoutMs) { deferred.await() }
-            terminalResult = result != null && result.status != DirectInstallStatusPolicy.STATUS_PENDING_USER_ACTION
-            return result
-        } finally {
-            if (!commitAttempted || terminalResult) {
-                DirectInstallResultReceiver.unregister(sessionId, token)
-                runCatching { pending.cancel() }
-            }
+            session.commit(callback.intentSender)
         }
     }
 

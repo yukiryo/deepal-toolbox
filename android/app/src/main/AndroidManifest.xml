@@ -18,6 +18,7 @@
         这里显式列出全部 26 个卡片槽位与桥模板包；不使用 QUERY_ALL_PACKAGES。
     -->
     <queries>
+        <package android:name="dev.deepal.toolbox" />
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.tinnove.launcher" />
         <package android:name="com.ximalaya.ting.android.car" />
