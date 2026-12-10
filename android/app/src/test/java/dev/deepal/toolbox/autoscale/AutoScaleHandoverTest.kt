@@ -42,10 +42,11 @@ class AutoScaleHandoverTest {
         val calls = mutableListOf<String>()
         var currentBootCount = -1
         var identity: String? = null
+        var serviceUid = 2000
         var stateProbe: ((PrivilegeBackend) -> AutoScaleOldInstanceState)? = null
         override fun bootCount(): Int = currentBootCount
         override fun instanceId(old: PrivilegeBackend): String? = identity
-        override fun executionUid(old: PrivilegeBackend): Int = 2000
+        override fun executionUid(old: PrivilegeBackend): Int = serviceUid
         override fun oldState(old: PrivilegeBackend): AutoScaleOldInstanceState {
             calls += "oldState:${old.name}"
             return stateProbe?.invoke(old) ?: state
@@ -521,6 +522,20 @@ class AutoScaleHandoverTest {
         }
         assertTrue(h.savedChoices.isEmpty())
         assertNull(h.journal.read().record)
+    }
+
+    @Test fun disconnectedLocalAdbReconnectCreatesAnUnknownUidRecordThatUsesTheCurrentAdbIdentity() {
+        val h = Harness(initial = PrivilegeSession(PrivilegeBackend.LOCAL_ADB, 4L))
+        h.port.serviceUid = -1
+        h.port.stateProbe = {
+            val record = h.journal.read().record!!
+            if (AutoScaleRecoveryProbe.reconnectUsesCurrentIdentity(record, h.gate.session.backend))
+                AutoScaleOldInstanceState.CONFIRMED_GONE else AutoScaleOldInstanceState.UNKNOWN
+        }
+        assertEquals(AutoScaleSwitchStatus.RECOVERED, h.handover.reconnect())
+        assertEquals(PrivilegeSwitchStatus.CLEAR, h.journal.read().status)
+        assertEquals(PrivilegeBackend.LOCAL_ADB, h.gate.session.backend)
+        assertTrue(h.savedChoices.isEmpty())
     }
 
     @Test fun unsupportedPlatformsSwitchWithoutCreatingServicesOrRetainingStalePendingRestore() {

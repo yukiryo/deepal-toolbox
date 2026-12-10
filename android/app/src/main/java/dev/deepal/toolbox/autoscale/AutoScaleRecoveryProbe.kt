@@ -4,6 +4,7 @@ import dev.deepal.toolbox.adb.LocalShellResult
 import dev.deepal.toolbox.privilege.AutoScaleDirectoryPolicy
 import dev.deepal.toolbox.privilege.PrivilegeBackend
 import dev.deepal.toolbox.privilege.PrivilegeSwitchJournal
+import dev.deepal.toolbox.privilege.PrivilegeSwitchRecord
 import org.json.JSONObject
 
 /** 复用原进程名/身份目录和账本；仅只读核验，不根据 PID 杀进程。 */
@@ -50,6 +51,12 @@ internal object AutoScaleRecoveryProbe {
         actualUid in listOf(0, 2000) && (expectedUid == -1 || expectedUid == actualUid) &&
             // 进程名命中本身不能证明旧实例身份；未知身份只可由唯一待恢复账本补足。
             (if (pendingLedger) ledgerUid == actualUid else expectedUid == actualUid)
+
+    /** 同方式重连的身份范围；跨后端或明确记录的旧身份不能用当前身份替代。 */
+    fun reconnectUsesCurrentIdentity(record: PrivilegeSwitchRecord, selected: PrivilegeBackend): Boolean =
+        record.reconnect && record.oldExecutionUid == -1 &&
+            record.oldBackend == PrivilegeBackend.LOCAL_ADB && record.targetBackend == PrivilegeBackend.LOCAL_ADB &&
+            selected == PrivilegeBackend.LOCAL_ADB
 
     fun command(packageName: String, ownerUid: Int, expectedExecutionUid: Int, restoredPid: Int = -1,
         normalLaunch: Boolean = false): String {

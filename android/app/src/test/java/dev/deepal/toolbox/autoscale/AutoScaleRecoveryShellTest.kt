@@ -1,6 +1,9 @@
 package dev.deepal.toolbox.autoscale
 
 import dev.deepal.toolbox.adb.LocalShellResult
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeRestoreState
+import dev.deepal.toolbox.privilege.PrivilegeSwitchRecord
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -27,8 +30,8 @@ class AutoScaleRecoveryShellTest {
         }
     }
 
-    private fun run(fixture: Fixture, expectedUid: Int = -1, normalLaunch: Boolean = false): LocalShellResult {
-        val command = AutoScaleRecoveryProbe.command(pkg, 10123, expectedUid, normalLaunch = normalLaunch)
+    private fun run(fixture: Fixture, expectedUid: Int = -1, normalLaunch: Boolean = false, restoredPid: Int = -1): LocalShellResult {
+        val command = AutoScaleRecoveryProbe.command(pkg, 10123, expectedUid, restoredPid, normalLaunch = normalLaunch)
         val shell = if (System.getProperty("os.name").orEmpty().startsWith("Windows"))
             File("C:/Program Files/Git/bin/bash.exe") else File("/bin/bash")
         assertTrue("需要可执行本机 shell 验证命令", shell.isFile)
@@ -157,6 +160,87 @@ class AutoScaleRecoveryShellTest {
             assertEquals(AutoScaleRecoveryProbe.Result.RUNNING, AutoScaleRecoveryProbe.classify(run(f)))
             f.awkStatus = 1
             assertEquals(AutoScaleRecoveryProbe.Result.GONE_SAFE, AutoScaleRecoveryProbe.classify(run(f)))
+        }
+    }
+
+    private fun reconnectRecord(oldUid: Int = -1) = PrivilegeSwitchRecord(
+        PrivilegeBackend.LOCAL_ADB, PrivilegeBackend.LOCAL_ADB, 2, null,
+        PrivilegeRestoreState.UNKNOWN, oldExecutionUid = oldUid, reconnect = true)
+
+    private fun runRecovery(fixture: Fixture, record: PrivilegeSwitchRecord = reconnectRecord(),
+        selected: PrivilegeBackend = PrivilegeBackend.LOCAL_ADB, restoredPid: Int = -1) =
+        run(fixture, record.oldExecutionUid,
+            AutoScaleRecoveryProbe.reconnectUsesCurrentIdentity(record, selected), restoredPid)
+
+    @Test fun disconnectedShellReconnectCanConfirmCleanOwnStateDespiteAnIsolatedRootDirectory() {
+        Fixture().use { f ->
+            f.shell.mkdirs(); f.root.mkdirs()
+            File(f.root, "journal.json").writeText("{\"version\":1,\"cleared\":true}")
+            assertEquals(AutoScaleRecoveryProbe.Result.GONE_SAFE,
+                AutoScaleRecoveryProbe.classify(runRecovery(f)))
+        }
+    }
+
+    @Test fun shellReconnectRestoresItsPendingLedgerAndCanVerifyTheRecoveryInstanceWhileIgnoringIsolatedRoot() {
+        Fixture().use { f ->
+            f.shell.mkdirs(); f.root.mkdirs()
+            val ownLedger = File(f.shell, "journal.json")
+            ownLedger.writeText("{\"version\":1,\"boot\":\"$boot\"}")
+            File(f.root, "journal.json").writeText("{\"version\":1,\"cleared\":true}")
+            val pending = runRecovery(f)
+            assertEquals(AutoScaleRecoveryProbe.Result.LEDGER_PENDING, AutoScaleRecoveryProbe.classify(pending))
+            assertEquals(2000, AutoScaleRecoveryProbe.pendingLedgerUid(pending))
+            f.processes = "PID COMMAND\n900 app_process / dev.deepal.toolbox.autoscale.AutoScaleDaemonMain --pkg $pkg --uid 10123\n"
+            assertEquals(AutoScaleRecoveryProbe.Result.RUNNING, AutoScaleRecoveryProbe.classify(runRecovery(f)))
+            ownLedger.writeText("{\"version\":1,\"cleared\":true}")
+            assertEquals(AutoScaleRecoveryProbe.Result.GONE_SAFE,
+                AutoScaleRecoveryProbe.classify(runRecovery(f, restoredPid = 900)))
+        }
+    }
+
+    @Test fun rootAdbReconnectChecksItsOwnLedgerWithoutAdoptingTheShellLedger() {
+        Fixture().use { f ->
+            f.uid = 0
+            f.shell.mkdirs(); f.root.mkdirs()
+            File(f.shell, "journal.json").writeText("{\"version\":1,\"boot\":\"$boot\"}")
+            val rootLedger = File(f.root, "journal.json")
+            rootLedger.writeText("{\"version\":1,\"cleared\":true}")
+            assertEquals(AutoScaleRecoveryProbe.Result.GONE_SAFE, AutoScaleRecoveryProbe.classify(runRecovery(f)))
+            rootLedger.writeText("{\"version\":1,\"boot\":\"$boot\"}")
+            val pending = runRecovery(f)
+            assertEquals(AutoScaleRecoveryProbe.Result.LEDGER_PENDING, AutoScaleRecoveryProbe.classify(pending))
+            assertEquals(0, AutoScaleRecoveryProbe.pendingLedgerUid(pending))
+        }
+    }
+
+    @Test fun crossBackendKnownRootAndOtherSelectedBackendRecordsStillPauseBehindRootIsolation() {
+        Fixture().use { f ->
+            f.shell.mkdirs(); f.root.mkdirs()
+            File(f.root, "journal.json").writeText("{\"version\":1,\"boot\":\"$boot\"}")
+            val reconnect = reconnectRecord()
+            val records = listOf(
+                reconnectRecord(oldUid = 0),
+                reconnect.copy(targetBackend = PrivilegeBackend.SHIZUKU, reconnect = false),
+                reconnect.copy(oldBackend = PrivilegeBackend.SHIZUKU, reconnect = false),
+                reconnect.copy(targetBackend = PrivilegeBackend.SHIZUKU),
+                reconnect.copy(oldBackend = PrivilegeBackend.SHIZUKU, targetBackend = PrivilegeBackend.SHIZUKU))
+            records.forEach { record ->
+                assertEquals(AutoScaleRecoveryProbe.Result.UNKNOWN, AutoScaleRecoveryProbe.classify(runRecovery(f, record)))
+            }
+            assertEquals(AutoScaleRecoveryProbe.Result.UNKNOWN,
+                AutoScaleRecoveryProbe.classify(runRecovery(f, selected = PrivilegeBackend.SHIZUKU)))
+        }
+    }
+
+    @Test fun reconnectStillRejectsCorruptOwnBackupAndLegacyUnsuffixedRootOwnership() {
+        Fixture().use { f ->
+            f.shell.mkdirs(); f.root.mkdirs()
+            File(f.shell, "journal.json").writeText("{\"version\":1,\"cleared\":true}")
+            File(f.shell, "journal.json.bak").writeText("broken")
+            assertEquals(AutoScaleRecoveryProbe.Result.UNKNOWN, AutoScaleRecoveryProbe.classify(runRecovery(f)))
+            File(f.shell, "journal.json.bak").writeText("{\"version\":1,\"cleared\":true}")
+            f.shellOwner = 0
+            assertEquals(AutoScaleRecoveryProbe.Result.UNKNOWN, AutoScaleRecoveryProbe.classify(runRecovery(f)))
         }
     }
 }

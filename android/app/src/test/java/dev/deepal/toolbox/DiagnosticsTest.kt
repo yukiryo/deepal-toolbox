@@ -29,6 +29,7 @@ class DiagnosticsTest {
             val recoveryEvents = mapOf(
                 "daemon_launch_probe" to "mode=current_identity evidence=LEDGER_PENDING",
                 "recovery_probe" to "old=SHIZUKU reason=unsupported_api android_api=33",
+                "recovery_probe_mode" to "old=LOCAL_ADB target=LOCAL_ADB selected=LOCAL_ADB reconnect=true old_uid=-1 current_identity=true restored_instance=false",
                 "recovery_probe_unavailable" to "old=LOCAL_ADB selected=LOCAL_ADB",
                 "recovery_bind_deferred" to "old=SHIZUKU reason=identity_unverified pending_ledger=true"
             )

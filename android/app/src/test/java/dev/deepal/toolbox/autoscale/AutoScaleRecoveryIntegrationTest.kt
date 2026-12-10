@@ -45,6 +45,8 @@ class AutoScaleRecoveryIntegrationTest {
         val bridge = File(source, "autoscale/AutoScaleBridge.kt").readText()
         val probe = bridge.substringAfter("private fun probeOldLedger(").substringBefore("private fun bindRecoveryShizuku(")
         assertTrue("真实探针必须使用可测试的所选方式约束", probe.contains("AutoScaleRecoveryProbe.readOldLedger(record.oldBackend, gate.session.backend"))
+        assertTrue("同方式重连的当前身份条件必须接到真实探针", probe.contains("AutoScaleRecoveryProbe.reconnectUsesCurrentIdentity(record, gate.session.backend)"))
+        assertTrue(probe.contains("normalLaunch = currentIdentity"))
     }
 
     @Test fun actualOldStateUsesThePlatformAndReadOnlyEvidenceBeforeBinding() {

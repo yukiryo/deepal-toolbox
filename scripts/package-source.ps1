@@ -27,7 +27,7 @@ foreach ($relativePath in $trackedPaths) {
 New-Item -ItemType Directory -Force (Join-Path $stagingFull 'outputs') | Out-Null
 Copy-Item -LiteralPath (Join-Path $projectRoot 'outputs\深蓝L06工具箱-使用说明.md') `
     -Destination (Join-Path $stagingFull 'outputs') -Force
-foreach ($name in @('README.md', 'CHANGELOG.md', 'LICENSE', '构建.ps1', '.gitignore', '.gitattributes')) {
+foreach ($name in @('README.md', 'PRERELEASE.md', 'CHANGELOG.md', 'LICENSE', '构建.ps1', '.gitignore', '.gitattributes')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $stagingFull -Force
 }
 foreach ($name in @(

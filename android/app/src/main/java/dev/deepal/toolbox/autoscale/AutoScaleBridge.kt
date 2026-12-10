@@ -1399,7 +1399,11 @@ object AutoScaleBridge {
     }
 
     private fun probeOldLedger(app: Context, record: PrivilegeSwitchRecord, restoredPid: Int = -1): AutoScaleRecoveryProbe.Result {
-        val command = AutoScaleRecoveryProbe.command(app.packageName, Process.myUid(), record.oldExecutionUid, restoredPid)
+        val currentIdentity = AutoScaleRecoveryProbe.reconnectUsesCurrentIdentity(record, gate.session.backend)
+        val command = AutoScaleRecoveryProbe.command(app.packageName, Process.myUid(), record.oldExecutionUid, restoredPid,
+            normalLaunch = currentIdentity)
+        change("recovery_probe_mode", "old=${record.oldBackend} target=${record.targetBackend} selected=${gate.session.backend} " +
+            "reconnect=${record.reconnect} old_uid=${record.oldExecutionUid} current_identity=$currentIdentity restored_instance=${restoredPid > 0}")
         recoveryLedgerUid = -1
         return runCatching {
             // 此处只读核验旧实例，不修改选择、不执行其他业务、不向旧目录写入。
