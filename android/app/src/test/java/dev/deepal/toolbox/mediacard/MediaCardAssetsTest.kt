@@ -79,8 +79,8 @@ class MediaCardAssetsTest {
         expected.forEach { packageName ->
             assertTrue("Manifest <queries> 缺少 $packageName", packageName in declared)
         }
-        assertFalse(
-            "不应申请全量包可见性权限",
+        assertTrue(
+            "手机端伴侣需要读取本机已装应用列表",
             manifest.contains("android.permission.QUERY_ALL_PACKAGES")
         )
     }

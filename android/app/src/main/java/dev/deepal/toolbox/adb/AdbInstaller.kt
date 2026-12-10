@@ -431,6 +431,48 @@ class AdbInstaller private constructor(
         }
     }
 
+    /** 伴侣功能共用的远端 shell 入口，统一走当前已认证会话。 */
+    fun executeShell(command: String, timeoutMs: Int = 30_000): LocalShellResult {
+        require(command.isNotBlank()) { "远端命令不能为空。" }
+        check(operationLock.tryBegin(operationLockOwner)) { "另一项 ADB 操作仍在进行。" }
+        try {
+            val endpoint = connected ?: throw IllegalStateException("请先连接车机。")
+            return if (connectionMode == AdbMode.L06_COMPATIBLE) {
+                l06Session?.execShell(command, timeoutMs)
+                    ?: throw IllegalStateException("L06 兼容连接已断开。")
+            } else {
+                val address = standardRelay?.localAddress ?: throw IllegalStateException("ADB 连接已断开。")
+                val result = server.run(listOf("-s", address, "shell", "sh", "-c", command), timeoutSeconds = (timeoutMs / 1000L).coerceAtLeast(1L))
+                LocalShellResult(result.exitCode, result.output.trimEnd(), transport = LocalAdbTransportKind.WIRELESS_DEBUG)
+            }.also { require(endpoint == connected) { "车机连接已变化。" } }
+        } finally { operationLock.end(operationLockOwner) }
+    }
+
+    fun remoteStat(remotePath: String): L06RemoteStat {
+        check(connectionMode == AdbMode.L06_COMPATIBLE) { "文件协议只支持 L06 兼容连接。" }
+        check(operationLock.tryBegin(operationLockOwner)) { "另一项 ADB 操作仍在进行。" }
+        return try { l06Session?.syncStat(remotePath) ?: throw IllegalStateException("L06 兼容连接已断开。") }
+        finally { operationLock.end(operationLockOwner) }
+    }
+
+    fun pushStream(input: java.io.InputStream, remotePath: String, totalBytes: Long? = null,
+        progress: (Long, Long?) -> Unit = { _, _ -> }, isCancelled: () -> Boolean = { false }) {
+        check(connectionMode == AdbMode.L06_COMPATIBLE) { "流式文件传输只支持 L06 兼容连接。" }
+        check(operationLock.tryBegin(operationLockOwner)) { "另一项 ADB 操作仍在进行。" }
+        try { l06Session?.syncPush(input, remotePath, totalBytes = totalBytes, progress = progress, isCancelled = isCancelled)
+            ?: throw IllegalStateException("L06 兼容连接已断开。") }
+        finally { operationLock.end(operationLockOwner) }
+    }
+
+    fun receiveStream(remotePath: String, output: java.io.OutputStream, expectedBytes: Long? = null,
+        progress: (Long, Long?) -> Unit = { _, _ -> }, isCancelled: () -> Boolean = { false }) {
+        check(connectionMode == AdbMode.L06_COMPATIBLE) { "流式文件传输只支持 L06 兼容连接。" }
+        check(operationLock.tryBegin(operationLockOwner)) { "另一项 ADB 操作仍在进行。" }
+        try { l06Session?.syncRecv(remotePath, output, expectedBytes, progress, isCancelled)
+            ?: throw IllegalStateException("L06 兼容连接已断开。") }
+        finally { operationLock.end(operationLockOwner) }
+    }
+
     fun cancelInstall() {
         val cancelSessionId = selectedSessionId.get()
         val connectingAtCancel = connectingSession

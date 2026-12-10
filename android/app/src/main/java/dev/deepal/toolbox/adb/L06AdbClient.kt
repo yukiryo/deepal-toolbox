@@ -96,6 +96,8 @@ internal data class L06SyncCodec(
     val fail: Int
 )
 
+data class L06RemoteStat(val mode: Int, val sizeBytes: Long, val modifiedEpochSeconds: Long)
+
 internal object L06SyncCodecs {
     val numeric = L06SyncCodec(2, 4, 6, 7, 7, 8)
     val ascii = L06SyncCodec(0x54415453, 0x444E4553, 0x41544144, 0x454E4F44, 0x59414B4F, 0x4C494146)
@@ -628,6 +630,103 @@ internal class L06AdbClient(
     }
 
     fun isInstallInProgress(): Boolean = installInProgress.get()
+
+    fun syncStat(remotePath: String): L06RemoteStat {
+        checkCurrentSession("设备连接已取消，未读取远端文件状态。")
+        require(remotePath.isNotBlank() && !remotePath.contains('\u0000')) { "远端文件路径无效。" }
+        val codec = detectSyncCodec()
+        val channel = openChannel("sync:")
+        try {
+            writeChannel(channel, syncPacket(codec.stat, remotePath.toByteArray(Charsets.UTF_8)))
+            val response = readChannelUInt32(channel, 5_000)
+            if (response == codec.fail) throw IllegalStateException("设备拒绝读取远端文件状态。")
+            check(response == codec.stat) { "设备返回了无效的文件状态。" }
+            val fields = ByteBuffer.wrap(readChannelBytes(channel, 12, 5_000)).order(ByteOrder.LITTLE_ENDIAN)
+            return L06RemoteStat(fields.int, fields.int.toLong() and 0xffff_ffffL, fields.int.toLong() and 0xffff_ffffL)
+        } finally { runCatching { closeChannel(channel) } }
+    }
+
+    fun syncRecv(
+        remotePath: String,
+        output: java.io.OutputStream,
+        expectedBytes: Long? = null,
+        progress: (Long, Long?) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false }
+    ) {
+        checkCurrentSession("设备连接已取消，未读取远端文件。")
+        require(remotePath.isNotBlank() && !remotePath.contains('\u0000')) { "远端文件路径无效。" }
+        val codec = detectSyncCodec()
+        val channel = openChannel("sync:")
+        var received = 0L
+        try {
+            writeChannel(channel, syncPacket("RECV", remotePath.toByteArray(Charsets.UTF_8)))
+            while (true) {
+                check(!isCancelled()) { "文件传输已取消。" }
+                when (val id = readChannelUInt32(channel, 15_000)) {
+                    codec.data -> {
+                        val length = readChannelUInt32(channel, 15_000).coerceAtLeast(0)
+                        require(length <= 1_048_576) { "设备返回的数据块过大。" }
+                        val bytes = readChannelBytes(channel, length, 15_000)
+                        output.write(bytes)
+                        received += bytes.size
+                        progress(received, expectedBytes)
+                    }
+                    codec.done -> {
+                        readChannelUInt32(channel, 5_000)
+                        progress(received, expectedBytes)
+                        return
+                    }
+                    codec.fail -> {
+                        val length = readChannelUInt32(channel, 5_000).coerceAtMost(64 * 1024)
+                        if (length > 0) readChannelBytes(channel, length, 5_000)
+                        throw IllegalStateException("设备拒绝读取远端文件。")
+                    }
+                    else -> throw IllegalStateException("设备返回了无效的文件传输响应：$id。")
+                }
+            }
+        } finally { runCatching { closeChannel(channel) } }
+    }
+
+    fun syncPush(
+        input: java.io.InputStream,
+        remotePath: String,
+        fileMode: Int = 0x81B4,
+        totalBytes: Long? = null,
+        progress: (Long, Long?) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false }
+    ) {
+        checkCurrentSession("设备连接已取消，未上传文件。")
+        require(remotePath.isNotBlank() && !remotePath.contains('\u0000')) { "远端文件路径无效。" }
+        val codec = detectSyncCodec()
+        val channel = openChannel("sync:")
+        var sent = 0L
+        try {
+            writeChannel(channel, syncPacket(codec.send, "$remotePath,$fileMode".toByteArray(Charsets.UTF_8)))
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                check(!isCancelled()) { "文件传输已取消。" }
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                val packet = syncPacket(codec.data, buffer.copyOf(count))
+                writeChannel(channel, packet) { check(!isCancelled()) }
+                packet.fill(0)
+                sent += count
+                progress(sent, totalBytes)
+            }
+            writeChannel(channel, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(codec.done).putInt((System.currentTimeMillis() / 1000).toInt()).array())
+            val reply = readChannelUInt32(channel, 15_000)
+            val size = readChannelUInt32(channel, 15_000)
+            if (reply == codec.fail) {
+                val errorSize = size.coerceAtMost(64 * 1024)
+                if (errorSize > 0) readChannelBytes(channel, errorSize, 15_000)
+                throw IllegalStateException("设备拒绝接收文件。")
+            }
+            check(reply == codec.okay && size == 0) { "设备未确认文件传送完成。" }
+            progress(sent, totalBytes)
+        } finally { runCatching { closeChannel(channel) } }
+    }
 
     private fun openChannel(service: String): Int {
         val local = nextLocalId++

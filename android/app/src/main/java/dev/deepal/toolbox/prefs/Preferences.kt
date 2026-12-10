@@ -121,6 +121,8 @@ object ToolboxPreferences {
     const val AUTO_SCALE = "shizuku-auto-scale-v1"
     const val HUD_LYRICS = "hud-lyrics-v1"
     const val LOCAL_ADB = "local-adb-v1"
+    /** 手机端伴侣最近设备，独立键，不能影响旧版偏好判断。 */
+    const val RECENT_ADB_DEVICES = "recent-adb-devices-v1"
     const val ONBOARDING = "onboarding-v1"
     const val PRIVILEGE_BACKEND = "privilege-backend-v1"
 
@@ -132,6 +134,7 @@ object ToolboxPreferences {
     fun autoScale(context: Context): SharedPreferences = context.preferences(AUTO_SCALE)
     fun hudLyrics(context: Context): SharedPreferences = context.preferences(HUD_LYRICS)
     fun localAdb(context: Context): SharedPreferences = context.preferences(LOCAL_ADB)
+    fun recentAdbDevices(context: Context): SharedPreferences = context.preferences(RECENT_ADB_DEVICES)
     fun onboarding(context: Context): SharedPreferences = context.preferences(ONBOARDING)
     fun privilegeBackend(context: Context): SharedPreferences = context.preferences(PRIVILEGE_BACKEND)
     fun privilegeSwitch(context: Context): SharedPreferences = context.preferences(PrivilegeSwitchJournal.PREFS)
