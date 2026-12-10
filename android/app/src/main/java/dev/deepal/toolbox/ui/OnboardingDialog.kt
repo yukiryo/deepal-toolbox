@@ -3,7 +3,6 @@ package dev.deepal.toolbox.ui
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.os.PowerManager
-import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -18,9 +17,6 @@ import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
-import dev.deepal.toolbox.adb.LocalAdbRuntime
-import dev.deepal.toolbox.adb.LocalAdbSettings
-import dev.deepal.toolbox.adb.LocalAdbStatus
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
@@ -41,10 +37,10 @@ private data class GuideToolSummary(
 
 private val GUIDE_TOOLS = listOf(
     GuideToolSummary("修改 APK", "为应用加入 L06 分屏兼容或应用内 DPI 组件", R.drawable.ic_split),
-    GuideToolSummary("应用自动缩放", "按应用单独设置缩放比例，打开时自动生效（基于本机 ADB）", R.drawable.ic_text_size),
-    GuideToolSummary("强制锁定横屏", "系统级按应用横屏兼容，零后台常驻（基于本机 ADB）", R.drawable.ic_landscape),
+    GuideToolSummary("应用自动缩放", "按应用单独设置缩放比例，打开时自动生效", R.drawable.ic_text_size),
+    GuideToolSummary("强制锁定横屏", "系统级按应用横屏兼容，零后台常驻", R.drawable.ic_landscape),
     GuideToolSummary("媒体增强", "同步逐句歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics),
-    GuideToolSummary("安装 APK", "支持本机 ADB、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install),
+    GuideToolSummary("安装 APK", "支持本机 ADB / Shizuku、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install),
     GuideToolSummary("后台与开机", "保持后台稳定运行，开机或唤醒后自动恢复功能", R.drawable.ic_background)
 )
 
@@ -53,14 +49,11 @@ object OnboardingDialog {
     private const val DIALOG_MAX_WIDTH_DP = 560f
     private var activeDialog: AlertDialog? = null
     private var activeRefreshJob: Job? = null
-    private var activeProbeJob: Job? = null
     private var suppressDismissAction = false
 
     fun dismissIfShowing() {
         activeRefreshJob?.cancel()
         activeRefreshJob = null
-        activeProbeJob?.cancel()
-        activeProbeJob = null
         LocalAdbConfigDialog.dismissIfShowing()
         val dialog = activeDialog
         activeDialog = null
@@ -193,9 +186,6 @@ object OnboardingDialog {
         var currentStep = OnboardingPolicy.STEP_WELCOME
         var finishReason: String? = null
         var dialogRef: AlertDialog? = null
-        var localAdbStatus: LocalAdbStatus? = LocalAdbRuntime.cachedStatus()
-        var localAdbChecking = false
-        var lastAdbProbeAtMs = 0L
         var lastStep3Signature: String? = null
 
         val actionRow = LinearLayout(context).apply {
@@ -239,46 +229,7 @@ object OnboardingDialog {
         fun stopRefreshLoop() {
             activeRefreshJob?.cancel()
             activeRefreshJob = null
-            activeProbeJob?.cancel()
-            activeProbeJob = null
-        }
-
-        fun badgeToneForLocalAdb(kind: OnboardingPolicy.LocalAdbCheckKind): BadgeTone = when (kind) {
-            OnboardingPolicy.LocalAdbCheckKind.READY_DIRECT,
-            OnboardingPolicy.LocalAdbCheckKind.READY_WIRELESS -> BadgeTone.SUCCESS
-            OnboardingPolicy.LocalAdbCheckKind.CHECKING -> BadgeTone.ACTIVE
-            OnboardingPolicy.LocalAdbCheckKind.NOT_READY -> BadgeTone.WARNING
-        }
-
-        lateinit var renderStep3Ref: (Boolean) -> Unit
-
-        fun triggerAdbProbe(force: Boolean) {
-            if (localAdbChecking) return
-            val now = SystemClock.elapsedRealtime()
-            if (!force && localAdbStatus != null && now - lastAdbProbeAtMs < 4_000L) return
-            localAdbChecking = true
-            renderStep3Ref(false)
-            activeProbeJob?.cancel()
-            activeProbeJob = activity.lifecycleScope.launch {
-                val probed = withContext(Dispatchers.IO) {
-                    runCatching { LocalAdbRuntime.probe(activity.applicationContext) }.getOrNull()
                 }
-                localAdbChecking = false
-                lastAdbProbeAtMs = SystemClock.elapsedRealtime()
-                if (probed != null) {
-                    localAdbStatus = probed
-                    ToolboxDiagnostics.event(
-                        MODULE,
-                        "local_adb_probe",
-                        if (probed.ready) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-                        "引导页本机 ADB 探测：ready=${probed.ready} transport=${probed.transport.name}"
-                    )
-                }
-                if (dialogRef?.isShowing == true && currentStep == OnboardingPolicy.STEP_PREREQS) {
-                    renderStep3Ref(true)
-                }
-            }
-        }
 
         fun buildInfoCard(title: String, body: String): View {
             val inner = LinearLayout(context).apply {
@@ -461,18 +412,10 @@ object OnboardingDialog {
 
         fun renderStep3(force: Boolean) {
             if (currentStep != OnboardingPolicy.STEP_PREREQS) return
-            val adbSnapshot = localAdbStatus
-            val directPort = adbSnapshot?.directPort ?: LocalAdbSettings.getPort(activity)
             val hudState = HudGateway.state(activity)
             val batteryExempt = isBatteryExempt()
             val notifGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
             val signature = listOf(
-                adbSnapshot != null,
-                adbSnapshot?.ready == true,
-                adbSnapshot?.transport?.name ?: "NONE",
-                adbSnapshot?.message.orEmpty(),
-                directPort,
-                localAdbChecking,
                 hudState.notificationAccess,
                 batteryExempt,
                 notifGranted
@@ -491,48 +434,8 @@ object OnboardingDialog {
             )
             context.addSpace(stepContainer, 10)
 
-            val adbSpec = OnboardingPolicy.resolveLocalAdbDisplay(
-                checked = adbSnapshot != null && !localAdbChecking,
-                ready = adbSnapshot?.ready == true,
-                transportName = adbSnapshot?.transport?.name ?: "NONE",
-                directPort = directPort,
-                statusMessage = adbSnapshot?.message.orEmpty()
-            )
-            val adbButtons = listOf(
-                context.button(
-                    if (localAdbChecking) "检测中…" else "重新检测",
-                    style = ButtonStyle.TONAL
-                ) {
-                    ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页重新检测本机 ADB")
-                    triggerAdbProbe(force = true)
-                }.apply {
-                    isEnabled = !localAdbChecking
-                },
-                context.button("配置本机 ADB", style = ButtonStyle.OUTLINED) {
-                    ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页打开本机 ADB 配置弹窗")
-                    LocalAdbConfigDialog.show(activity) { status ->
-                        localAdbStatus = status
-                        lastAdbProbeAtMs = SystemClock.elapsedRealtime()
-                        if (dialogRef?.isShowing == true && currentStep == OnboardingPolicy.STEP_PREREQS) {
-                            renderStep3Ref(true)
-                        }
-                    }
-                }
-            )
-            val adbNote = context.text(
-                "车机通常默认开放本机 5555 端口（开箱即用）；普通设备可点「配置本机 ADB」使用无线调试。",
-                TextStyles.BodySmall,
-                TextTone.SECONDARY
-            )
             stepContainer.addView(
-                buildCheckCard(
-                    title = "本机 ADB（自动缩放 / 强制横屏 / 静默安装）",
-                    badgeText = adbSpec.badgeLabel,
-                    badgeTone = badgeToneForLocalAdb(adbSpec.kind),
-                    description = adbSpec.detailText,
-                    buttons = adbButtons,
-                    footerView = adbNote
-                ),
+                context.card(PrivilegeBackendChoicePanel(activity), CardStyle.OUTLINED),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = context.dp(8f)
                 }
@@ -595,17 +498,13 @@ object OnboardingDialog {
             )
         }
 
-        renderStep3Ref = ::renderStep3
-
         fun startRefreshLoop() {
             stopRefreshLoop()
-            triggerAdbProbe(force = localAdbStatus == null)
             activeRefreshJob = activity.lifecycleScope.launch {
                 while (dialogRef?.isShowing == true && currentStep == OnboardingPolicy.STEP_PREREQS) {
                     delay(1_000L)
                     if (activity.isFinishing || activity.isDestroyed) break
                     if (currentStep == OnboardingPolicy.STEP_PREREQS && dialogRef?.isShowing == true) {
-                        triggerAdbProbe(force = false)
                         renderStep3(force = false)
                     }
                 }

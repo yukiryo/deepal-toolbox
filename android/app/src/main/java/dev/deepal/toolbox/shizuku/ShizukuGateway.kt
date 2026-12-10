@@ -1,6 +1,7 @@
 package dev.deepal.toolbox.shizuku
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
@@ -34,6 +35,13 @@ object ShizukuGateway {
     private val permissionRequestCounter = AtomicInteger(6105)
     @Volatile
     private var lastSignature = ""
+
+    fun launchIntent(context: Context): Intent? = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun open(context: Context): Result<Unit> = runCatching {
+        context.startActivity(launchIntent(context) ?: throw IllegalStateException("尚未安装 Shizuku"))
+    }.onFailure { ToolboxDiagnostics.eventChain("shizuku", "open", "无法打开 Shizuku", it) }
 
     fun state(context: Context): ShizukuState {
         ToolboxDiagnostics.initialize(context.applicationContext)

@@ -56,6 +56,7 @@ object LocalAdbRuntime {
     private var sharedServer: PrivateAdbServer? = null
     private val probeGeneration = AtomicLong(0L)
     private val activeProbeSockets = CopyOnWriteArraySet<Socket>()
+    private val activeShellClients = CopyOnWriteArraySet<L06AdbClient>()
 
     @Volatile
     private var lastStatusSignature = ""
@@ -117,6 +118,7 @@ object LocalAdbRuntime {
 
     fun cancelOperations() {
         cancelProbe()
+        activeShellClients.forEach { runCatching { it.close() } }
         runCatching { sharedServer?.cancelCommands() }
     }
 
@@ -522,6 +524,7 @@ object LocalAdbRuntime {
                         connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS
                     )
                     var directEstablished = false
+                    activeShellClients.add(client)
                     try {
                         client.connect(1L)
                         client.authorizeShell(
@@ -573,6 +576,7 @@ object LocalAdbRuntime {
                             throw directError
                         }
                     } finally {
+                        activeShellClients.remove(client)
                         runCatching { client.close() }
                     }
                 }

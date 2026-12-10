@@ -5,6 +5,9 @@ import dev.deepal.toolbox.apk.ApkModifier
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
+import dev.deepal.toolbox.privilege.PrivilegeOperation
+import dev.deepal.toolbox.privilege.PrivilegeOperationGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -18,7 +21,7 @@ data class MediaCardInstallResult(
     val channel: String
 )
 
-/** [removed] 为 false 表示没有可用本机 ADB 通道，需要用户到应用详情页手动卸载。 */
+/** [removed] 为 false 表示没有可用所选执行方式 通道，需要用户到应用详情页手动卸载。 */
 data class MediaCardUninstallResult(
     val removed: Boolean,
     val channel: String
@@ -30,7 +33,7 @@ data class MediaCardUninstallResult(
  * 换槽位时旧桥必须先卸载：模板把 Provider authority 固定成 `dev.deepal.medicard.bridge`，
  * 两个同时安装会抢同一个 authority。卸载失败就中止，设置保持原样。
  *
- * 安装、卸载结果以本机 ADB 通道为准：工具箱受包可见性限制，PackageManager 在装完的瞬间
+ * 安装、卸载结果以所选执行方式 通道为准：工具箱受包可见性限制，PackageManager 在装完的瞬间
  * 可能查不到目标槽位包，不能拿它判断成败。
  */
 object MediaCardInstaller {
@@ -42,17 +45,20 @@ object MediaCardInstaller {
     suspend fun install(
         context: Context,
         slotPackage: String,
+        parent: PrivilegeOperationGate.Lease? = null,
         onStage: (String) -> Unit = {}
     ): Result<MediaCardInstallResult> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
         ToolboxDiagnostics.event(MODULE, "install", DiagnosticResult.START, "开始安装卡片来源=$slotPackage")
-        runCatching {
+        MediaCardInstallPolicy.withOperation(
+            acquire = { PrivilegeRuntime.acquire(appContext, PrivilegeOperation.MEDIA_CARD, parent) }
+        ) { operation ->
             val slot = MediaCardSlots.find(slotPackage)
                 ?: throw IllegalArgumentException("未知的卡片来源：$slotPackage")
             val target = slot.packageName
             val state = MediaCardSettings.state(appContext)
-            if (target != state.installedPackage && MediaCardSlots.isInstalled(appContext, target)) {
+            if (target != state.installedPackage && MediaCardSlots.isInstalled(appContext, target, operation)) {
                 throw IllegalStateException("这个来源已被真实应用占用，请换一个卡片来源。")
             }
             onStage("正在校验内置模板…")
@@ -82,30 +88,30 @@ object MediaCardInstaller {
                 )
                 if (state.installedPackage.isNotBlank() && state.installedPackage != target) {
                     onStage("正在卸载旧的卡片来源…")
-                    val removed = uninstall(appContext, state.installedPackage, onStage).getOrThrow()
+                    val removed = uninstall(appContext, state.installedPackage, operation, onStage).getOrThrow()
                     if (!removed.removed) {
-                        throw IllegalStateException("更换卡片来源前要先卸载旧的桥，请确认本机 ADB 已就绪或到应用详情页手动卸载。")
+                        throw IllegalStateException("更换卡片来源前要先卸载旧的桥，请确认所选执行方式 已就绪或到应用详情页手动卸载。")
                     }
                 }
                 onStage("正在安装到本机…")
                 val outcome = ApkInstaller.installFile(
                     context = appContext,
                     apkFile = outputFile,
-                    preferLocalAdb = true,
+                    parent = operation,
                     onStage = onStage
                 ).getOrThrow()
                 val confirmed = outcome.confirmedInstalled
                 var waited = false
                 if (MediaCardInstallPolicy.needsInstallWait(confirmed)) {
                     onStage("等待系统安装完成…")
-                    waited = awaitInstalled(appContext, target, SYSTEM_INSTALL_WAIT_MS)
+                    waited = awaitInstalled(appContext, target, SYSTEM_INSTALL_WAIT_MS, operation)
                 }
                 if (!MediaCardInstallPolicy.installReached(confirmed, waited)) {
                     throw IllegalStateException("未检测到安装完成，请确认系统安装界面后重试")
                 }
                 val info = runCatching { appContext.packageManager.getPackageInfo(target, 0) }
                 val version = info.getOrNull()?.versionName.orEmpty()
-                val shellPresent = MediaCardPackageQuery.pmPathAvailable(appContext, target)
+                val shellPresent = MediaCardPackageQuery.pmPathAvailable(appContext, target, operation)
                 val visibilityBlocked = MediaCardInstallPolicy.visibilityBlocked(info.isSuccess, shellPresent)
                 if (visibilityBlocked) {
                     ToolboxDiagnostics.event(
@@ -147,39 +153,42 @@ object MediaCardInstaller {
     }
 
     /**
-     * 卸载已装的卡片来源：本机 ADB 可用时用 shell 身份 `pm uninstall --user 0`，确认消失后清设置；
-     * 本机 ADB 不可用时返回 `removed = false`，由页面引导用户去应用详情页手动卸载。
+     * 卸载已装的卡片来源：所选执行方式 可用时用 shell 身份 `pm uninstall --user 0`，确认消失后清设置；
+     * 所选执行方式 不可用时返回 `removed = false`，由页面引导用户去应用详情页手动卸载。
      */
     suspend fun uninstall(
         context: Context,
         packageName: String,
+        parent: PrivilegeOperationGate.Lease? = null,
         onStage: (String) -> Unit = {}
     ): Result<MediaCardUninstallResult> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
         val target = packageName.trim()
         ToolboxDiagnostics.event(MODULE, "uninstall", DiagnosticResult.START, "开始卸载卡片来源=$target")
-        runCatching {
+        MediaCardInstallPolicy.withOperation(
+            acquire = { PrivilegeRuntime.acquire(appContext, PrivilegeOperation.MEDIA_CARD, parent) }
+        ) { operation ->
             if (target.isEmpty()) throw IllegalArgumentException("没有可卸载的卡片来源")
             onStage("正在卸载…")
-            val shell = MediaCardPackageQuery.uninstall(appContext, target)
+            val shell = MediaCardPackageQuery.uninstall(appContext, target, operation)
             if (shell == null) {
                 ToolboxDiagnostics.event(
                     MODULE,
                     "uninstall",
                     DiagnosticResult.FAILURE,
-                    "本机 ADB 卸载通道未就绪，改为在应用详情页手动卸载=$target"
+                    "所选执行方式 卸载通道未就绪，改为在应用详情页手动卸载=$target"
                 )
-                return@runCatching MediaCardUninstallResult(removed = false, channel = "pm")
+                return@withOperation MediaCardUninstallResult(removed = false, channel = "pm")
             }
-            val gone = awaitGone(appContext, target, UNINSTALL_WAIT_MS)
+            val gone = awaitGone(appContext, target, UNINSTALL_WAIT_MS, operation)
             val info = runCatching { appContext.packageManager.getPackageInfo(target, 0) }
-            val shellPresent = MediaCardPackageQuery.pmPathAvailable(appContext, target)
+            val shellPresent = MediaCardPackageQuery.pmPathAvailable(appContext, target, operation)
             ToolboxDiagnostics.event(
                 MODULE,
                 "uninstall",
                 if (gone) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-                "卡片来源=$target 通道=local_adb 退出码=${shell.exitCode} 已消失=$gone " +
+                    "卡片来源=$target 通道=${operation.session.backend} 退出码=${shell.exitCode} 已消失=$gone " +
                     "pmPath=${MediaCardInstallPolicy.shellLabel(shellPresent)} " +
                     "getPackageInfo=${if (info.isSuccess) "成功" else "未找到"}"
             )
@@ -194,7 +203,7 @@ object MediaCardInstaller {
             if (MediaCardSettings.enabled(appContext)) {
                 MediaCardService.stop(appContext)
             }
-            MediaCardUninstallResult(removed = true, channel = "local_adb")
+            MediaCardUninstallResult(removed = true, channel = operation.session.backend.name)
         }.onFailure { error ->
             ToolboxDiagnostics.eventChain(MODULE, "uninstall", "卸载卡片来源失败", error)
             MediaCardSettings.writeError(
@@ -226,22 +235,22 @@ object MediaCardInstaller {
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
 
-    private suspend fun awaitInstalled(context: Context, packageName: String, timeoutMs: Long): Boolean {
+    private suspend fun awaitInstalled(context: Context, packageName: String, timeoutMs: Long, parent: PrivilegeOperationGate.Lease): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (MediaCardSlots.isInstalled(context, packageName)) return true
+            if (MediaCardSlots.isInstalled(context, packageName, parent)) return true
             delay(1_000L)
         }
-        return MediaCardSlots.isInstalled(context, packageName)
+        return MediaCardSlots.isInstalled(context, packageName, parent)
     }
 
-    private suspend fun awaitGone(context: Context, packageName: String, timeoutMs: Long): Boolean {
+    private suspend fun awaitGone(context: Context, packageName: String, timeoutMs: Long, parent: PrivilegeOperationGate.Lease): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (!MediaCardSlots.isInstalled(context, packageName)) return true
+            if (!MediaCardSlots.isInstalled(context, packageName, parent)) return true
             delay(500L)
         }
-        return !MediaCardSlots.isInstalled(context, packageName)
+        return !MediaCardSlots.isInstalled(context, packageName, parent)
     }
 
     private fun pruneCache(cache: File) {

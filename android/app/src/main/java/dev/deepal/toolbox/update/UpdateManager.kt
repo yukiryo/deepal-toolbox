@@ -4,9 +4,6 @@ import android.content.Context
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
-import dev.deepal.toolbox.adb.LocalAdbInstaller
-import dev.deepal.toolbox.adb.LocalAdbPackageRejectedException
-import dev.deepal.toolbox.adb.LocalAdbUnavailableException
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
@@ -682,101 +679,17 @@ object UpdateManager {
         apkFile: File,
         adbVerification: CharArray? = null,
         onStage: (String) -> Unit = {}
-    ): Result<InstallOutcome> = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        val apkSize = if (apkFile.isFile) apkFile.length() else 0L
-        ToolboxDiagnostics.event(
-            "update",
-            "install",
-            DiagnosticResult.START,
-            "准备安装更新包；手动密码=${adbVerification != null}；字节=$apkSize"
-        )
-        if (!apkFile.isFile || apkSize <= 0L) {
-            adbVerification?.fill('\u0000')
-            val error = IllegalStateException("安装包文件不存在或为空")
-            ToolboxDiagnostics.eventChain("update", "install", "更新安装包校验失败", error)
-            return@withContext Result.failure(error)
-        }
-
-        try {
-            if (adbVerification == null) {
-                onStage("正在通过本机 ADB 准备更新…")
-            }
-            UpdatePreferences.markPendingSelfRelaunch(appContext)
-
-            val adbAttempt = runCatching {
-                LocalAdbInstaller.install(
-                    context = appContext,
-                    apkFile = apkFile,
-                    verification = adbVerification,
-                    relaunchSelfOnSuccess = true,
-                    onStage = onStage
-                )
-            }
-
-            if (adbAttempt.isSuccess) {
-                val adbResult = adbAttempt.getOrThrow()
-                val outcome = InstallOutcome(
-                    channel = InstallChannel.LOCAL_ADB,
-                    confirmedInstalled = true,
-                    message = adbResult.message
-                )
-                ToolboxDiagnostics.event(
-                    "update",
-                    "install",
-                    DiagnosticResult.SUCCESS,
-                    UpdateInstallPolicy.formatOutcomeLogDetail(outcome)
-                )
-                return@withContext Result.success(outcome)
-            }
-
-            val adbError = adbAttempt.exceptionOrNull()!!
-            if (adbError is CancellationException) throw adbError
-            if (adbError is AdbVerificationRequiredException ||
-                adbError is AdbVerificationRejectedException ||
-                adbError is LocalAdbPackageRejectedException
-            ) {
-                ToolboxDiagnostics.eventChain("update", "install", "本机 ADB 安装未完成", adbError)
-                return@withContext Result.failure(adbError)
-            }
-            if (adbError !is LocalAdbUnavailableException) {
-                ToolboxDiagnostics.eventChain("update", "install", "本机 ADB 安装异常", adbError)
-                return@withContext Result.failure(adbError)
-            }
-
-            UpdatePreferences.consumePendingSelfRelaunch(appContext)
-            val adbReason = adbError.message?.takeIf { it.isNotBlank() } ?: "本机 ADB 未就绪"
-            ToolboxDiagnostics.event(
-                "update",
-                "install_fallback",
-                DiagnosticResult.FAILURE,
-                "本机 ADB 不可用（$adbReason），兜底调起系统安装界面"
-            )
-            onStage("本机 ADB 未就绪，正在调起系统安装界面…")
-            val systemResult = ApkInstaller.installFile(
-                context = context,
-                apkFile = apkFile,
-                preferLocalAdb = false,
-                onStage = onStage
-            )
-            return@withContext systemResult.map { rawOutcome ->
-                rawOutcome.copy(
-                    fallbackFromLocalAdb = true,
-                    fallbackReason = adbReason
-                )
-            }.onSuccess { outcome ->
-                ToolboxDiagnostics.event(
-                    "update",
-                    "install",
-                    DiagnosticResult.SUCCESS,
-                    UpdateInstallPolicy.formatOutcomeLogDetail(outcome)
-                )
-            }.onFailure { sysError ->
-                ToolboxDiagnostics.eventChain("update", "install", "系统安装界面回退失败", sysError)
-            }
-        } finally {
-            adbVerification?.fill('\u0000')
-        }
+    ): Result<InstallOutcome> = ApkInstaller.installFile(
+        context = context,
+        apkFile = apkFile,
+        verification = adbVerification,
+        relaunchSelfOnSuccess = true,
+        operation = dev.deepal.toolbox.privilege.PrivilegeOperation.UPDATE,
+        onStage = onStage
+    ).onSuccess { outcome ->
+        ToolboxDiagnostics.event("update", "install", DiagnosticResult.SUCCESS, UpdateInstallPolicy.formatOutcomeLogDetail(outcome))
+    }.onFailure { error ->
+        ToolboxDiagnostics.eventChain("update", "install", "所选执行方式更新失败", error)
     }
 
     private fun readErrorBodySnippet(conn: HttpURLConnection): String = runCatching {

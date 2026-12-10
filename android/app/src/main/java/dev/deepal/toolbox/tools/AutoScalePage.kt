@@ -15,6 +15,8 @@ import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.autoscale.AutoScaleState
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.ui.AppEntry
@@ -22,6 +24,7 @@ import dev.deepal.toolbox.ui.AppPickerDialog
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.LocalAdbConfigDialog
+import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -113,7 +116,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
             title = "应用自动缩放",
-            subtitle = "为多个应用分别设置 25%–200% 缩放比例，进入前台时自动生效，离开自动恢复（基于本机 ADB 独立监测服务）。",
+            subtitle = "为多个应用分别设置 25%–200% 缩放比例，进入前台时自动生效，离开自动恢复（通过所选执行方式连接独立监测服务）。",
             focusContent = { focus -> buildApplicationsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -125,6 +128,8 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     /** 主窗格：应用列表卡片（单层卡片 + 分隔线，不套卡中卡）。 */
     private fun buildApplicationsPane(focus: LinearLayout) {
         val context = activity.uiContext
+        val backendCard = context.addPaneCard(focus, "执行方式")
+        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
         val applications = context.addPaneCard(focus, "应用列表")
         listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
         context.addCardInset(applications, listHint)
@@ -138,7 +143,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
         statusChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
-        val serviceSec = context.addSupportingSection(supporting, "监测服务状态", statusChip)
+        val serviceSec = context.addSupportingSection(supporting, "所选执行方式与监测服务", statusChip)
         context.addSpace(serviceSec, 12)
         stateText = context.text("正在读取状态。", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -578,7 +583,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 throw IllegalStateException(current.status.ifBlank { "当前系统暂不支持安全调整应用窗口。" })
             }
             if (!current.localAdbReady) {
-                throw IllegalStateException(current.localAdbMessage.ifBlank { "本机 ADB 未就绪，请先检查调试开关或点击“配置本机 ADB”。" })
+                throw IllegalStateException(current.localAdbMessage.ifBlank { "所选执行方式未就绪，请先检查该方式的启动或授权状态。" })
             }
             if (!setBootDesired(true)) {
                 throw IllegalStateException("自动缩放已请求启用，但开机恢复意图未能保存。请重试。")
@@ -590,7 +595,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             result.getOrThrow()
             refreshStateAfterOperation()
             if (!state.enabled) {
-                throw IllegalStateException("应用列表已保存，但自动缩放未启用。请查看本机 ADB 与监测服务状态后重新启用。")
+                throw IllegalStateException("应用列表已保存，但自动缩放未启用。请查看所选执行方式与监测服务状态后重新启用。")
             }
             logAction(MODULE, "enable", "启用自动缩放", DiagnosticResult.SUCCESS)
         }
@@ -748,6 +753,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         val available = !isBusy && activeDialog == null
         reconnectBtn.isEnabled = available && platformSupported && !state.capabilityAvailable
         configAdbBtn.isEnabled = available && platformSupported
+        configAdbBtn.visibility = if (PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB) View.VISIBLE else View.GONE
         addApp.isEnabled = available && platformSupported && settingsLoaded
         ruleButtons.forEach { it.isEnabled = available && platformSupported && settingsLoaded }
         ruleSliders.forEach { it.isEnabled = available && platformSupported && settingsLoaded }
@@ -766,7 +772,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         when {
             !receivedState -> statusChip.updateBadge("检查中", BadgeTone.NEUTRAL)
             !platformSupported -> statusChip.updateBadge("不支持", BadgeTone.ERROR)
-            !state.localAdbReady -> statusChip.updateBadge("ADB 未就绪", BadgeTone.WARNING)
+            !state.localAdbReady -> statusChip.updateBadge("未就绪", BadgeTone.WARNING)
             state.active -> statusChip.updateBadge("缩放中", BadgeTone.SUCCESS)
             state.enabled -> statusChip.updateBadge("已启用", BadgeTone.SUCCESS)
             state.capabilityAvailable -> statusChip.updateBadge("已连接", BadgeTone.ACTIVE)
@@ -782,23 +788,24 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         return if (state.pendingRestore && !state.active &&
             !description.contains("等待恢复") && !description.contains("正在恢复")
         ) {
-            "$description\n仍有窗口等待恢复，请保持本机 ADB 可用。"
+            "$description\n仍有窗口等待恢复，请保持所选执行方式可用。"
         } else {
             description
         }
     }
 
     private fun describeStateCore(): String {
-        if (!receivedState) return "正在检查本机 ADB 与窗口缩放能力。"
+        val selectedBackend = PrivilegeRuntime.selected(activity.applicationContext)
+        if (!receivedState) return "正在检查${selectedBackend.label}与窗口缩放能力。"
         if (!platformSupported) return "此功能仅支持 Android 14 及以上系统，当前设备不可用。"
         if (!state.localAdbReady) {
-            return state.localAdbMessage.ifBlank { "本机 ADB 未就绪。应用列表可先保存，请点击“配置本机 ADB”排查。" }
+            return state.localAdbMessage.ifBlank { "${selectedBackend.label}未就绪。请先检查所选方式的状态。" }
         }
         if (!state.capabilityAvailable) {
             return if (state.error.isNotBlank()) {
                 "${state.status.ifBlank { "正在连接独立监测服务" }}\n${state.error}"
             } else {
-                state.status.ifBlank { "正在通过本机 ADB 连接独立监测服务。" }
+                state.status.ifBlank { "正在通过${selectedBackend.label}连接独立监测服务。" }
             }
         }
         if (!state.supported) return state.status.ifBlank { "此系统暂不支持安全调整应用窗口。" }
@@ -806,14 +813,14 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             return "正在缩放列表内应用：${savedRules.size} 个规则。离开该应用时会自动恢复。"
         }
         if (state.pendingRestore && !state.enabled) {
-            return "正在恢复之前应用的原始窗口配置，请保持本机 ADB 可用。"
+            return "正在恢复之前应用的原始窗口配置，请保持所选执行方式可用。"
         }
         if (state.enabled) {
             return "已启用 ${savedRules.size} 个应用的自动缩放。\n${state.status.ifBlank { "等待列表内应用进入前台。" }}"
         }
         if (settingsLoaded && bootDesired()) {
             return "自动缩放当前未运行，但已保存 ${savedRules.size} 个应用并设为下次开机自动恢复。\n" +
-                "可在保持本机 ADB 就绪后点“立即恢复”，或点“停用并清除开机恢复”取消。"
+                "可在保持所选执行方式就绪后点“立即恢复”，或点“停用并清除开机恢复”取消。"
         }
         return if (settingsLoaded && savedRules.isNotEmpty()) {
             "已保存 ${savedRules.size} 个应用的独立比例。自动缩放未启用。"

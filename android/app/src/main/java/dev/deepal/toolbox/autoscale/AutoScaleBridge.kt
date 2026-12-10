@@ -918,12 +918,16 @@ object AutoScaleBridge {
                 .put("backend", session.backend.name)
                 .put("backendGeneration", session.generation)
                 .put("recoveryBlocked", recoveryBlocked)
-                .put("localAdbReady", adbReady || connected)
+                .put("localAdbReady", if (session.backend == PrivilegeBackend.LOCAL_ADB) adbReady || connected else connected)
                 .put(
                     "localAdbTransport",
                     adbStatus?.transport?.name ?: if (connected) LocalAdbTransportKind.DIRECT_5555.name else LocalAdbTransportKind.NONE.name
                 )
-                .put("localAdbMessage", adbStatus?.message ?: "正在检测本机 ADB 服务…")
+                .put("localAdbMessage", if (session.backend == PrivilegeBackend.LOCAL_ADB) {
+                    adbStatus?.message ?: "正在检测本机 ADB 服务…"
+                } else {
+                    shizuku?.message ?: "正在检测 Shizuku 服务…"
+                })
                 .put("localAdbPort", adbStatus?.directPort ?: LocalAdbSettings.getPort(app))
                 .put("permissionGranted", adbReady || connected)
                 .put("enabled", enabled)

@@ -26,15 +26,12 @@ import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
-import dev.deepal.toolbox.adb.LocalAdbRuntime
-import dev.deepal.toolbox.adb.LocalAdbSettings
-import dev.deepal.toolbox.adb.LocalAdbStatus
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.ExpandableOptionView
-import dev.deepal.toolbox.ui.LocalAdbConfigDialog
+import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -88,8 +85,6 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
     private var exportButton: MaterialButton? = null
     private var proxyOptionView: ExpandableOptionView? = null
     private var proxySummaryText: MaterialTextView? = null
-    private var localAdbSummaryText: MaterialTextView? = null
-    private var cachedLocalAdbStatus: LocalAdbStatus? = null
 
     init {
         refreshLayout()
@@ -107,20 +102,13 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             supportingContent = { supporting -> buildInfoPane(supporting, versionName) }
         )
         syncExportButton()
-        scope.launch {
-            val probed = withContext(Dispatchers.IO) {
-                runCatching { LocalAdbRuntime.probe(activity.applicationContext) }.getOrNull()
-            }
-            if (!disposed && probed != null) {
-                cachedLocalAdbStatus = probed
-                localAdbSummaryText?.setTextAnimated(buildLocalAdbSummaryText(probed))
-            }
-        }
     }
 
     /** 主窗格：版本更新与 GitHub 仓库配置。 */
     private fun buildUpdatePane(focus: LinearLayout, versionName: String) {
         val context = activity.uiContext
+        val backendCard = context.addPaneCard(focus, "执行方式")
+        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
         val updateCard = context.addPaneCard(focus, "版本更新与 GitHub 仓库")
         context.addCardInset(
             updateCard,
@@ -163,33 +151,6 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             }
         }
         context.addCardInset(updateCard, proxyOptionView!!)
-
-        val openConfig = {
-            LocalAdbConfigDialog.show(activity) { status ->
-                if (!disposed) {
-                    cachedLocalAdbStatus = status
-                    localAdbSummaryText?.setTextAnimated(buildLocalAdbSummaryText(status))
-                }
-            }
-        }
-        val localAdbConfigButton = context.button("配置", style = ButtonStyle.TONAL) {
-            openConfig()
-        }.apply {
-            minimumHeight = context.dp(48f)
-        }
-        context.addListRow(
-            column = updateCard,
-            title = "本机 ADB 与无线调试",
-            subtitle = "应用自缩放、强制横屏、自动更新与本机安装共用此通道",
-            trailing = localAdbConfigButton,
-            onClick = openConfig
-        )
-        localAdbSummaryText = context.text(
-            buildLocalAdbSummaryText(cachedLocalAdbStatus ?: LocalAdbRuntime.cachedStatus()),
-            TextStyles.BodyMedium,
-            TextTone.SECONDARY
-        )
-        context.addCardInset(updateCard, localAdbSummaryText!!)
 
         val startupSwitch = MaterialSwitch(context).apply {
             isChecked = UpdatePreferences.isCheckOnStartup(activity)
@@ -414,7 +375,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         val guideSection = context.addSupportingSection(supporting, "新手引导")
         context.addSpace(guideSection, 6)
         guideSection.addView(
-            context.text("快速回顾 6 大工具说明与本机 ADB 等常用环境状态。", TextStyles.BodyMedium)
+            context.text("快速回顾 6 大工具说明与系统操作执行方式等常用环境状态。", TextStyles.BodyMedium)
         )
         context.addSpace(guideSection, 12)
         val replayOnboardingButton = context.button("重新查看新手引导", style = ButtonStyle.TONAL) {
@@ -601,14 +562,6 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             .create()
         dialog.show()
         activity.fitDialogWindow(dialog)
-    }
-
-    private fun buildLocalAdbSummaryText(status: LocalAdbStatus?): String {
-        val port = LocalAdbSettings.getPort(activity)
-        val wireless = LocalAdbSettings.isWirelessEnabled(activity)
-        val wirelessLabel = if (wireless) "已启用本机无线调试兜底" else "未配置本机无线调试兜底"
-        val statusText = status?.message ?: "正在检测本机 ADB 状态…"
-        return "$statusText\n直连端口：$port · $wirelessLabel"
     }
 
     private fun togglePatPanel() {

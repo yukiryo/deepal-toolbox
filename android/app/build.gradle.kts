@@ -3,8 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// 宿主测试和实验包只用测试身份，配置阶段也不读取发行签名资料。
+val releaseSigningRequested = gradle.startParameter.taskNames.any {
+    it.substringAfterLast(':') in setOf("assembleRelease", "bundleRelease", "packageRelease", "validateSigningRelease", "assemble", "build")
+}
 val signingFile = rootProject.file("../work/tools/android-app-signing/signing.json")
-val signingValues = if (signingFile.isFile) signingFile.readText() else null
+val signingValues = if (releaseSigningRequested && signingFile.isFile) signingFile.readText() else null
 val releaseStoreFile = signingValues?.let {
     file(Regex("\"KeyStore\"\\s*:\\s*\"([^\"]+)\"").find(it)!!.groupValues[1].replace("\\\\", "\\"))
 }

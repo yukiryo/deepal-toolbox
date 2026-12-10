@@ -25,8 +25,7 @@ import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
-import dev.deepal.toolbox.adb.LocalAdbInstaller
-import dev.deepal.toolbox.adb.LocalAdbRuntime
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
@@ -115,11 +114,12 @@ object UpdateDialog {
             }
         )
 
-        val cachedAdb = LocalAdbRuntime.cachedStatus()
+        val cachedAdb = PrivilegeRuntime.cachedState(activity.applicationContext)
         val channelHint = context.text(
             UpdateInstallPolicy.dialogChannelHint(
-                adbReady = cachedAdb?.ready == true,
-                statusMessage = cachedAdb?.message ?: "正在检测本机 ADB 状态…"
+                backend = cachedAdb.backend,
+                ready = cachedAdb.ready,
+                statusMessage = cachedAdb.message
             ),
             TextStyles.BodySmall,
             TextTone.SECONDARY
@@ -309,7 +309,7 @@ object UpdateDialog {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
         val cancelButton = context.button("稍后再说", style = ButtonStyle.OUTLINED) {
-            if (installing) LocalAdbInstaller.cancel()
+            if (installing) PrivilegeRuntime.cancelOperations()
             downloadJob?.cancel()
             dialog?.dismiss()
         }.apply { minimumHeight = context.dp(48f) }
@@ -326,20 +326,23 @@ object UpdateDialog {
             updateButton.text = buttonText
             ignoreButton.isEnabled = true
             githubButton.isEnabled = true
-            val refreshedCached = LocalAdbRuntime.cachedStatus()
+            val refreshedCached = PrivilegeRuntime.cachedState(activity.applicationContext)
             channelHint.setTextAnimated(
                 UpdateInstallPolicy.dialogChannelHint(
-                    adbReady = refreshedCached?.ready == true,
-                    statusMessage = refreshedCached?.message ?: "正在检测本机 ADB 状态…"
+                    backend = refreshedCached.backend,
+                    ready = refreshedCached.ready,
+                    statusMessage = refreshedCached.message
                 )
             )
             activity.lifecycleScope.launch(Dispatchers.IO) {
-                val probed = runCatching { LocalAdbRuntime.probe(activity.applicationContext) }.getOrNull() ?: return@launch
+                val probed = runCatching { PrivilegeRuntime.state(activity.applicationContext) }.getOrNull() ?: return@launch
                 activity.runOnUiThread {
-                    if (!activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true) {
+                    if (!activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true &&
+                        PrivilegeRuntime.selected(activity) == probed.backend) {
                         channelHint.setTextAnimated(
                             UpdateInstallPolicy.dialogChannelHint(
-                                adbReady = probed.ready,
+                                backend = probed.backend,
+                                ready = probed.ready,
                                 statusMessage = probed.message
                             )
                         )
@@ -427,7 +430,8 @@ object UpdateDialog {
                 }
                 channelHint.setTextAnimated(
                     UpdateInstallPolicy.dialogChannelHint(
-                        adbReady = installerState.localAdbReady,
+                        backend = installerState.backend,
+                        ready = installerState.ready,
                         statusMessage = installerState.message
                     )
                 )
@@ -435,16 +439,16 @@ object UpdateDialog {
                     "update",
                     "install_route",
                     DiagnosticResult.START,
-                    UpdateInstallPolicy.formatRouteLogDetail(installerState.localAdbReady, installerState.message)
+                    UpdateInstallPolicy.formatRouteLogDetail(installerState.backend, installerState.ready, installerState.message)
                 )
                 if (adbVerification != null) {
                     updateProgressText("正在使用输入的调试密码连接本机 ADB…")
                 } else {
                     updateProgressText(
-                        if (installerState.localAdbReady) {
-                            "下载完成，正在通过本机 ADB 更新…"
+                        if (installerState.ready) {
+                            "下载完成，正在通过${installerState.backend.label}更新…"
                         } else {
-                            "下载完成，正在尝试本机 ADB 更新（不可用时将打开系统安装界面）…"
+                            "下载完成，正在尝试${installerState.backend.label}更新…"
                         }
                     )
                 }
@@ -588,7 +592,7 @@ object UpdateDialog {
             .setView(root)
             .setOnDismissListener {
                 if (activeDialog === dialog) activeDialog = null
-                if (installing) LocalAdbInstaller.cancel()
+                if (installing) PrivilegeRuntime.cancelOperations()
                 passwordDialog?.dismiss()
                 passwordDialog = null
                 downloadJob?.cancel()

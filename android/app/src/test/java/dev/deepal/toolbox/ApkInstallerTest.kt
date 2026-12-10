@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import dev.deepal.toolbox.privilege.PrivilegeBackend
 
 class ApkInstallerTest {
     @Test
@@ -25,23 +26,23 @@ class ApkInstallerTest {
     @Test
     fun dialogChannelHintAndRouteLogReflectLocalAdbStateSafely() {
         val readyHint = UpdateInstallPolicy.dialogChannelHint(
-            adbReady = true,
+            backend = PrivilegeBackend.LOCAL_ADB, ready = true,
             statusMessage = "本机 ADB 已就绪（直连端口 5555）"
         )
         assertTrue(readyHint.contains("本机 ADB"))
         assertTrue(readyHint.contains("系统安装界面"))
 
         val fallbackHint = UpdateInstallPolicy.dialogChannelHint(
-            adbReady = false,
+            backend = PrivilegeBackend.LOCAL_ADB, ready = false,
             statusMessage = "未检测到本机 5555\n或无线调试"
         )
         assertTrue(fallbackHint.contains("未检测到本机 5555 或无线调试"))
 
         val routeLog = UpdateInstallPolicy.formatRouteLogDetail(
-            adbReady = false,
+            backend = PrivilegeBackend.LOCAL_ADB, ready = false,
             statusMessage = "line1\r\nline2"
         )
-        assertEquals("更新安装通道检查；本机ADB就绪=false；状态=line1  line2", routeLog)
+        assertEquals("更新安装通道检查；backend=LOCAL_ADB；ready=false；状态=line1  line2", routeLog)
         assertEquals(routeLog, DiagnosticRedactor.redact(routeLog))
     }
 
@@ -61,12 +62,12 @@ class ApkInstallerTest {
         val systemFallback = InstallOutcome(
             channel = InstallChannel.SYSTEM_INSTALLER,
             confirmedInstalled = false,
-            message = "本机 ADB 暂不可用（端口未响应），已打开系统安装界面",
-            fallbackFromLocalAdb = true,
+            message = "本机 ADB暂不可用（端口未响应），已打开系统安装界面",
+            fallbackFrom = PrivilegeBackend.LOCAL_ADB,
             fallbackReason = "端口未响应"
         )
         val completed = UpdateInstallPolicy.formatUpdateCompleteMessage(systemFallback)
-        assertTrue(completed.contains("本机 ADB 暂不可用"))
+        assertTrue(completed.contains("本机 ADB暂不可用"))
         assertTrue(completed.contains("端口未响应"))
         assertTrue(completed.contains("系统安装界面"))
 

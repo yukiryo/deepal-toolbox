@@ -1,0 +1,96 @@
+package dev.deepal.toolbox
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/** 架构边界检查：本机业务必须经过全局路由，远端 ADB 则继续独立。 */
+class PrivilegeRoutingGuardTest {
+    private val source = File("src/main/java/dev/deepal/toolbox")
+
+    @Test fun pagesDoNotProbeOrCancelUnselectedLocalTransport() {
+        listOf("tools/ForceLandscapePage.kt", "tools/AdbInstallPage.kt", "tools/AboutPage.kt", "ui/OnboardingDialog.kt").forEach { path ->
+            val text = File(source, path).readText()
+            assertFalse("$path 仍直接探测或取消本机 ADB", Regex("LocalAdbRuntime\\.|LocalAdbInstaller\\.").containsMatchIn(text))
+        }
+    }
+
+    @Test fun sharedInlineSelectorUsesNativeRadioGroupAndGlobalGate() {
+        val text = File(source, "ui/PrivilegeBackendChoicePanel.kt").readText()
+        assertTrue("两项必须属于同一个单选组", text.contains("RadioGroup("))
+        assertTrue(text.contains("MaterialRadioButton("))
+        assertTrue("需要全局门禁状态，不能只看页面局部 busy", text.contains("PrivilegeRuntime.operationState"))
+        assertFalse(text.contains("MaterialAlertDialogBuilder"))
+        listOf("ui/OnboardingDialog.kt", "tools/AboutPage.kt", "tools/AutoScalePage.kt", "tools/ForceLandscapePage.kt",
+            "tools/AdbInstallPage.kt", "tools/HudLyricsPage.kt", "tools/BackgroundBootPage.kt").forEach { path ->
+            val page = File(source, path).readText()
+            assertTrue("$path 未接入共用选择组件", page.contains("PrivilegeBackendChoicePanel(activity)"))
+            if (path.startsWith("tools/")) {
+                assertTrue(page.contains("twoPanePageRoot("))
+                assertTrue(page.contains("addPaneCard(focus, \"执行方式\")"))
+            }
+        }
+    }
+
+    @Test fun localInstallPageRoutesProbesAndCancellationThroughTheSharedRuntime() {
+        val page = File(source, "tools/AdbInstallPage.kt").readText()
+        assertTrue(page.contains("PrivilegeRuntime.state("))
+        assertFalse(page.contains("LocalAdbRuntime.probe("))
+        assertTrue(page.contains("PrivilegeRuntime.cancelOperations()"))
+    }
+
+    @Test fun allLocalBusinessEntrypointsUseSelectedBackend() {
+        listOf("landscape/LandscapeCompatController.kt", "mediacard/MediaCardPackageQuery.kt",
+            "installer/SelfRelaunchHelper.kt", "update/UpdateManager.kt").forEach { path ->
+            val text = File(source, path).readText()
+            assertFalse("$path 绕过了全局执行方式", text.contains("LocalAdbRuntime.") || text.contains("LocalAdbInstaller.install("))
+            assertTrue("$path 未接通路由", text.contains("PrivilegeRuntime.") || text.contains("ApkInstaller.installFile("))
+        }
+        val allowedLocal = setOf("adb/LocalAdbRuntime.kt", "adb/LocalAdbInstaller.kt", "autoscale/AutoScaleBridge.kt",
+            "privilege/PrivilegeRuntime.kt", "installer/ApkInstaller.kt", "ui/LocalAdbConfigDialog.kt")
+        val bypasses = source.walkTopDown().filter { it.extension == "kt" }.mapNotNull { file ->
+            val path = file.relativeTo(source).invariantSeparatorsPath
+            if (path in allowedLocal) return@mapNotNull null
+            if (Regex("LocalAdbRuntime\\.|LocalAdbInstaller\\.").containsMatchIn(file.readText())) path else null
+        }.toList()
+        assertTrue("本机调用绕过路由：$bypasses", bypasses.isEmpty())
+        assertTrue(File(source, "installer/ApkInstaller.kt").readText().contains("SelectedBackendInstall(PrivilegeOperationGate.process).install("))
+        val landscape = File(source, "landscape/LandscapeCompatController.kt").readText()
+        assertTrue(landscape.contains("PrivilegeOperation.LANDSCAPE"))
+        assertTrue(landscape.contains("PrivilegeOperation.BOOT_RESTORE"))
+        assertTrue(landscape.contains("runSessionInterruptible(appContext, operation)"))
+        val media = File(source, "mediacard/MediaCardInstaller.kt").readText()
+        assertTrue(media.contains("MediaCardInstallPolicy.withOperation("))
+        assertFalse(media.contains("captureAcquisition("))
+    }
+
+    @Test fun migrationRunsBeforeAnyCapabilityInitializes() {
+        val text = File(source, "ToolboxApplication.kt").readText()
+        val migration = text.indexOf("PrivilegeRuntime.initialize(")
+        assertTrue("启动遗漏迁移", migration >= 0)
+        assertTrue("迁移晚于能力初始化", migration < text.indexOf("AutoScaleController."))
+    }
+
+    @Test fun testsAndLabDoNotReadReleaseSigningMaterial() {
+        val text = File("build.gradle.kts").readText()
+        assertTrue(text.contains("if (releaseSigningRequested && signingFile.isFile)"))
+        val signingDecision = text.substringAfter("val releaseSigningRequested =").substringBefore("val signingFile")
+        assertTrue("仅编译 Release Kotlin 时不得读发行签名", signingDecision.contains("assembleRelease"))
+        assertFalse(signingDecision.contains("contains(\"Release\""))
+    }
+
+    @Test fun remoteAdbDoesNotDependOnSelectedBackend() {
+        assertFalse(File(source, "adb/AdbInstaller.kt").readText().contains("PrivilegeRuntime"))
+    }
+
+    @Test fun privilegeDiagnosticEventsShareTheAboutExportPath() {
+        assertTrue(File(source, "privilege/PrivilegeBackendState.kt").readText().contains("ToolboxDiagnostics.event(\"privilege\""))
+        val about = File(source, "tools/AboutPage.kt").readText()
+        val activity = File(source, "MainActivity.kt").readText()
+        assertTrue(about.contains("activity.exportDiagnostics"))
+        assertTrue(activity.contains("ToolboxDiagnostics.export("))
+        assertTrue(activity.contains("ToolboxDiagnostics.writeTo("))
+        assertTrue(File(source, "diagnostics/Diagnostics.kt").readText().contains("readReportContent(directory,"))
+    }
+}

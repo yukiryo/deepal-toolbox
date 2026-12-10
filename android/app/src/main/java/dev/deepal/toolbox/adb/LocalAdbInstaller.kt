@@ -208,11 +208,8 @@ object LocalAdbInstaller {
                         return res
                     }
                     val wirelessErr = wirelessResult.exceptionOrNull()
-                    if (wirelessErr is CancellationException ||
-                        wirelessErr is LocalAdbPackageRejectedException
-                    ) {
-                        throw wirelessErr
-                    }
+                    // 无线安装可能已提交。必须传播它的真实异常，不能重新抛出直连的未提交错误触发二次安装。
+                    if (wirelessErr != null) throw wirelessErr
                 }
                 throw LocalAdbUnavailableException(probeResult.message)
             }
@@ -366,11 +363,8 @@ object LocalAdbInstaller {
                         return res
                     }
                     val wirelessErr = wirelessResult.exceptionOrNull()
-                    if (wirelessErr is CancellationException ||
-                        wirelessErr is LocalAdbPackageRejectedException
-                    ) {
-                        throw wirelessErr
-                    }
+                    // 无线安装可能已提交。必须传播它的真实异常，不能重新抛出直连的未提交错误触发二次安装。
+                    if (wirelessErr != null) throw wirelessErr
                 }
                 throw failure
             }

@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import dev.deepal.toolbox.MainActivity
-import dev.deepal.toolbox.adb.LocalAdbRuntime
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import java.util.concurrent.atomic.AtomicLong
@@ -45,21 +45,21 @@ object SelfRelaunchHelper {
         ToolboxDiagnostics.event(MODULE, "self_relaunch", DiagnosticResult.START, "开始自动重新打开工具箱；来源=$source")
 
         val component = "${app.packageName}/${MainActivity::class.java.name}"
-        val adbStatus = runCatching { LocalAdbRuntime.probe(app) }.getOrNull()
+        val adbStatus = runCatching { PrivilegeRuntime.state(app) }.getOrNull()
         if (adbStatus?.ready == true) {
             val startedViaAdb = runCatching {
                 val quotedComponent = component.replace("'", "'\\''")
-                val res = LocalAdbRuntime.execShell(app, "am start -n '$quotedComponent'", timeoutMs = 5_000)
+                val res = PrivilegeRuntime.execShell(app, "am start -n '$quotedComponent'", timeoutMs = 5_000)
                 res.exitCode == 0
             }.onFailure { error ->
-                ToolboxDiagnostics.eventChain(MODULE, "self_relaunch_adb", "本机 ADB 拉起主界面失败，尝试常规兜底", error)
+                ToolboxDiagnostics.eventChain(MODULE, "self_relaunch_backend", "所选执行方式 拉起主界面失败，尝试常规兜底", error)
             }.getOrDefault(false)
             if (startedViaAdb) {
                 ToolboxDiagnostics.event(
                     MODULE,
                     "self_relaunch",
                     DiagnosticResult.SUCCESS,
-                    "已通过本机 ADB 自动重新打开主界面；来源=$source"
+                    "已通过所选执行方式 自动重新打开主界面；来源=$source"
                 )
                 return true
             }

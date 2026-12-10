@@ -28,7 +28,8 @@ data class PrivilegeBackendState(
     val backend: PrivilegeBackend,
     val availability: PrivilegeAvailability,
     val generation: Long = 0,
-    val recoveryPending: Boolean = false
+    val recoveryPending: Boolean = false,
+    val message: String = "正在检测执行方式…"
 ) {
     val ready: Boolean get() = availability == PrivilegeAvailability.READY
     val canAutoScale: Boolean get() = ready && !recoveryPending

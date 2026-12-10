@@ -136,7 +136,7 @@ class ShizukuIntegrationTest {
             DirectInstallStatusPolicy.classifyStatus(DirectInstallStatusPolicy.STATUS_FAILURE_BLOCKED)
         )
         assertEquals(
-            DirectInstallFailureKind.CHANNEL_UNAVAILABLE,
+            DirectInstallFailureKind.CANCELLED,
             DirectInstallStatusPolicy.classifyStatus(DirectInstallStatusPolicy.STATUS_FAILURE_ABORTED)
         )
         assertEquals(
@@ -173,13 +173,13 @@ class ShizukuIntegrationTest {
             DirectInstallFailureKind.SHIZUKU_NOT_INSTALLED,
             DirectInstallFailureKind.SHIZUKU_NOT_RUNNING,
             DirectInstallFailureKind.SHIZUKU_NOT_GRANTED,
-            DirectInstallFailureKind.CHANNEL_UNAVAILABLE,
-            DirectInstallFailureKind.USER_ACTION_REQUIRED
+            DirectInstallFailureKind.CHANNEL_UNAVAILABLE
         ).forEach { kind ->
             assertTrue("$kind 属于明确可兜底失败", DirectInstallStatusPolicy.shouldFallbackToSystemInstaller(kind))
         }
         listOf(
             DirectInstallFailureKind.PACKAGE_REJECTED,
+            DirectInstallFailureKind.USER_ACTION_REQUIRED,
             DirectInstallFailureKind.TIMEOUT,
             DirectInstallFailureKind.CANCELLED,
             DirectInstallFailureKind.BUSY

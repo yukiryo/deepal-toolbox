@@ -562,10 +562,8 @@ class PrivilegeBackendPolicyTest {
         assertNotNull(capture.events.last().error)
         assertFalse(journal.begin(record()))
         assertTrue(capture.events.last().detail.contains("reason="))
-        val format = ToolboxDiagnostics::class.java.getDeclaredMethod("formatEventLine", String::class.java,
-            String::class.java, DiagnosticResult::class.java, String::class.java, Throwable::class.java).apply { isAccessible = true }
         capture.events.forEach {
-            val rendered = format.invoke(ToolboxDiagnostics, "privilege", it.stage, it.result, it.detail, it.error) as String
+            val rendered = ToolboxDiagnostics.formatEventLine("privilege", it.stage, it.result, it.detail, it.error)!!
             assertFalse(rendered.contains("test-secret-value"))
             assertFalse(rendered.contains("/data/private/record"))
         }

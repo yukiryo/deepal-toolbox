@@ -42,7 +42,7 @@ object DiagnosticRedactor {
     private val githubPat = Regex("(?i)\\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{30,})\\b")
     private val bearerHeader = Regex("(?i)\\bbearer\\s+[A-Za-z0-9._~+/-]+\\b")
     private val longSecret = Regex("\\b[A-Za-z0-9+/=_-]{40,}\\b")
-    private val privatePath = Regex("(?i)(/data/|/storage/|[A-Za-z]:\\\\Users\\\\|content://)[^\\s,;]+")
+    private val privatePath = Regex("(?i)(/data/|/storage/|/sdcard/|/mnt/|[A-Za-z]:[\\\\/]|content://)[^\\s,;]+")
     private val uriValue = Regex("(?i)\\b[a-z][a-z0-9+.-]*://[^\\s,;]+")
     private val serial = Regex("(?i)(serial|imei|deviceid|android_id)\\s*[=:]\\s*\\S+")
     private val packageFile = Regex("(?i)\\S+\\.(apk|zip|jar|dex|p12|jks|keystore|key|pem)\\b")
@@ -140,7 +140,7 @@ object ToolboxDiagnostics {
         }
     }
 
-    private fun formatEventLine(
+    internal fun formatEventLine(
         module: String,
         stage: String,
         result: DiagnosticResult,
@@ -276,6 +276,10 @@ object ToolboxDiagnostics {
         val appContext = context.applicationContext
         if (!initialized) initialize(appContext)
         val header = reportHeader(appContext)
+        return synchronized(ioLock) { readReportContent(directory, header) }
+    }
+
+    internal fun readReportContent(directory: File, header: String): String {
         val events = synchronized(ioLock) {
             listOf(File(directory, "events.previous.txt"), File(directory, "events.current.txt"))
                 .filter(File::exists)

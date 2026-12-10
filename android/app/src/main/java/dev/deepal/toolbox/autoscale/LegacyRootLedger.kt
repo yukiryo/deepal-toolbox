@@ -10,7 +10,7 @@ internal object LegacyRootLedger {
     const val JOURNAL = "journal.json"
     const val JOURNAL_BAK = "journal.json.bak"
 
-    /** 与 AndroidTaskPort.load 相同：有效 json 优先，否则使用备份，无法确认则返回 null。 */
+    /** 与 AndroidTaskPort.load 相同：有效备份优先，主账本次之，无法确认则返回 null。 */
     fun selectSource(directory: File): File? {
         val json = File(directory, JOURNAL)
         val bak = File(directory, JOURNAL_BAK)
@@ -18,8 +18,8 @@ internal object LegacyRootLedger {
             org.json.JSONObject(file.readText()).has("version")
         }.getOrDefault(false)
         return when {
-            valid(json) -> json
             valid(bak) -> bak
+            valid(json) -> json
             else -> null
         }
     }

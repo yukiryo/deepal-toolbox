@@ -11,22 +11,22 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
-import dev.deepal.toolbox.adb.LocalAdbRuntime
-import dev.deepal.toolbox.adb.LocalAdbSettings
-import dev.deepal.toolbox.adb.LocalAdbStatus
-import dev.deepal.toolbox.adb.LocalAdbTransportKind
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.landscape.LandscapeApp
 import dev.deepal.toolbox.landscape.LandscapeCompatController
 import dev.deepal.toolbox.landscape.LandscapeCompatRules
 import dev.deepal.toolbox.landscape.LandscapeDumpParser
 import dev.deepal.toolbox.landscape.LandscapeSyncPolicy
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeBackendState
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.ui.AppEntry
 import dev.deepal.toolbox.ui.AppPickerDialog
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.LocalAdbConfigDialog
+import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -84,12 +84,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private var selectedApps: List<LandscapeApp> = emptyList()
     private var ledger: List<LandscapeSyncPolicy.LandscapeLedgerEntry> = emptyList()
     private var readbacks: Map<String, LandscapeDumpParser.PackageReadback> = emptyMap()
-    private var adbStatus = LocalAdbStatus(
-        ready = false,
-        transport = LocalAdbTransportKind.NONE,
-        directPort = 5555,
-        message = "正在检测本机 ADB 服务"
-    )
+    private var adbStatus: PrivilegeBackendState = PrivilegeRuntime.cachedState(activity.applicationContext)
     private var lastAdbProbeAtMs = 0L
     private var receivedState = false
     private var initialReadbackAttempted = false
@@ -119,7 +114,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         get() = LandscapeCompatController.isPlatformSupported()
 
     private val adbReady: Boolean
-        get() = adbStatus.ready
+        get() = PrivilegeRuntime.cachedState(activity.applicationContext).ready
 
     init {
         readLocalSnapshot()
@@ -152,6 +147,8 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     /** 主窗格：已选应用列表、系统回读状态与待还原残留区（仅单层卡片，不套卡中卡）。 */
     private fun buildAppsPane(focus: LinearLayout) {
         val context = activity.uiContext
+        val backendCard = context.addPaneCard(focus, "执行方式")
+        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
         val appsCard = context.addPaneCard(focus, "目标应用")
         listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
         context.addCardInset(appsCard, listHint)
@@ -266,11 +263,11 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                                 val appContext = activity.applicationContext
                                 val prefs = ToolboxPreferences.landscape(appContext)
                                 val nextStatus = if (shouldProbe) {
-                                    LocalAdbRuntime.probe(appContext).also {
+                                    PrivilegeRuntime.state(appContext).also {
                                         lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
                                     }
                                 } else {
-                                    LocalAdbRuntime.cachedStatus() ?: adbStatus
+                                    PrivilegeRuntime.cachedState(appContext)
                                 }
                                 Triple(
                                     prefs.getBoolean("desiredEnabled", false),
@@ -343,7 +340,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         runOperation("重新检测本机 ADB", "probe") {
             requirePlatform()
             val status = withContext(Dispatchers.IO) {
-                LocalAdbRuntime.probe(activity.applicationContext).also {
+                PrivilegeRuntime.state(activity.applicationContext).also {
                     lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
                 }
             }
@@ -370,7 +367,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private fun openLocalAdbConfig() {
         LocalAdbConfigDialog.show(activity) { status ->
             if (disposed) return@show
-            adbStatus = status
+            adbStatus = PrivilegeRuntime.cachedState(activity.applicationContext)
             lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
             receivedState = true
             renderAll()
@@ -458,7 +455,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 return
             }
             if (!adbReady) {
-                activity.showError(adbStatus.message)
+                activity.showError(PrivilegeRuntime.cachedState(activity.applicationContext).message)
                 return
             }
         }
@@ -501,7 +498,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         }
         runOperation("回读系统状态", "readback") {
             requirePlatform()
-            if (!adbReady) throw IllegalStateException(adbStatus.message)
+            if (!adbReady) throw IllegalStateException(PrivilegeRuntime.cachedState(activity.applicationContext).message)
             val result = LandscapeCompatController.readSystemState(activity.applicationContext, targets)
             actionMessage = result.message
             if (result.ok) {
@@ -572,7 +569,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                     isBusy = false
                     progress.setVisibilityAnimated(false)
                     adbStatus = withContext(Dispatchers.IO) {
-                        runCatching { LocalAdbRuntime.probe(activity.applicationContext) }.getOrDefault(adbStatus).also {
+                        runCatching { PrivilegeRuntime.state(activity.applicationContext) }.getOrDefault(adbStatus).also {
                             lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
                         }
                     }
@@ -608,11 +605,12 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             appRowButtons.forEach { it.isEnabled = enabledAction }
         }
 
+        val selectedState = PrivilegeRuntime.cachedState(activity.applicationContext)
         val nextAdbText = when {
             !platformSupported -> "此功能依赖 Android 14 及以上的系统兼容规则 API，当前系统不支持。"
-            !receivedState -> "正在检测本机 ADB 服务状态。"
-            !adbStatus.ready -> adbStatus.message
-            else -> "${adbStatus.message}，可执行系统级横屏写入与精准还原。"
+            !receivedState -> "正在检测${selectedState.backend.label}服务状态。"
+            !selectedState.ready -> selectedState.message
+            else -> "${selectedState.backend.label}已就绪，可执行系统级横屏写入与精准还原。"
         }
         if (nextAdbText != lastAdbText) {
             lastAdbText = nextAdbText
@@ -621,7 +619,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         when {
             !receivedState -> adbChip.updateBadge("检查中", BadgeTone.NEUTRAL)
             !platformSupported -> adbChip.updateBadge("不支持", BadgeTone.ERROR)
-            !adbStatus.ready -> adbChip.updateBadge("未就绪", BadgeTone.WARNING)
+            !selectedState.ready -> adbChip.updateBadge("未就绪", BadgeTone.WARNING)
             else -> adbChip.updateBadge("已就绪", BadgeTone.SUCCESS)
         }
 
@@ -637,7 +635,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 val applied = ledger.count { it.status == LandscapeSyncPolicy.LedgerStatus.APPLIED }
                 "强制横屏已启用：列表 ${selectedApps.size} 个应用（台账已写入 $applied 个）。"
             }
-            pendingCount > 0 -> "当前未启用，仍有 $pendingCount 个应用待精准还原；保持本机 ADB 可用后将自动清理或点下方「一键还原全部台账」。"
+            pendingCount > 0 -> "当前未启用，仍有 $pendingCount 个应用待精准还原；保持所选执行方式可用后将自动清理或点下方「一键还原全部台账」。"
             ledger.isNotEmpty() -> "当前已停用；台账仍有 ${ledger.size} 个残留记录待精准还原。"
             else -> "强制横屏未启用。只按所选应用写入 5 项系统规则，不影响系统其他界面。"
         }
@@ -655,8 +653,11 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         }
 
         val canInteract = !isBusy && activeDialog == null
+        val adbSelected = PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB
         chooseApp.text = if (selectedApps.isEmpty()) "选择应用" else "选择应用（已选 ${selectedApps.size} 个）"
         chooseApp.isEnabled = canInteract
+        probeBtn.visibility = if (adbSelected) View.VISIBLE else View.GONE
+        configAdbBtn.visibility = if (adbSelected) View.VISIBLE else View.GONE
         probeBtn.isEnabled = canInteract && platformSupported
         configAdbBtn.isEnabled = canInteract && platformSupported
 

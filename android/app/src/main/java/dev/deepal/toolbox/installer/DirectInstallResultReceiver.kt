@@ -96,21 +96,23 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
 
         private data class PendingWaiter(
             val requestToken: String,
-            val deferred: CompletableDeferred<DirectInstallCallback>
+            val deferred: CompletableDeferred<DirectInstallCallback>,
+            val onTerminal: () -> Unit
         )
 
         private val waiters = ConcurrentHashMap<Int, PendingWaiter>()
 
-        fun register(sessionId: Int, requestToken: String): CompletableDeferred<DirectInstallCallback> {
+        fun register(sessionId: Int, requestToken: String, onTerminal: () -> Unit = {}): CompletableDeferred<DirectInstallCallback> {
             val deferred = CompletableDeferred<DirectInstallCallback>()
-            val previous = waiters.put(sessionId, PendingWaiter(requestToken, deferred))
+            val previous = waiters.put(sessionId, PendingWaiter(requestToken, deferred, onTerminal))
             previous?.deferred?.cancel()
+            previous?.onTerminal?.invoke()
             return deferred
         }
 
         fun unregister(sessionId: Int, requestToken: String) {
             waiters.compute(sessionId) { _, existing ->
-                if (existing?.requestToken == requestToken) null else existing
+                if (existing?.requestToken == requestToken) { runCatching { existing.onTerminal() }; null } else existing
             }
         }
 
@@ -125,7 +127,7 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
             waiters.compute(sessionId) { _, existing ->
                 if (existing != null && existing.requestToken == requestToken) {
                     matched = existing
-                    null
+                    if (status == DirectInstallStatusPolicy.STATUS_PENDING_USER_ACTION) existing else null
                 } else {
                     existing
                 }
@@ -133,6 +135,7 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
             val waiter = matched
             if (waiter != null) {
                 waiter.deferred.complete(DirectInstallCallback(sessionId, status, message))
+                if (status != DirectInstallStatusPolicy.STATUS_PENDING_USER_ACTION) runCatching { waiter.onTerminal() }
                 return true
             }
             if (status == DirectInstallStatusPolicy.STATUS_PENDING_USER_ACTION) {
@@ -147,6 +150,7 @@ class DirectInstallResultReceiver : BroadcastReceiver() {
         }
 
         internal fun clearForTests() {
+            waiters.values.forEach { runCatching { it.onTerminal() } }
             waiters.clear()
         }
     }

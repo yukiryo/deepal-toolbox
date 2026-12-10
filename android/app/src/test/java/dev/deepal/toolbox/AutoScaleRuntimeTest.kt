@@ -352,10 +352,28 @@ class AutoScaleRuntimeTest {
         val legacy = File(temp, "legacy").apply { mkdirs() }
         val target = File(temp, "target").apply { mkdirs() }
         try {
-            File(legacy, "journal.json.bak").writeText("{\"version\":1}")
+            File(legacy, "journal.json.bak").writeText("{\"version\":1,\"source\":\"bak\"}")
             assertEquals(LegacyRootLedger.JOURNAL_BAK, LegacyRootLedger.selectSource(legacy)!!.name)
             File(legacy, LegacyRootLedger.JOURNAL).writeText("broken")
             assertEquals(LegacyRootLedger.JOURNAL_BAK, LegacyRootLedger.selectSource(legacy)!!.name)
+            File(legacy, LegacyRootLedger.JOURNAL).writeText("{\"version\":1,\"source\":\"primary\"}")
+            assertEquals(
+                "AndroidTaskPort.load 优先恢复备份账本",
+                LegacyRootLedger.JOURNAL_BAK,
+                LegacyRootLedger.selectSource(legacy)!!.name
+            )
+            val migratedFrom = mutableListOf<String>()
+            assertEquals(
+                LegacyRootLedger.Result.MIGRATED,
+                LegacyRootLedger.migrate(0, legacy, File(temp, "root"), { 0 }) { source, destination ->
+                    migratedFrom += source.name
+                    destination.parentFile!!.mkdirs()
+                    source.copyTo(destination)
+                    true
+                }
+            )
+            assertEquals(listOf(LegacyRootLedger.JOURNAL_BAK), migratedFrom)
+            assertTrue(File(File(temp, "root"), LegacyRootLedger.JOURNAL).readText().contains("bak"))
             assertEquals(LegacyRootLedger.Result.UNSAFE_LEGACY, LegacyRootLedger.migrate(0, legacy, target, { null }) { _, _ -> true })
         } finally { temp.deleteRecursively() }
     }

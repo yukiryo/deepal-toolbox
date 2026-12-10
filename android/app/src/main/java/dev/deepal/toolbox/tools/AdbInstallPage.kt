@@ -34,18 +34,19 @@ import dev.deepal.toolbox.adb.AdbUpdateCancellationPort
 import dev.deepal.toolbox.adb.AdbVerificationInputPolicy
 import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
-import dev.deepal.toolbox.adb.LocalAdbInstaller
 import dev.deepal.toolbox.adb.LocalAdbPackageRejectedException
 import dev.deepal.toolbox.adb.LocalAdbPolicy
-import dev.deepal.toolbox.adb.LocalAdbRuntime
 import dev.deepal.toolbox.adb.LocalAdbSettings
-import dev.deepal.toolbox.adb.LocalAdbStatus
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.installer.ApkInstaller
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.LocalAdbConfigDialog
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeBackendState
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
+import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -123,7 +124,7 @@ class AdbInstallPage(
     private var selectedApk: Uri? = null
     private var localDestination = true
     private var localAdbProbing = false
-    private var localAdbStatus: LocalAdbStatus? = LocalAdbRuntime.cachedStatus()
+    private var localAdbStatus: PrivilegeBackendState? = PrivilegeRuntime.cachedState(activity.applicationContext)
     private var modeCompatible = true
     private var manualInputExpanded = false
     private var selectedEndpoint: AdbEndpoint? = null
@@ -217,6 +218,9 @@ class AdbInstallPage(
         val context = activity.uiContext
         focusPaneRoot = focus
 
+        val backendCard = context.addPaneCard(focus, "执行方式")
+        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
+
         val destinationCard = context.addPaneCard(focus, "安装方式")
         val destGroup = context.segmentedGroup(
             listOf("本机安装", "其他设备（ADB）"),
@@ -233,7 +237,7 @@ class AdbInstallPage(
             localDestination = nextLocal
             logAction("installer", "target", "切换安装目标=${if (localDestination) "本机" else "ADB"}", DiagnosticResult.SUCCESS)
             statusText = if (localDestination) {
-                "本机安装方式：优先本机 ADB（支持默认 5555 与本机无线调试），不可用时自动回退系统安装界面。"
+                "本机安装使用上方所选执行方式；未能提交时可打开系统安装界面。"
             } else {
                 "安装方式：其他设备（ADB）。请搜索附近设备后选择并连接。"
             }
@@ -559,7 +563,7 @@ class AdbInstallPage(
     private fun openLocalAdbConfig() {
         LocalAdbConfigDialog.show(activity) { nextStatus ->
             if (disposed) return@show
-            localAdbStatus = nextStatus
+            localAdbStatus = PrivilegeRuntime.cachedState(activity.applicationContext)
             statusText = nextStatus.message
             updateControls()
         }
@@ -568,7 +572,7 @@ class AdbInstallPage(
     private fun stopLocalAdbProbe(reason: String) {
         if (!localAdbProbing) return
         localAdbProbing = false
-        LocalAdbInstaller.cancelProbe()
+        PrivilegeRuntime.cancelOperations()
         localAdbJob?.cancel(CancellationException(reason))
         localAdbJob = null
         statusText = reason
@@ -582,7 +586,7 @@ class AdbInstallPage(
         localAdbJob = scope.launch {
             try {
                 val result = withContext(IO) {
-                    LocalAdbRuntime.probe(activity.applicationContext)
+                    PrivilegeRuntime.state(activity.applicationContext)
                 }
                 if (disposed) return@launch
                 localAdbStatus = result
@@ -596,7 +600,7 @@ class AdbInstallPage(
                 logAction(
                     "local_adb",
                     "probe_ui",
-                    LocalAdbPolicy.formatDiagnosticDetail("probe_ui", result.directPort, result.matchedChannel, false, 0L, if (result.ready) "" else "Unreachable"),
+                    "backend=${result.backend} ready=${result.ready} generation=${result.generation}",
                     if (result.ready) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE
                 )
             } catch (_: CancellationException) {
@@ -645,7 +649,7 @@ class AdbInstallPage(
         val port = LocalAdbSettings.getPort(activity)
         if (localAdbProbing) {
             localAdbProbing = false
-            LocalAdbInstaller.cancelProbe()
+            PrivilegeRuntime.cancelOperations()
             localAdbJob?.cancel(CancellationException("开始执行本机安装"))
             localAdbJob = null
         }
@@ -659,8 +663,7 @@ class AdbInstallPage(
                 val result = ApkInstaller.installUri(
                     context = activity,
                     apk = uri,
-                    preferLocalAdb = true,
-                    verification = verification,
+                                        verification = verification,
                     allowSystemFallback = true,
                     relaunchSelfOnSuccess = true
                 ) { stage ->
@@ -1399,7 +1402,7 @@ class AdbInstallPage(
         if (disposed) return
         val adb = AdbGateway.state(activity)
 
-        val targetLocalSectionVis = if (localDestination) View.VISIBLE else View.GONE
+        val targetLocalSectionVis = if (localDestination && PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB) View.VISIBLE else View.GONE
         val targetConnectionCardVis = if (!localDestination) View.VISIBLE else View.GONE
         val targetPairVis = if (!localDestination && !modeCompatible) View.VISIBLE else View.GONE
 
@@ -1528,7 +1531,7 @@ class AdbInstallPage(
             return
         }
         if (localDestination && installJob?.isActive == true) {
-            LocalAdbInstaller.cancel()
+            PrivilegeRuntime.cancelOperations()
         }
         val cancelRemoteAdbOperation = !localDestination &&
             (installJob?.isActive == true || adbJob?.isActive == true)

@@ -3,9 +3,11 @@ package dev.deepal.toolbox.landscape
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import dev.deepal.toolbox.adb.LocalAdbRuntime
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
+import dev.deepal.toolbox.privilege.PrivilegeOperation
+import dev.deepal.toolbox.privilege.PrivilegeUnavailableException
 import dev.deepal.toolbox.adb.LocalAdbUnavailableException
-import dev.deepal.toolbox.adb.LocalShellSession
+import dev.deepal.toolbox.privilege.PrivilegeShellSession
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
@@ -42,7 +44,7 @@ data class LandscapePruneResult(
 enum class BootReconcileOutcome {
     NOT_NEEDED,
     UNSUPPORTED,
-    WAITING_LOCAL_ADB,
+    WAITING_BACKEND,
     COMPLETED,
     FAILED
 }
@@ -53,7 +55,7 @@ data class BootReconcileResult(
 )
 
 /**
- * 基于本机 ADB 的 Android 14+ 系统级按包横屏协调器。
+ * 基于所选执行方式 的 Android 14+ 系统级按包横屏协调器。
  *
  * 通过 `am compat enable/disable/reset` 与 `dumpsys platform_compat` 精准管理所选应用，
  * 不启动前台常驻服务，不修改系统全局旋转或显示配置，也不强杀目标应用。
@@ -92,6 +94,8 @@ object LandscapeCompatController {
     ): LandscapeSyncResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
+        val operation = PrivilegeRuntime.acquire(appContext, PrivilegeOperation.LANDSCAPE)
+        try {
         mutex.withLock {
             val prefs = ToolboxPreferences.landscape(appContext)
             val cleanedApps = LandscapeCompatRules.normalizeApps(selectedApps, appContext.packageName)
@@ -155,16 +159,16 @@ object LandscapeCompatController {
                 )
             }
 
-            val adbStatus = LocalAdbRuntime.probe(appContext)
+            val adbStatus = PrivilegeRuntime.state(appContext)
             if (!adbStatus.ready) {
                 if (effectiveEnabled && !prefs.getBoolean("desiredEnabled", false) && plan.toApply.isNotEmpty()) {
-                    // 用户首次点击开启时若本机 ADB 未就绪，拒绝开启并保留列表，避免假成功
+                    // 用户首次点击开启时若所选执行方式 未就绪，拒绝开启并保留列表，避免假成功
                     ToolboxPreferences.setLandscapeEnabled(appContext, false)
                     ToolboxDiagnostics.event(
                         MODULE,
                         "sync",
                         DiagnosticResult.FAILURE,
-                        "本机 ADB 未就绪，未开启横屏兼容；状态=${adbStatus.transport.name}"
+                        "所选执行方式 未就绪，未开启横屏兼容；状态=${adbStatus.backend.name}"
                     )
                     return@withLock LandscapeSyncResult(
                         ok = false,
@@ -178,7 +182,7 @@ object LandscapeCompatController {
                     )
                 }
 
-                // 已启用下修改列表或用户停用但本机 ADB 暂离线：落盘配置并将移出项记为待精准还原
+                // 已启用下修改列表或用户停用但所选执行方式 暂离线：落盘配置并将移出项记为待精准还原
                 ToolboxPreferences.setLandscapeEnabled(appContext, effectiveEnabled)
                 val now = System.currentTimeMillis()
                 val updatedMap = LinkedHashMap<String, LandscapeSyncPolicy.LandscapeLedgerEntry>().apply {
@@ -193,7 +197,7 @@ object LandscapeCompatController {
                     MODULE,
                     "sync",
                     DiagnosticResult.START,
-                    "已保存本地配置（本机 ADB 离线待同步）；启用=$effectiveEnabled；列表=${keptSelected.size}；待还原=${plan.toReset.size}"
+                    "已保存本地配置（所选执行方式 离线待同步）；启用=$effectiveEnabled；列表=${keptSelected.size}；待还原=${plan.toReset.size}"
                 )
                 return@withLock LandscapeSyncResult(
                     ok = true,
@@ -219,7 +223,7 @@ object LandscapeCompatController {
             var readbacks: Map<String, LandscapeDumpParser.PackageReadback> = emptyMap()
             var sessionError: Throwable? = null
             try {
-                LocalAdbRuntime.runSession(appContext) { session ->
+                PrivilegeRuntime.runSessionInterruptible(appContext, operation) { session ->
                     for (entry in plan.toReset) {
                         val (ok, _) = executePackageReset(appContext, session, entry, ledgerMap)
                         if (ok) resetOkPackages++ else resetFailPackages++
@@ -239,7 +243,7 @@ object LandscapeCompatController {
                 }
             } catch (error: Throwable) {
                 sessionError = error
-                ToolboxDiagnostics.eventChain(MODULE, "sync", "本机 ADB 执行横屏同步中断", error)
+                ToolboxDiagnostics.eventChain(MODULE, "sync", "所选执行方式 执行横屏同步中断", error)
                 val now = System.currentTimeMillis()
                 plan.toReset.forEach { entry ->
                     if (ledgerMap.containsKey(entry.packageName)) {
@@ -256,7 +260,7 @@ object LandscapeCompatController {
 
             val allSucceeded = sessionError == null && resetFailPackages == 0 && applyFailPackages == 0
             val message = if (sessionError != null) {
-                "本机 ADB 会话中断（${sessionError.message ?: sessionError.javaClass.simpleName}），已保存台账待就绪后同步。"
+                "所选执行方式 会话中断（${sessionError.message ?: sessionError.javaClass.simpleName}），已保存台账待就绪后同步。"
             } else {
                 buildSyncMessage(
                     enabled = effectiveEnabled,
@@ -285,11 +289,14 @@ object LandscapeCompatController {
                 message = message
             )
         }
+        } finally { operation.close() }
     }
 
     suspend fun resetAll(context: Context): LandscapeSyncResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
+        val operation = PrivilegeRuntime.acquire(appContext, PrivilegeOperation.LANDSCAPE)
+        try {
         mutex.withLock {
             val prefs = ToolboxPreferences.landscape(appContext)
             val savedApps = ToolboxPreferences.readLandscapeApps(prefs)
@@ -339,7 +346,7 @@ object LandscapeCompatController {
                 )
             }
 
-            val adbStatus = LocalAdbRuntime.probe(appContext)
+            val adbStatus = PrivilegeRuntime.state(appContext)
             if (!adbStatus.ready) {
                 val queued = mergedTargets.values.map {
                     it.copy(status = LandscapeSyncPolicy.LedgerStatus.PENDING_RESET, updatedAtMs = now)
@@ -349,7 +356,7 @@ object LandscapeCompatController {
                     MODULE,
                     "reset_all",
                     DiagnosticResult.FAILURE,
-                    "本机 ADB 未就绪，已登记 ${queued.size} 项待自动精准还原；状态=${adbStatus.transport.name}"
+                    "所选执行方式 未就绪，已登记 ${queued.size} 项待自动精准还原；状态=${adbStatus.backend.name}"
                 )
                 return@withLock LandscapeSyncResult(
                     ok = false,
@@ -369,7 +376,7 @@ object LandscapeCompatController {
             var readbacks: Map<String, LandscapeDumpParser.PackageReadback> = emptyMap()
             var sessionError: Throwable? = null
             try {
-                LocalAdbRuntime.runSession(appContext) { session ->
+                PrivilegeRuntime.runSessionInterruptible(appContext, operation) { session ->
                     for (entry in mergedTargets.values) {
                         val (ok, _) = executePackageReset(appContext, session, entry, ledgerMap)
                         if (ok) resetOk++ else resetFail++
@@ -378,7 +385,7 @@ object LandscapeCompatController {
                 }
             } catch (error: Throwable) {
                 sessionError = error
-                ToolboxDiagnostics.eventChain(MODULE, "reset_all", "本机 ADB 精准还原中断", error)
+                ToolboxDiagnostics.eventChain(MODULE, "reset_all", "所选执行方式 精准还原中断", error)
                 mergedTargets.values.forEach { entry ->
                     if (ledgerMap.containsKey(entry.packageName)) {
                         ledgerMap[entry.packageName] = entry.copy(
@@ -407,7 +414,7 @@ object LandscapeCompatController {
                 resetCount = resetOk,
                 message = when {
                     sessionError != null ->
-                        "本机 ADB 会话中断（${sessionError.message ?: sessionError.javaClass.simpleName}），仍有 ${finalLedger.size} 个保留在台账。"
+                        "所选执行方式 会话中断（${sessionError.message ?: sessionError.javaClass.simpleName}），仍有 ${finalLedger.size} 个保留在台账。"
                     okAll ->
                         "已精准还原全部 $resetOk 个应用，台账已清空。"
                     else ->
@@ -415,6 +422,7 @@ object LandscapeCompatController {
                 }
             )
         }
+        } finally { operation.close() }
     }
 
     suspend fun readSystemState(
@@ -423,6 +431,8 @@ object LandscapeCompatController {
     ): LandscapeReadbackResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
+        val operation = PrivilegeRuntime.acquire(appContext, PrivilegeOperation.LANDSCAPE)
+        try {
         val targets = LandscapeCompatRules.normalizeTargetPackages(packages, appContext.packageName).toCollection(LinkedHashSet())
         if (targets.isEmpty()) {
             return@withContext LandscapeReadbackResult(true, emptyMap(), "暂无可回读的应用。")
@@ -430,25 +440,28 @@ object LandscapeCompatController {
         if (!isPlatformSupported()) {
             return@withContext LandscapeReadbackResult(false, emptyMap(), "需要 Android 14 及以上系统。")
         }
-        val adbStatus = LocalAdbRuntime.probe(appContext)
+        val adbStatus = PrivilegeRuntime.state(appContext)
         if (!adbStatus.ready) {
             return@withContext LandscapeReadbackResult(false, emptyMap(), adbStatus.message)
         }
         mutex.withLock {
             runCatching {
-                LocalAdbRuntime.runSession(appContext) { session ->
+                PrivilegeRuntime.runSessionInterruptible(appContext, operation) { session ->
                     readSystemStateInternal(session, targets)
                 }
             }.getOrElse { error ->
-                ToolboxDiagnostics.eventChain(MODULE, "readback", "本机 ADB 回读失败", error)
+                ToolboxDiagnostics.eventChain(MODULE, "readback", "所选执行方式 回读失败", error)
                 LandscapeReadbackResult(false, emptyMap(), error.message ?: "回读系统状态失败。")
             }
         }
+        } finally { operation.close() }
     }
 
     suspend fun pruneUninstalled(context: Context): LandscapePruneResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
+        val operation = PrivilegeRuntime.acquire(appContext, PrivilegeOperation.LANDSCAPE)
+        try {
         mutex.withLock {
             val prefs = ToolboxPreferences.landscape(appContext)
             val savedApps = ToolboxPreferences.readLandscapeApps(prefs)
@@ -481,24 +494,24 @@ object LandscapeCompatController {
             }
             var pendingQueued = false
             if (staleLedgerEntries.isNotEmpty()) {
-                val adbStatus = LocalAdbRuntime.probe(appContext)
+                val adbStatus = PrivilegeRuntime.state(appContext)
                 var doneBySession = false
                 if (isPlatformSupported() && adbStatus.ready) {
                     doneBySession = runCatching {
-                        LocalAdbRuntime.runSession(appContext) { session ->
+                        PrivilegeRuntime.runSessionInterruptible(appContext, operation) { session ->
                             for (entry in staleLedgerEntries) {
                                 executePackageReset(appContext, session, entry, ledgerMap)
                             }
                         }
                         true
                     }.onFailure { error ->
-                        ToolboxDiagnostics.eventChain(MODULE, "prune_uninstalled", "本机 ADB 清理卸载项中断", error)
+                        ToolboxDiagnostics.eventChain(MODULE, "prune_uninstalled", "所选执行方式 清理卸载项中断", error)
                     }.getOrDefault(false)
                 }
                 if (!doneBySession) {
                     val now = System.currentTimeMillis()
                     for (entry in staleLedgerEntries) {
-                        // 对确认已不在本机的包可直接移出台账；若仍在机则等待本机 ADB 就绪时精准还原
+                        // 对确认已不在本机的包可直接移出台账；若仍在机则等待所选执行方式 就绪时精准还原
                         if (!isPackageInstalled(appContext, entry.packageName)) {
                             ledgerMap.remove(entry.packageName)
                         } else if (ledgerMap.containsKey(entry.packageName)) {
@@ -526,11 +539,14 @@ object LandscapeCompatController {
                 pendingResetQueued = pendingQueued
             )
         }
+        } finally { operation.close() }
     }
 
     suspend fun bootReconcile(context: Context): BootReconcileResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         ToolboxDiagnostics.initialize(appContext)
+        val operation = PrivilegeRuntime.acquire(appContext, PrivilegeOperation.BOOT_RESTORE)
+        try {
         mutex.withLock {
             val prefs = ToolboxPreferences.landscape(appContext)
             var desiredEnabled = prefs.getBoolean("desiredEnabled", false)
@@ -574,9 +590,9 @@ object LandscapeCompatController {
                 return@withLock BootReconcileResult(BootReconcileOutcome.UNSUPPORTED, "系统低于 Android 14，跳过")
             }
 
-            val adbStatus = LocalAdbRuntime.probe(appContext)
+            val adbStatus = PrivilegeRuntime.state(appContext)
             if (!adbStatus.ready) {
-                return@withLock BootReconcileResult(BootReconcileOutcome.WAITING_LOCAL_ADB, adbStatus.message)
+                return@withLock BootReconcileResult(BootReconcileOutcome.WAITING_BACKEND, adbStatus.message)
             }
 
             val inspectTargets = LinkedHashSet<String>().apply {
@@ -584,11 +600,11 @@ object LandscapeCompatController {
                 ledgerMap.keys.forEach { add(it) }
             }
             try {
-                LocalAdbRuntime.runSession(appContext) { session ->
+                PrivilegeRuntime.runSessionInterruptible(appContext, operation) { session ->
                     val initialReadback = readSystemStateInternal(session, inspectTargets)
                     if (!initialReadback.ok) {
                         ToolboxDiagnostics.event(MODULE, "boot_reconcile", DiagnosticResult.FAILURE, "开机回读失败：${initialReadback.message}")
-                        return@runSession BootReconcileResult(BootReconcileOutcome.FAILED, initialReadback.message)
+                        return@runSessionInterruptible BootReconcileResult(BootReconcileOutcome.FAILED, initialReadback.message)
                     }
 
                     var resetOk = 0
@@ -642,19 +658,22 @@ object LandscapeCompatController {
                         message = summary
                     )
                 }
+            } catch (unavailable: PrivilegeUnavailableException) {
+                BootReconcileResult(BootReconcileOutcome.WAITING_BACKEND, unavailable.message ?: "所选执行方式未就绪")
             } catch (unavailable: LocalAdbUnavailableException) {
-                BootReconcileResult(BootReconcileOutcome.WAITING_LOCAL_ADB, unavailable.message ?: "本机 ADB 未就绪")
+                BootReconcileResult(BootReconcileOutcome.WAITING_BACKEND, unavailable.message ?: "所选执行方式 未就绪")
             } catch (error: Throwable) {
                 ToolboxPreferences.writeLandscapeLedger(appContext, ledgerMap.values.toList())
-                ToolboxDiagnostics.eventChain(MODULE, "boot_reconcile", "本机 ADB 开机校对异常", error)
+                ToolboxDiagnostics.eventChain(MODULE, "boot_reconcile", "所选执行方式 开机校对异常", error)
                 BootReconcileResult(BootReconcileOutcome.FAILED, error.message ?: "开机校对异常")
             }
         }
+        } finally { operation.close() }
     }
 
     private fun executePackageApply(
         context: Context,
-        session: LocalShellSession,
+        session: PrivilegeShellSession,
         app: LandscapeApp,
         ledgerMap: MutableMap<String, LandscapeSyncPolicy.LandscapeLedgerEntry>
     ): Pair<Boolean, Int> {
@@ -688,7 +707,7 @@ object LandscapeCompatController {
 
     private fun executePackageReset(
         context: Context,
-        session: LocalShellSession,
+        session: PrivilegeShellSession,
         entry: LandscapeSyncPolicy.LandscapeLedgerEntry,
         ledgerMap: MutableMap<String, LandscapeSyncPolicy.LandscapeLedgerEntry>
     ): Pair<Boolean, Int> {
@@ -728,7 +747,7 @@ object LandscapeCompatController {
     }
 
     private fun readSystemStateInternal(
-        session: LocalShellSession,
+        session: PrivilegeShellSession,
         targets: Set<String>
     ): LandscapeReadbackResult {
         val res = runLocalCommand(session, LandscapeCompatRules.DUMP_COMMAND, dumpTargets = targets)
@@ -758,7 +777,7 @@ object LandscapeCompatController {
     )
 
     private fun runLocalCommand(
-        session: LocalShellSession,
+        session: PrivilegeShellSession,
         argv: List<String>,
         dumpTargets: Set<String>
     ): CommandResult {
@@ -789,7 +808,7 @@ object LandscapeCompatController {
         } catch (timeout: TimeoutException) {
             throw timeout
         } catch (t: Throwable) {
-            ToolboxDiagnostics.eventChain(MODULE, "command_error", "本机 ADB 命令执行异常", t)
+            ToolboxDiagnostics.eventChain(MODULE, "command_error", "所选执行方式 命令执行异常", t)
             throw t
         }
     }

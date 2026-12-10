@@ -8,6 +8,8 @@ import java.io.IOException
 enum class PrivilegeBackend {
     LOCAL_ADB, SHIZUKU;
 
+    val label: String get() = if (this == LOCAL_ADB) "本机 ADB" else "Shizuku"
+
     companion object {
         fun parse(value: String?): PrivilegeBackend? = entries.firstOrNull { it.name == value }
     }
@@ -29,6 +31,36 @@ object PrivilegeBackendPolicy {
         evidence.labPackage || evidence.localAdbConfigured || evidence.legacyLocalAdbInstall -> PrivilegeBackend.LOCAL_ADB
         evidence.autoScaleUsed || evidence.landscapeUsed -> PrivilegeBackend.SHIZUKU
         else -> PrivilegeBackend.LOCAL_ADB
+    }
+}
+
+/** 后端选择只路由到所选实现；选中实现失败时由业务调用方报告，不会暗中改走另一实现。 */
+object PrivilegeBackendRouter {
+    fun <T> runSession(
+        gate: PrivilegeOperationGate,
+        parent: PrivilegeOperationGate.Lease? = null,
+        localAdb: (PrivilegeOperationGate.Lease) -> T,
+        shizuku: (PrivilegeOperationGate.Lease) -> T
+    ): T = (gate.tryAcquire(PrivilegeOperation.SHELL, parent) ?: throw PrivilegeBusyException()).use { lease ->
+        route(lease.session.backend, { localAdb(lease) }, { shizuku(lease) })
+    }
+
+    inline fun <T> route(
+        backend: PrivilegeBackend,
+        localAdb: () -> T,
+        shizuku: () -> T
+    ): T = when (backend) {
+        PrivilegeBackend.LOCAL_ADB -> localAdb()
+        PrivilegeBackend.SHIZUKU -> shizuku()
+    }
+
+    suspend inline fun <T> routeSuspending(
+        backend: PrivilegeBackend,
+        crossinline localAdb: suspend () -> T,
+        crossinline shizuku: suspend () -> T
+    ): T = when (backend) {
+        PrivilegeBackend.LOCAL_ADB -> localAdb()
+        PrivilegeBackend.SHIZUKU -> shizuku()
     }
 }
 

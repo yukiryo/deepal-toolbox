@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import dev.deepal.toolbox.privilege.PrivilegeBackend
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -107,27 +108,27 @@ class UpdateManagerTest {
     @Test
     fun testUpdateInstallChannelHintsCoverReadyAndFallbackStates() {
         val readyHint = UpdateInstallPolicy.dialogChannelHint(
-            adbReady = true,
+            backend = PrivilegeBackend.LOCAL_ADB, ready = true,
             statusMessage = "本机 ADB 已就绪（直连端口 5555）"
         )
         assertTrue(readyHint.contains("本机 ADB"))
         assertTrue(readyHint.contains("系统安装界面"))
 
         val notReadyHint = UpdateInstallPolicy.dialogChannelHint(
-            adbReady = false,
+            backend = PrivilegeBackend.LOCAL_ADB, ready = false,
             statusMessage = "未检测到本机 ADB"
         )
         assertTrue(notReadyHint.contains("未检测到本机 ADB"))
         assertTrue(notReadyHint.contains("系统安装界面"))
 
-        val emptyHint = UpdateInstallPolicy.dialogChannelHint(adbReady = false, statusMessage = "")
+        val emptyHint = UpdateInstallPolicy.dialogChannelHint(backend = PrivilegeBackend.LOCAL_ADB, ready = false, statusMessage = "")
         assertTrue(emptyHint.contains("未检测到本机 ADB"))
     }
 
     @Test
     fun testUpdateInstallLogsAndFeedbackAreRedactionSafe() {
         val routeLog = UpdateInstallPolicy.formatRouteLogDetail(
-            adbReady = true,
+            backend = PrivilegeBackend.LOCAL_ADB, ready = true,
             statusMessage = "本机 ADB 已就绪（直连端口 5555，本机 IPv6 回环）"
         )
         val localAdbOutcome = InstallOutcome(
@@ -139,7 +140,7 @@ class UpdateManagerTest {
             channel = InstallChannel.SYSTEM_INSTALLER,
             confirmedInstalled = false,
             message = "已打开系统安装界面",
-            fallbackFromLocalAdb = true,
+            fallbackFrom = PrivilegeBackend.LOCAL_ADB,
             fallbackReason = "本机 5555 端口未开放"
         )
         val directSystemOutcome = InstallOutcome(

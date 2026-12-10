@@ -1,6 +1,7 @@
 package dev.deepal.toolbox.background
 
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -23,6 +24,13 @@ import dev.deepal.toolbox.landscape.LandscapeCompatController
 import dev.deepal.toolbox.mediacard.MediaCardService
 import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeBootPolicy
+import dev.deepal.toolbox.privilege.PrivilegeOperationGate
+import dev.deepal.toolbox.privilege.PrivilegeOperationState
+import dev.deepal.toolbox.privilege.PrivilegeBusyException
+import dev.deepal.toolbox.shizuku.ShizukuGateway
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,8 +45,7 @@ class BootRestoreService : Service() {
         private const val NOTIFICATION_ID = 4301
         private const val RESTORE_DELAY_MS = 1_500L
         private const val UNLOCK_POLL_MS = 1_500L
-        private const val LOCAL_ADB_RETRY_MS = 3_000L
-        private const val LOCAL_ADB_WAIT_LIMIT_MS = 60_000L
+        private const val BACKEND_RETRY_MS = PrivilegeBootPolicy.RETRY_MS
 
         @Volatile
         var isRunning: Boolean = false
@@ -69,9 +76,9 @@ class BootRestoreService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var restoreRunnable: Runnable? = null
-    private var localAdbWaitRunnable: Runnable? = null
+    private var backendWaitRunnable: Runnable? = null
     private var landscapeReconcileJob: Job? = null
-    private var localAdbWaitStarted = 0L
+    private var backendWaitStarted = 0L
     private var autoScaleWaitSignature = ""
     private var autoScaleReapplyAttempts = 0
     private var autoScaleDone = false
@@ -115,7 +122,12 @@ class BootRestoreService : Service() {
                 target = BootRestoreService::class.java,
                 notificationId = NOTIFICATION_ID,
                 stopLabel = "停止本次等待",
-                extraAction = null
+                extraAction = if (PrivilegeRuntime.selected(this) == PrivilegeBackend.SHIZUKU) {
+                ShizukuGateway.launchIntent(this)?.let { intent ->
+                    "打开 Shizuku" to PendingIntent.getActivity(this, NOTIFICATION_ID + 2, intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                }
+            } else null
             )
             ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
             isRunning = true
@@ -158,7 +170,8 @@ class BootRestoreService : Service() {
     }
 
     private fun restore(signal: String, startId: Int) {
-        cancelLocalAdbWait()
+        if (!PrivilegeRuntime.initialize(this)) { finish(startId); return }
+        cancelBackendWait()
         val results = mutableListOf<String>()
         var needAutoScaleWait = false
         var needLandscapeWait = false
@@ -188,9 +201,9 @@ class BootRestoreService : Service() {
             } else if (landscapeNeedsWork) {
                 needLandscapeWait = true
                 results += if (snapshot.landscapePendingResetCount > 0 && !snapshot.landscapeEnabled) {
-                    "强制横屏=待精准还原，等待本机 ADB"
+                    "强制横屏=待精准还原，等待所选执行方式"
                 } else {
-                    "强制横屏=等待本机 ADB 校对"
+                    "强制横屏=等待所选执行方式 校对"
                 }
             }
             if (snapshot.bootAutoScaleDesired) {
@@ -202,7 +215,7 @@ class BootRestoreService : Service() {
                     val saved = ToolboxPreferences.writeAutoScaleRules(this, rules, true)
                     if (saved) {
                         AutoScaleController.bootRetry(this)
-                        results += "自动缩放=已写入启用意图，等待本机 ADB"
+                        results += "自动缩放=已写入启用意图，等待所选执行方式"
                         needAutoScaleWait = true
                     } else {
                         results += "自动缩放=启用意图写入失败"
@@ -278,17 +291,17 @@ class BootRestoreService : Service() {
                     )
                 }
             }
-            val waitingLocalAdb = needAutoScaleWait || needLandscapeWait
+            val waitingBackend = needAutoScaleWait || needLandscapeWait
             val summary = results.joinToString("；").ifEmpty { "无已开启功能" }
             ToolboxPreferences.recordLiveStatus(
                 this,
-                if (waitingLocalAdb) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
+                if (waitingBackend) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
             )
             ToolboxPreferences.boot(this).edit().putString("lastReport", summary).apply()
-            ToolboxPreferences.recordBootStage(this, if (waitingLocalAdb) "local_adb_waiting" else "restore_completed")
+            ToolboxPreferences.recordBootStage(this, if (waitingBackend) "backend_waiting" else "restore_completed")
             ToolboxDiagnostics.event(
                 "boot-start",
-                if (waitingLocalAdb) "restore_waiting_local_adb" else "restore_completed",
+                if (waitingBackend) "restore_waiting_backend" else "restore_completed",
                 DiagnosticResult.SUCCESS,
                 "信号=$signal；未启动界面；$summary"
             )
@@ -299,20 +312,20 @@ class BootRestoreService : Service() {
             return
         }
         if (needAutoScaleWait || needLandscapeWait) {
-            startLocalAdbWait(signal, startId, needAutoScaleWait, needLandscapeWait)
+            startBackendWait(signal, startId, needAutoScaleWait, needLandscapeWait)
         } else {
             finish(startId)
         }
     }
 
-    private fun startLocalAdbWait(
+    private fun startBackendWait(
         signal: String,
         startId: Int,
         needAutoScale: Boolean,
         needLandscape: Boolean
     ) {
-        cancelLocalAdbWait()
-        localAdbWaitStarted = SystemClock.elapsedRealtime()
+        cancelBackendWait()
+        backendWaitStarted = SystemClock.elapsedRealtime()
         autoScaleWaitSignature = ""
         autoScaleReapplyAttempts = 0
         autoScaleDone = !needAutoScale
@@ -322,17 +335,17 @@ class BootRestoreService : Service() {
         val runnable = object : Runnable {
             override fun run() {
                 if (!ToolboxPreferences.shouldStartThisBoot(this@BootRestoreService)) {
-                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机本机 ADB 等待已停止。")
+                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机所选执行方式 等待已停止。")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "local_adb_wait_cancelled",
+                        "backend_wait_cancelled",
                         DiagnosticResult.SUCCESS,
                         "用户关闭开机自启或停止本次等待"
                     )
                     finish(startId)
                     return
                 }
-                val elapsed = SystemClock.elapsedRealtime() - localAdbWaitStarted
+                val elapsed = SystemClock.elapsedRealtime() - backendWaitStarted
                 var autoStatusText = ""
 
                 if (!autoScaleDone) {
@@ -393,15 +406,20 @@ class BootRestoreService : Service() {
                     }
                 }
 
-                if (!landscapeDone && !landscapeInFlight) {
+                if (!landscapeDone && !landscapeInFlight && PrivilegeOperationGate.process.state == PrivilegeOperationState.IDLE) {
                     landscapeInFlight = true
                     landscapeReconcileJob = serviceScope.launch {
+                        val session = PrivilegeOperationGate.process.session
                         val res = runCatching { LandscapeCompatController.bootReconcile(this@BootRestoreService) }
                             .getOrElse { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
                                 ToolboxDiagnostics.eventChain("boot-start", "landscape_reconcile", "开机横屏校对异常", err)
-                                dev.deepal.toolbox.landscape.BootReconcileResult(BootReconcileOutcome.FAILED, "校对异常")
+                                dev.deepal.toolbox.landscape.BootReconcileResult(
+                                    if (err is PrivilegeBusyException) BootReconcileOutcome.WAITING_BACKEND else BootReconcileOutcome.FAILED,
+                                    if (err is PrivilegeBusyException) "系统操作进行中，稍后重试" else "校对异常")
                             }
                         landscapeInFlight = false
+                        if (!PrivilegeOperationGate.process.isCurrent(session)) return@launch
                         landscapeLastMessage = res.message
                         when (res.outcome) {
                             BootReconcileOutcome.COMPLETED,
@@ -416,7 +434,7 @@ class BootRestoreService : Service() {
                                     "outcome=${res.outcome.name}；${res.message}"
                                 )
                             }
-                            BootReconcileOutcome.WAITING_LOCAL_ADB -> Unit
+                            BootReconcileOutcome.WAITING_BACKEND -> Unit
                         }
                     }
                 }
@@ -430,7 +448,7 @@ class BootRestoreService : Service() {
                     ToolboxPreferences.recordBootStage(this@BootRestoreService, "restore_completed")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "local_adb_restore_ready",
+                        "backend_restore_ready",
                         DiagnosticResult.SUCCESS,
                         "耗时=${elapsed}ms；信号=$signal；$doneMsg"
                     )
@@ -438,13 +456,13 @@ class BootRestoreService : Service() {
                     return
                 }
 
-                if (elapsed >= LOCAL_ADB_WAIT_LIMIT_MS) {
-                    val timeoutText = "开机等待本机 ADB 超时；请确认车机调试开关或本机无线调试可用后打开工具箱完成同步/还原。"
+                if (elapsed >= PrivilegeBootPolicy.waitLimitMs(PrivilegeRuntime.selected(this@BootRestoreService))) {
+                    val timeoutText = "开机等待所选执行方式 超时；请确认车机调试开关或本机无线调试可用后打开工具箱完成同步/还原。"
                     ToolboxPreferences.recordLiveStatus(this@BootRestoreService, timeoutText)
                     ToolboxPreferences.recordBootStage(this@BootRestoreService, "restore_wait_timeout")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "local_adb_wait_timeout",
+                        "backend_wait_timeout",
                         DiagnosticResult.FAILURE,
                         "已等待=${elapsed}ms；autoDone=$autoScaleDone；landscapeDone=$landscapeDone；status=$autoStatusText"
                     )
@@ -454,10 +472,10 @@ class BootRestoreService : Service() {
 
                 val hint = autoStatusText.ifBlank { landscapeLastMessage }
                 updateWaitNotification(elapsed, hint, needAutoScale && !autoScaleDone, needLandscape && !landscapeDone)
-                handler.postDelayed(this, LOCAL_ADB_RETRY_MS)
+                handler.postDelayed(this, BACKEND_RETRY_MS)
             }
         }
-        localAdbWaitRunnable = runnable
+        backendWaitRunnable = runnable
         handler.post(runnable)
     }
 
@@ -472,7 +490,7 @@ class BootRestoreService : Service() {
             waitingLandscape -> "强制横屏"
             else -> "自动缩放"
         }
-        val text = "正在等待本机 ADB 并恢复$targetText（已等待 ${elapsedMs / 1000} 秒）" +
+        val text = "正在等待所选执行方式 并恢复$targetText（已等待 ${elapsedMs / 1000} 秒）" +
             if (status.isBlank()) "" else "：${status.take(80)}"
         val notification = ServiceNotifications.build(
             context = this,
@@ -483,16 +501,21 @@ class BootRestoreService : Service() {
             target = BootRestoreService::class.java,
             notificationId = NOTIFICATION_ID,
             stopLabel = "停止本次等待",
-            extraAction = null
+            extraAction = if (PrivilegeRuntime.selected(this) == PrivilegeBackend.SHIZUKU) {
+                ShizukuGateway.launchIntent(this)?.let { intent ->
+                    "打开 Shizuku" to PendingIntent.getActivity(this, NOTIFICATION_ID + 2, intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                }
+            } else null
         )
         runCatching {
             getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
         }
     }
 
-    private fun cancelLocalAdbWait() {
-        localAdbWaitRunnable?.let(handler::removeCallbacks)
-        localAdbWaitRunnable = null
+    private fun cancelBackendWait() {
+        backendWaitRunnable?.let(handler::removeCallbacks)
+        backendWaitRunnable = null
         landscapeReconcileJob?.cancel()
         landscapeReconcileJob = null
         landscapeInFlight = false
@@ -501,7 +524,7 @@ class BootRestoreService : Service() {
     override fun onDestroy() {
         isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
-        cancelLocalAdbWait()
+        cancelBackendWait()
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (ToolboxPreferences.isUserUnlocked(this)) {
@@ -516,7 +539,7 @@ class BootRestoreService : Service() {
         isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
         restoreRunnable = null
-        cancelLocalAdbWait()
+        cancelBackendWait()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
     }

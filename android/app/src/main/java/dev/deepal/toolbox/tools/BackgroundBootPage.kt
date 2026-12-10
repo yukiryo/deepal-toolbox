@@ -16,11 +16,14 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.island.SceneIslandSettings
 import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
 import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addListRow
@@ -97,6 +100,8 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     /** 主窗格：后台与开机开关、将恢复的功能清单与后台权限。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
+        val backendCard = context.addPaneCard(focus, "执行方式")
+        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
         val protectCard = context.addPaneCard(focus, "后台与开机")
         backgroundToggle = context.materialSwitch("", backgroundEnabled) { value ->
             if (updating || disposed) return@materialSwitch
@@ -170,7 +175,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     /** 支持窗格：本机 ADB 同步状态、最近恢复记录与运行边界说明（无嵌套卡片）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
-        val adbSec = context.addSupportingSection(supporting, "本机 ADB 开机恢复")
+        val adbSec = context.addSupportingSection(supporting, "所选执行方式开机恢复")
         context.addSpace(adbSec, 12)
         localAdbStatusText = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -207,7 +212,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             supporting,
             "运行边界说明",
             listOf(
-                "开机后工具箱会最长等待 60 秒本机 ADB 就绪并自动同步「应用自动缩放」与「强制锁定横屏」。",
+                "开机后工具箱会按已选方式等待服务就绪，并自动同步「应用自动缩放」与「强制锁定横屏」。",
                 "系统强制停止、厂商深度清理或车机自启动限制仍可能中断后台与恢复流程。"
             )
         )
@@ -261,10 +266,11 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             updateFeatureBadge(mediaCardRestoreBadge, bootEnabled, MediaCardSettings.enabled(activity), "将恢复")
             updateFeatureBadge(islandRestoreBadge, bootEnabled, SceneIslandSettings.enabled(activity), "将恢复")
             updateFeatureBadge(ambientRestoreBadge, bootEnabled, AmbientRhythmSettings.enabled(activity), "将恢复")
+            val backendState = PrivilegeRuntime.cachedState(activity.applicationContext)
             localAdbStatusText?.text = snapshot.bootLiveStatus ?: if (anyNeedsAdb) {
-                "开机后会等待本机 ADB 就绪并自动同步（自动缩放 / 强制横屏）。"
-            } else "开启自动缩放或强制横屏后，这里会显示开机本机 ADB 自动同步与校对状态。"
-            configLocalAdb?.setVisibilityAnimated(anyNeedsAdb)
+                "开机后会等待${backendState.backend.label}就绪并自动同步（自动缩放 / 强制横屏）。当前状态：${backendState.message}"
+            } else "开启自动缩放或强制横屏后，这里会显示所选执行方式的开机自动同步与校对状态。"
+            configLocalAdb?.setVisibilityAnimated(anyNeedsAdb && PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB)
             stopHost?.setVisibilityAnimated(BootRestoreService.isRunning)
             val batteryExempt = isIgnoringBatteryOptimizations(activity)
             val notificationsGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()

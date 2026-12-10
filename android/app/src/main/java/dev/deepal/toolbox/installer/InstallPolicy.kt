@@ -1,5 +1,7 @@
 package dev.deepal.toolbox.installer
 
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+
 enum class InstallChannel {
     SHIZUKU_DIRECT,
     LOCAL_ADB,
@@ -10,7 +12,7 @@ data class InstallOutcome(
     val channel: InstallChannel,
     val confirmedInstalled: Boolean,
     val message: String,
-    val fallbackFromLocalAdb: Boolean = false,
+    val fallbackFrom: PrivilegeBackend? = null,
     val fallbackReason: String? = null
 )
 
@@ -56,7 +58,8 @@ object DirectInstallStatusPolicy {
     fun classifyStatus(status: Int): DirectInstallFailureKind? = when (status) {
         STATUS_SUCCESS -> null
         STATUS_PENDING_USER_ACTION -> DirectInstallFailureKind.USER_ACTION_REQUIRED
-        STATUS_FAILURE_BLOCKED, STATUS_FAILURE_ABORTED -> DirectInstallFailureKind.CHANNEL_UNAVAILABLE
+        STATUS_FAILURE_BLOCKED -> DirectInstallFailureKind.CHANNEL_UNAVAILABLE
+        STATUS_FAILURE_ABORTED -> DirectInstallFailureKind.CANCELLED
         STATUS_FAILURE_TIMEOUT -> DirectInstallFailureKind.TIMEOUT
         else -> DirectInstallFailureKind.PACKAGE_REJECTED
     }
@@ -65,8 +68,8 @@ object DirectInstallStatusPolicy {
         DirectInstallFailureKind.SHIZUKU_NOT_INSTALLED,
         DirectInstallFailureKind.SHIZUKU_NOT_RUNNING,
         DirectInstallFailureKind.SHIZUKU_NOT_GRANTED,
-        DirectInstallFailureKind.CHANNEL_UNAVAILABLE,
-        DirectInstallFailureKind.USER_ACTION_REQUIRED -> true
+        DirectInstallFailureKind.CHANNEL_UNAVAILABLE -> true
+        DirectInstallFailureKind.USER_ACTION_REQUIRED -> false
         DirectInstallFailureKind.PACKAGE_REJECTED,
         DirectInstallFailureKind.TIMEOUT,
         DirectInstallFailureKind.CANCELLED,
@@ -98,29 +101,21 @@ object UpdateInstallPolicy {
         .trim()
         .take(240)
 
-    fun dialogChannelHint(adbReady: Boolean, statusMessage: String): String = if (adbReady) {
-        "安装通道：将优先通过本机 ADB 静默更新，不可用时自动打开系统安装界面"
-    } else {
-        val reason = sanitizeMessage(statusMessage)
-        if (reason.isEmpty()) {
-            "安装通道：当前未检测到本机 ADB，更新时将先重试本机 ADB，不可用时打开系统安装界面"
-        } else {
-            "安装通道：$reason，更新时仍会先重试本机 ADB，不可用时打开系统安装界面"
-        }
-    }
+    fun dialogChannelHint(backend: PrivilegeBackend, ready: Boolean, statusMessage: String): String =
+        "安装通道：${backend.label}；${if (ready) "已就绪" else sanitizeMessage(statusMessage).ifBlank { "未检测到${backend.label}" }}。只有明确未提交或安全失败时才打开系统安装界面"
 
-    fun formatRouteLogDetail(adbReady: Boolean, statusMessage: String): String =
-        "更新安装通道检查；本机ADB就绪=$adbReady；状态=${sanitizeMessage(statusMessage)}"
+    fun formatRouteLogDetail(backend: PrivilegeBackend, ready: Boolean, statusMessage: String): String =
+        "更新安装通道检查；backend=$backend；ready=$ready；状态=${sanitizeMessage(statusMessage)}"
 
     fun formatOutcomeLogDetail(outcome: InstallOutcome): String {
         val reasonPart = outcome.fallbackReason?.takeIf { it.isNotBlank() }?.let { "；回退原因=$it" }.orEmpty()
-        return "更新安装通道=${outcome.channel.name}；确认完成=${outcome.confirmedInstalled}；发生回退=${outcome.fallbackFromLocalAdb}$reasonPart"
+        return "更新安装通道=${outcome.channel.name}；确认完成=${outcome.confirmedInstalled}；发生回退=${outcome.fallbackFrom != null}$reasonPart"
     }
 
     fun formatUpdateCompleteMessage(outcome: InstallOutcome): String = when {
-        outcome.channel == InstallChannel.LOCAL_ADB -> outcome.message
-        outcome.fallbackFromLocalAdb && !outcome.fallbackReason.isNullOrBlank() ->
-            "本机 ADB 暂不可用（${outcome.fallbackReason}），已打开系统安装界面"
+        outcome.channel != InstallChannel.SYSTEM_INSTALLER -> outcome.message
+        outcome.fallbackFrom != null && !outcome.fallbackReason.isNullOrBlank() ->
+            "${outcome.fallbackFrom?.label}暂不可用（${outcome.fallbackReason}），已打开系统安装界面"
         !outcome.fallbackReason.isNullOrBlank() ->
             "${outcome.fallbackReason}，已打开系统安装界面"
         else -> outcome.message
