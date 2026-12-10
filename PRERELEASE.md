@@ -6,6 +6,9 @@
 
 前往 [GitHub Releases](https://github.com/yukiryo/deepal-toolbox/releases)，选择标记为 **Pre-release** 的实验版本，核对版本后手动下载 APK 安装。预发布不会推送到应用内的稳定更新渠道；应用内检查更新继续读取稳定版。
 
+- `deepal-l06-toolbox-2.0.0-alpha.2.apk`：覆盖升级已安装的正式版。
+- `deepal-l06-toolbox-2.0.0-alpha.2-lab.apk`：可与正式版共存；想保留正式版可选此包。
+
 同包名覆盖安装需要签名一致且安装编号允许升级。编号 79 的预发布不能直接覆盖回更低编号的稳定版。需要回退时，可等待后续提供更高 versionCode 的安装包；如果自行卸载当前版本后再安装稳定版，**本地配置与数据会被删除**。安装前请先考虑是否接受这一限制。
 
 ## 在「关于」选择执行方式
