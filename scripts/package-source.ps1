@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force $stagingFull | Out-Null
 $partialPath = $null
 try {
 # 只复制 Git 跟踪的公开源码目录文件，包含工作区中本轮已修改的打包规则。
-$trackedPaths = & git -C $projectRoot -c core.quotepath=false ls-files -- android scripts THIRD_PARTY_NOTICES .github
+$trackedPaths = & git -C $projectRoot -c core.quotepath=false ls-files -- android scripts THIRD_PARTY_NOTICES .github docs/screenshots
 if ($LASTEXITCODE -ne 0) { throw "无法读取公开源码文件清单，退出码 $LASTEXITCODE。" }
 foreach ($relativePath in $trackedPaths) {
     $sourcePath = Join-Path $projectRoot $relativePath

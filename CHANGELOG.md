@@ -6,7 +6,7 @@
 
 ## [未发布]
 
-## [2.0.0-alpha.3] - 2026-12-10
+以下内容尚未发布 Release；其中 `2.0.0-alpha.3` 仍在开发中。
 
 ### 新增
 
@@ -15,8 +15,8 @@
 
 ### 变更
 
-- 从预发布版本 `2.0.0-alpha.3` 起，安装包与正式版使用一致的包名和官方发行签名，可直接覆盖安装升级现有版本并保留全部配置。
 - 优化手机竖屏一键安装的首屏布局，将进度、车机授权提示与操作按钮置顶展示。
+- 重写项目说明：新增标题横幅与状态徽章、功能一览表、界面截图、目录导航、项目统计与技术栈，并将常见问题改为折叠展示，便于新用户快速了解与安装。
 
 ### 弃用
 
@@ -394,8 +394,7 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.0-alpha.3...feat/remove-shizuku
-[2.0.0-alpha.3]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.0-alpha.2...v2.0.0-alpha.3
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.0-alpha.2...feat/remove-shizuku
 [2.0.0-alpha.2]: https://github.com/yukiryo/deepal-toolbox/compare/v1.4.0...v2.0.0-alpha.2
 [1.4.0]: https://github.com/yukiryo/deepal-toolbox/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/yukiryo/deepal-toolbox/compare/v1.3.0...v1.3.1

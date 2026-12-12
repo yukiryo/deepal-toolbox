@@ -1,16 +1,28 @@
-# 2.0.0-alpha.3 试用指南
+# 2.0 系列试用指南（2.0.0-alpha.3 开发中）
 
-本指南适用于 `2.0.0-alpha.3 / versionCode 80` 实验版本。当前最新稳定版为 [v1.4.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v1.4.0)，稳定版操作可参考[既有使用说明](outputs/深蓝L06工具箱-使用说明.md)。
+[← 返回项目主页](README.md)
+
+本指南适用于 2.0 系列。当前最新稳定版为 [v1.4.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v1.4.0)，线上最新的预发布版本为 [2.0.0-alpha.2](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.2)（全局双执行方式等能力自 alpha.2 起已公开），稳定版操作可参考[既有使用说明](outputs/深蓝L06工具箱-使用说明.md)。
+
+**alpha.3 目前仍在开发中，尚未发布 Release**：代码已进入仓库，安装包与发布说明会在正式发布时一并提供；发布后本页的版本号与下载说明会同步更新。现在可下载体验的是 `2.0.0-alpha.2`。
+
+**alpha.3 重点**（`2.0.0-alpha.3 / versionCode 80`，开发中）：手机端一键把工具箱装到车机；优化手机竖屏一键安装首屏布局；修复本机执行方式状态面板与一键安装提示问题。全局执行方式在「关于」页直接单选自 alpha.2 起提供。
+
+| 目录 | |
+| --- | --- |
+| [下载与安装](#下载与安装) | [手机一键安装到车机](#手机一键安装到车机200-alpha3-起) |
+| [选择执行方式](#在关于选择执行方式) | [切换与旧服务恢复](#切换与旧服务恢复) |
+| [问题反馈](#问题反馈) | [返回项目主页](README.md) |
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/yukiryo/deepal-toolbox/releases)，选择标记为 **Pre-release** 的实验版本，核对版本后手动下载 APK 安装。预发布不会推送到应用内的稳定更新渠道；应用内检查更新继续读取稳定版。
+前往 [GitHub Releases](https://github.com/yukiryo/deepal-toolbox/releases)，选择标记为 **Pre-release** 的版本，核对版本后手动下载 APK 安装。预发布不会推送到应用内的稳定更新渠道；应用内检查更新继续读取稳定版。
 
-本版仅提供 `deepal-l06-toolbox-2.0.0-alpha.3.apk` 一个安装包。**本预发布包使用与正式版完全一致的包名（`dev.deepal.toolbox`）和正式签名，可直接覆盖安装升级现有正式版并保留全部配置。**
+2.0 系列的常规 APK 使用与正式版完全一致的包名（`dev.deepal.toolbox`）和正式签名，**可直接覆盖安装升级现有正式版并保留全部配置**。Releases 里同时附带的 `-lab.apk` 是独立包名 `dev.deepal.toolbox.lab`、使用测试签名的实验包，可与正式版共存，**不能**用于覆盖升级正式版。
 
-编号 80 的预发布不能直接覆盖降级回更低编号的稳定版。需要回退时，可等待后续提供更高 versionCode 的版本；也可卸载当前版本后重新安装稳定版，但**卸载会删除本地配置与数据**。安装前请先考虑是否接受这一限制。
+versionCode 更高的版本不能直接覆盖降级回更低编号的稳定版。需要回退时，可等待后续提供更高 versionCode 的版本；也可卸载当前版本后重新安装稳定版，但**卸载会删除本地配置与数据**。安装前请先考虑是否接受这一限制。
 
-## 手机一键安装到车机
+## 手机一键安装到车机（`2.0.0-alpha.3` 起）
 
 1. 在手机安装并打开工具箱，让手机与车机连接同一 Wi-Fi；也可开启手机个人热点，再让车机连接该热点。
 2. 在手机首次引导第 1 步的卡片、首页顶部提醒卡，或「安装 APK → 其他设备（ADB）」中点击一键推送入口。工具箱自动识别手机与车机环境，车机端不会显示手机提醒。
@@ -37,4 +49,4 @@
 
 ## 问题反馈
 
-遇到问题可在「关于 → 诊断与反馈」主动导出脱敏诊断日志，附设备系统版本和复现步骤提交到 [GitHub Issues](https://github.com/yukiryo/deepal-toolbox/issues)。
+遇到问题可在「关于 → 诊断与反馈」主动导出脱敏诊断报告，附设备系统版本和复现步骤提交到 [GitHub Issues](https://github.com/yukiryo/deepal-toolbox/issues)。
