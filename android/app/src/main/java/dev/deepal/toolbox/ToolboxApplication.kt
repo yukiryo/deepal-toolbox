@@ -9,6 +9,7 @@ import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.prefs.NightModePolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 
 class ToolboxApplication : Application() {
     override fun onCreate() {
@@ -19,6 +20,8 @@ class ToolboxApplication : Application() {
             ToolboxPreferences.recordBootStage(applicationContext, "app_locked_boot")
             return
         }
+        // 原始偏好必须先于诊断、功能默认值和任何自动恢复冻结迁移。
+        if (!PrivilegeRuntime.initialize(applicationContext)) return
         ToolboxDiagnostics.initialize(applicationContext)
         HudGateway.attachDiagnostics()
         val snapshot = ToolboxPreferences.readSnapshot(applicationContext)
@@ -41,7 +44,7 @@ class ToolboxApplication : Application() {
                 "autoscale",
                 "app_start_restore",
                 DiagnosticResult.START,
-                "检测到开机恢复意图，已确保启用状态并请求 Shizuku 重连"
+                "检测到开机恢复意图，已确保启用状态并请求同步本机 ADB 监测服务"
             )
             AutoScaleController.bootRetry(applicationContext)
         }

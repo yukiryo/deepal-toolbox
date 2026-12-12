@@ -3,8 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// 宿主测试和实验包只用测试身份，配置阶段也不读取发行签名资料。
+val releaseSigningRequested = gradle.startParameter.taskNames.any {
+    it.substringAfterLast(':') in setOf("assembleRelease", "bundleRelease", "packageRelease", "validateSigningRelease", "assemble", "build")
+}
 val signingFile = rootProject.file("../work/tools/android-app-signing/signing.json")
-val signingValues = if (signingFile.isFile) signingFile.readText() else null
+val signingValues = if (releaseSigningRequested && signingFile.isFile) signingFile.readText() else null
 val releaseStoreFile = signingValues?.let {
     file(Regex("\"KeyStore\"\\s*:\\s*\"([^\"]+)\"").find(it)!!.groupValues[1].replace("\\\\", "\\"))
 }
@@ -23,8 +27,9 @@ android {
         applicationId = "dev.deepal.toolbox"
         minSdk = 26
         targetSdk = 36
-        versionCode = 77
-        versionName = "1.4.0"
+        versionCode = 80
+        versionName = "2.0.0-alpha.3"
+        manifestPlaceholders["appLabel"] = "深蓝L06工具箱"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -48,6 +53,14 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+        }
+        create("lab") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".lab"
+            versionNameSuffix = "-lab"
+            isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
+            manifestPlaceholders["appLabel"] = "深蓝L06工具箱(实验)"
         }
         release {
             isMinifyEnabled = false

@@ -17,13 +17,17 @@ import dev.deepal.toolbox.landscape.LandscapeCompatController
 import dev.deepal.toolbox.landscape.LandscapeCompatRules
 import dev.deepal.toolbox.landscape.LandscapeDumpParser
 import dev.deepal.toolbox.landscape.LandscapeSyncPolicy
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeBackendState
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import dev.deepal.toolbox.shizuku.ShizukuGateway
-import dev.deepal.toolbox.shizuku.ShizukuState
 import dev.deepal.toolbox.ui.AppEntry
 import dev.deepal.toolbox.ui.AppPickerDialog
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
+import dev.deepal.toolbox.ui.LocalAdbConfigDialog
+import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
+import dev.deepal.toolbox.ui.LabCoexistence
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -81,30 +85,25 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private var selectedApps: List<LandscapeApp> = emptyList()
     private var ledger: List<LandscapeSyncPolicy.LandscapeLedgerEntry> = emptyList()
     private var readbacks: Map<String, LandscapeDumpParser.PackageReadback> = emptyMap()
-    private var shizukuState = ShizukuState(
-        installed = false,
-        running = false,
-        granted = false,
-        apiVersion = -1,
-        androidSupported = LandscapeCompatController.isPlatformSupported(),
-        message = "正在读取状态"
-    )
+    private var adbStatus: PrivilegeBackendState = PrivilegeRuntime.cachedState(activity.applicationContext)
+    private var lastAdbProbeAtMs = 0L
     private var receivedState = false
     private var initialReadbackAttempted = false
     private var actionMessage: String? = null
     private var lastRenderSignature: String? = null
     private var lastListHintText: String? = null
     private var lastStateText: String? = null
-    private var lastShizukuText: String? = null
+    private var lastAdbText: String? = null
 
     private val appRowButtons = mutableListOf<MaterialButton>()
     private lateinit var listHint: MaterialTextView
     private lateinit var appListRows: LinearLayout
     private lateinit var pendingResetRows: LinearLayout
     private lateinit var chooseApp: MaterialButton
-    private lateinit var shizukuChip: MaterialTextView
-    private lateinit var shizukuText: MaterialTextView
-    private lateinit var authorize: MaterialButton
+    private lateinit var adbChip: MaterialTextView
+    private lateinit var adbText: MaterialTextView
+    private lateinit var probeBtn: MaterialButton
+    private lateinit var configAdbBtn: MaterialButton
     private lateinit var stateChip: MaterialTextView
     private lateinit var stateText: MaterialTextView
     private lateinit var progress: LinearProgressIndicator
@@ -115,8 +114,8 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private val platformSupported: Boolean
         get() = LandscapeCompatController.isPlatformSupported()
 
-    private val shizukuReady: Boolean
-        get() = shizukuState.running && shizukuState.granted && !shizukuState.preV11
+    private val adbReady: Boolean
+        get() = PrivilegeRuntime.cachedState(activity.applicationContext).ready
 
     init {
         readLocalSnapshot()
@@ -130,16 +129,16 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         lastRenderSignature = null
         lastListHintText = null
         lastStateText = null
-        lastShizukuText = null
+        lastAdbText = null
         appRowButtons.clear()
         val context = activity.uiContext
         readLocalSnapshot()
-        // 修正版 M3 两窗格：主窗格放目标应用列表与精准状态，支持窗格固定 360dp 满高承接 Shizuku、总开关与说明。
+        // 修正版 M3 两窗格：主窗格放目标应用列表与精准状态，支持窗格固定 360dp 满高承接本机 ADB 状态、总开关与说明。
         // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
             title = "强制锁定横屏",
-            subtitle = "通过 Shizuku 为指定应用启用 Android 14 系统级横屏兼容，不改动系统全局方向，零后台常驻。",
+            subtitle = "通过全局所选执行方式为指定应用启用 Android 14 系统级横屏兼容，不改动系统全局方向，零后台常驻。",
             focusContent = { focus -> buildAppsPane(focus) },
             supportingContent = { supporting -> buildControlPane(supporting) }
         )
@@ -167,18 +166,26 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         context.addCardInset(appsCard, chooseApp)
     }
 
-    /** 支持窗格：Shizuku 状态、横屏总开关、系统回读、全部还原与边界说明。 */
+    /** 支持窗格：本机 ADB 状态、横屏总开关、系统回读、全部还原与边界说明。 */
     private fun buildControlPane(supporting: LinearLayout) {
         val context = activity.uiContext
-        shizukuChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
-        val shizukuSec = context.addSupportingSection(supporting, "Shizuku 状态", shizukuChip)
-        context.addSpace(shizukuSec, 12)
-        shizukuText = context.text("正在检查 Shizuku 服务状态。", TextStyles.BodyMedium, TextTone.SECONDARY)
-        shizukuSec.addView(shizukuText)
-        context.addSpace(shizukuSec, 12)
-        authorize = context.button("授权 Shizuku", style = ButtonStyle.TONAL) { authorizeShizuku() }
-        shizukuSec.addView(
-            authorize,
+        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
+        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
+        adbChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
+        val adbSec = context.addSupportingSection(supporting, "所选方式状态", adbChip)
+        context.addSpace(adbSec, 12)
+        adbText = context.text("正在检测所选执行方式状态。", TextStyles.BodyMedium, TextTone.SECONDARY)
+        adbSec.addView(adbText)
+        context.addSpace(adbSec, 12)
+        probeBtn = context.button("重新检测", style = ButtonStyle.TONAL) { reprobeLocalAdb() }
+        adbSec.addView(
+            probeBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(adbSec, 8)
+        configAdbBtn = context.button("配置本机 ADB", style = ButtonStyle.OUTLINED) { openLocalAdbConfig() }
+        adbSec.addView(
+            configAdbBtn,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
@@ -222,7 +229,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             listOf(
                 "仅对所选应用逐包写入 5 项 Android 14 系统级横屏兼容覆写，不修改系统全局方向或显示设置。",
                 "写入后由系统持久化生效，无需后台常驻服务；不强杀目标应用，若已在后台运行请手动关闭后重开。",
-                "停用、移除应用或卸载后自动逐项精准还原；若 Shizuku 暂未启动，将在下次就绪后自动补还。"
+                "停用、移除应用或卸载后自动逐项精准还原；若所选执行方式暂未就绪，将在下次就绪后自动补还。"
             )
         )
     }
@@ -250,29 +257,38 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                         pruneUninstalledAndNotify()
                     }
                     if (!disposed && !isBusy && activeDialog == null && epochAtStart == operationEpoch) {
+                        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                        val shouldProbe = firstTick || !receivedState || nowElapsed - lastAdbProbeAtMs >= 4_000L
                         val nextPair = withContext(Dispatchers.IO) {
                             runCatching {
                                 val appContext = activity.applicationContext
                                 val prefs = ToolboxPreferences.landscape(appContext)
+                                val nextStatus = if (shouldProbe) {
+                                    PrivilegeRuntime.state(appContext).also {
+                                        lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
+                                    }
+                                } else {
+                                    PrivilegeRuntime.cachedState(appContext)
+                                }
                                 Triple(
                                     prefs.getBoolean("desiredEnabled", false),
                                     ToolboxPreferences.readLandscapeApps(prefs),
                                     ToolboxPreferences.readLandscapeLedger(prefs)
-                                ) to ShizukuGateway.state(appContext)
+                                ) to nextStatus
                             }
                         }
-                        nextPair.onSuccess { (localTriple, nextShizuku) ->
+                        nextPair.onSuccess { (localTriple, nextAdbStatus) ->
                             if (!disposed && !isBusy && epochAtStart == operationEpoch) {
-                                val wasReady = shizukuReady
+                                val wasReady = adbReady
                                 desiredEnabled = localTriple.first
                                 selectedApps = localTriple.second
                                 ledger = localTriple.third
-                                shizukuState = nextShizuku
+                                adbStatus = nextAdbStatus
                                 receivedState = true
                                 renderAll()
 
-                                // 首次就绪或 Shizuku 刚从离线恢复时，自动执行一次轻量对账或回读
-                                if (platformSupported && shizukuReady && (!initialReadbackAttempted || !wasReady)) {
+                                // 首次就绪或本机 ADB 刚从离线恢复时，自动执行一次轻量对账或回读
+                                if (platformSupported && adbReady && (!initialReadbackAttempted || !wasReady)) {
                                     initialReadbackAttempted = true
                                     triggerAutoReconcileOrReadback()
                                 }
@@ -321,16 +337,18 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         AppPickerDialog.formatPrunedAppsNotice(labels, note)?.let { activity.showMessage(it) }
     }
 
-    private fun authorizeShizuku() {
-        runOperation("授权 Shizuku", "permission") {
+    private fun reprobeLocalAdb() {
+        runOperation("重新检测", "probe") {
             requirePlatform()
-            val grantedResult = withContext(Dispatchers.IO) {
-                ShizukuGateway.requestPermissionAndAwait(activity.applicationContext)
+            val status = withContext(Dispatchers.IO) {
+                PrivilegeRuntime.state(activity.applicationContext).also {
+                    lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
+                }
             }
-            logResult(MODULE, "permission", "申请 Shizuku 授权", grantedResult)
-            shizukuState = withContext(Dispatchers.IO) { ShizukuGateway.state(activity.applicationContext) }
-            if (grantedResult.getOrDefault(false) && shizukuReady) {
-                actionMessage = "Shizuku 已授权。"
+            adbStatus = status
+            receivedState = true
+            if (status.ready) {
+                actionMessage = status.message
                 val hasPending = ledger.any { it.status != LandscapeSyncPolicy.LedgerStatus.APPLIED }
                 if (hasPending || (desiredEnabled && selectedApps.isNotEmpty())) {
                     LandscapeCompatController.bootReconcile(activity.applicationContext)
@@ -342,7 +360,20 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 }
                 readLocalSnapshot()
             } else {
-                actionMessage = shizukuState.message
+                actionMessage = status.message
+            }
+        }
+    }
+
+    private fun openLocalAdbConfig() {
+        LocalAdbConfigDialog.show(activity) { status ->
+            if (disposed) return@show
+            adbStatus = PrivilegeRuntime.cachedState(activity.applicationContext)
+            lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
+            receivedState = true
+            renderAll()
+            if (status.ready && platformSupported && !isBusy) {
+                triggerAutoReconcileOrReadback()
             }
         }
     }
@@ -414,6 +445,12 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
 
     private fun toggleEnabled() {
         if (disposed || isBusy || activeDialog != null) return
+        if (desiredEnabled) toggleConfirmedEnabled()
+        else LabCoexistence.confirm(activity) { if (!disposed && !isBusy) toggleConfirmedEnabled() }
+    }
+
+    private fun toggleConfirmedEnabled() {
+        if (disposed || isBusy || activeDialog != null) return
         val nextEnabled = !desiredEnabled
         if (nextEnabled) {
             if (!platformSupported) {
@@ -424,8 +461,8 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 activity.showError("请先点击「选择应用」添加至少一个应用。")
                 return
             }
-            if (!shizukuReady) {
-                activity.showError(shizukuState.message)
+            if (!adbReady) {
+                activity.showError(PrivilegeRuntime.cachedState(activity.applicationContext).message)
                 return
             }
         }
@@ -468,7 +505,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         }
         runOperation("回读系统状态", "readback") {
             requirePlatform()
-            if (!shizukuReady) throw IllegalStateException(shizukuState.message)
+            if (!adbReady) throw IllegalStateException(PrivilegeRuntime.cachedState(activity.applicationContext).message)
             val result = LandscapeCompatController.readSystemState(activity.applicationContext, targets)
             actionMessage = result.message
             if (result.ok) {
@@ -538,8 +575,10 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 if (!disposed) {
                     isBusy = false
                     progress.setVisibilityAnimated(false)
-                    shizukuState = withContext(Dispatchers.IO) {
-                        runCatching { ShizukuGateway.state(activity.applicationContext) }.getOrDefault(shizukuState)
+                    adbStatus = withContext(Dispatchers.IO) {
+                        runCatching { PrivilegeRuntime.state(activity.applicationContext) }.getOrDefault(adbStatus).also {
+                            lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
+                        }
                     }
                     readLocalSnapshot()
                     renderAll()
@@ -573,27 +612,22 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             appRowButtons.forEach { it.isEnabled = enabledAction }
         }
 
-        val nextShizukuText = when {
+        val selectedState = PrivilegeRuntime.cachedState(activity.applicationContext)
+        val nextAdbText = when {
             !platformSupported -> "此功能依赖 Android 14 及以上的系统兼容规则 API，当前系统不支持。"
-            !receivedState -> "正在检查 Shizuku 服务状态。"
-            !shizukuState.installed -> "未检测到 Shizuku，请先安装并启动 Shizuku。"
-            !shizukuState.running -> "Shizuku 已安装，但服务尚未启动。修改应用列表仍可保存。"
-            shizukuState.preV11 -> "Shizuku 版本过低（低于 v11），请更新 Shizuku。"
-            !shizukuState.granted -> "Shizuku 正在运行但尚未授权，点击下方「授权 Shizuku」。"
-            else -> "Shizuku 已连接（API v${shizukuState.apiVersion}），可执行系统级横屏写入与精准还原。"
+            !receivedState -> "正在检测${selectedState.backend.label}服务状态。"
+            !selectedState.ready -> selectedState.message
+            else -> "${selectedState.backend.label}已就绪，可执行系统级横屏写入与精准还原。"
         }
-        if (nextShizukuText != lastShizukuText) {
-            lastShizukuText = nextShizukuText
-            shizukuText.setTextAnimated(nextShizukuText)
+        if (nextAdbText != lastAdbText) {
+            lastAdbText = nextAdbText
+            adbText.setTextAnimated(nextAdbText)
         }
         when {
-            !receivedState -> shizukuChip.updateBadge("检查中", BadgeTone.NEUTRAL)
-            !platformSupported -> shizukuChip.updateBadge("不支持", BadgeTone.ERROR)
-            !shizukuState.installed -> shizukuChip.updateBadge("未安装", BadgeTone.WARNING)
-            !shizukuState.running -> shizukuChip.updateBadge("未启动", BadgeTone.WARNING)
-            shizukuState.preV11 -> shizukuChip.updateBadge("版本过低", BadgeTone.ERROR)
-            !shizukuState.granted -> shizukuChip.updateBadge("需授权", BadgeTone.WARNING)
-            else -> shizukuChip.updateBadge("已就绪", BadgeTone.SUCCESS)
+            !receivedState -> adbChip.updateBadge("检查中", BadgeTone.NEUTRAL)
+            !platformSupported -> adbChip.updateBadge("不支持", BadgeTone.ERROR)
+            !selectedState.ready -> adbChip.updateBadge("未就绪", BadgeTone.WARNING)
+            else -> adbChip.updateBadge("已就绪", BadgeTone.SUCCESS)
         }
 
         val pendingCount = ledger.count {
@@ -608,7 +642,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 val applied = ledger.count { it.status == LandscapeSyncPolicy.LedgerStatus.APPLIED }
                 "强制横屏已启用：列表 ${selectedApps.size} 个应用（台账已写入 $applied 个）。"
             }
-            pendingCount > 0 -> "当前未启用，仍有 $pendingCount 个应用待精准还原；保持 Shizuku 可用后将自动清理或点下方「一键还原全部台账」。"
+            pendingCount > 0 -> "当前未启用，仍有 $pendingCount 个应用待精准还原；保持所选执行方式可用后将自动清理或点下方「一键还原全部台账」。"
             ledger.isNotEmpty() -> "当前已停用；台账仍有 ${ledger.size} 个残留记录待精准还原。"
             else -> "强制横屏未启用。只按所选应用写入 5 项系统规则，不影响系统其他界面。"
         }
@@ -626,16 +660,18 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         }
 
         val canInteract = !isBusy && activeDialog == null
+        val adbSelected = PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB
         chooseApp.text = if (selectedApps.isEmpty()) "选择应用" else "选择应用（已选 ${selectedApps.size} 个）"
         chooseApp.isEnabled = canInteract
-        authorize.text = if (shizukuReady) "Shizuku 已连接" else "授权 Shizuku"
-        authorize.isEnabled = canInteract && platformSupported && !shizukuReady && shizukuState.running && !shizukuState.preV11
-        authorize.setVisibilityAnimated(!shizukuReady)
+        probeBtn.visibility = if (adbSelected) View.VISIBLE else View.GONE
+        configAdbBtn.visibility = if (adbSelected) View.VISIBLE else View.GONE
+        probeBtn.isEnabled = canInteract && platformSupported
+        configAdbBtn.isEnabled = canInteract && platformSupported
 
         toggle.text = if (desiredEnabled) "停用并全部还原" else "启用强制横屏"
-        toggle.isEnabled = canInteract && platformSupported && (desiredEnabled || (selectedApps.isNotEmpty() && shizukuReady))
+        toggle.isEnabled = canInteract && platformSupported && (desiredEnabled || (selectedApps.isNotEmpty() && adbReady))
 
-        readbackBtn.isEnabled = canInteract && platformSupported && shizukuReady &&
+        readbackBtn.isEnabled = canInteract && platformSupported && adbReady &&
             (selectedApps.isNotEmpty() || ledger.isNotEmpty())
         resetAllBtn.isEnabled = canInteract && platformSupported && (desiredEnabled || selectedApps.isNotEmpty() || ledger.isNotEmpty())
     }
@@ -732,7 +768,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             }
         )
         pendingResetRows.addView(
-            context.text("待精准还原应用（已移除/停用，等待 Shizuku 清理）：", TextStyles.BodySmall, TextTone.ERROR)
+            context.text("待精准还原应用（已移除/停用，等待所选执行方式恢复）：", TextStyles.BodySmall, TextTone.ERROR)
         )
         pendingEntries.forEach { entry ->
             val rb = readbacks[entry.packageName]

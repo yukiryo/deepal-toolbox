@@ -43,6 +43,7 @@ object LocalAdbInstaller {
 
     fun cancelProbe() {
         probeCancelled.set(true)
+        LocalAdbRuntime.cancelProbe()
         runCatching { activeProbeSocket.getAndSet(null)?.close() }
         ToolboxDiagnostics.event(MODULE, "probe_cancel", DiagnosticResult.FAILURE, "已停止本机 ADB 探测")
     }
@@ -50,6 +51,7 @@ object LocalAdbInstaller {
     fun cancel() {
         cancelled.set(true)
         probeCancelled.set(true)
+        LocalAdbRuntime.cancelOperations()
         runCatching { activeProbeSocket.getAndSet(null)?.close() }
         runCatching { activeClient.get()?.cancelInstall() }
         ToolboxDiagnostics.event(MODULE, "cancel", DiagnosticResult.FAILURE, "已请求取消本机 ADB 操作")
@@ -142,7 +144,7 @@ object LocalAdbInstaller {
     fun install(
         context: Context,
         apkFile: File,
-        port: Int = LocalAdbPolicy.DEFAULT_PORT,
+        port: Int = LocalAdbSettings.getPort(context),
         verification: CharArray? = null,
         relaunchSelfOnSuccess: Boolean = true,
         onStage: (String) -> Unit = {}
@@ -188,7 +190,29 @@ object LocalAdbInstaller {
                 throw CancellationException("已取消本机 ADB 安装")
             }
             val candidate = probeResult.candidate
-                ?: throw LocalAdbUnavailableException(probeResult.message)
+            if (candidate == null) {
+                if (verification == null && LocalAdbSettings.isWirelessEnabled(app)) {
+                    val wirelessResult = runCatching {
+                        LocalAdbRuntime.installOverWireless(app, apkFile, relaunchComponent, onStage)
+                    }
+                    if (wirelessResult.isSuccess) {
+                        val res = wirelessResult.getOrThrow()
+                        matchedKind = res.matchedKind
+                        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                        ToolboxDiagnostics.event(
+                            MODULE,
+                            "install",
+                            DiagnosticResult.SUCCESS,
+                            LocalAdbPolicy.formatDiagnosticDetail("success_wireless", res.port, res.matchedKind, selfUpdate, elapsedMs)
+                        )
+                        return res
+                    }
+                    val wirelessErr = wirelessResult.exceptionOrNull()
+                    // 无线安装可能已提交。必须传播它的真实异常，不能重新抛出直连的未提交错误触发二次安装。
+                    if (wirelessErr != null) throw wirelessErr
+                }
+                throw LocalAdbUnavailableException(probeResult.message)
+            }
             matchedKind = candidate.kindLabel
 
             val keyDirectory = File(app.filesDir, "adb/l06-keys")
@@ -198,85 +222,151 @@ object LocalAdbInstaller {
                 kind = AdbServiceKind.LEGACY,
                 interfaceIndex = candidate.interfaceIndex
             )
-            val adbClient = L06AdbClient(
-                endpoint = endpoint,
-                network = null,
-                keyDirectory = keyDirectory,
-                selected = { !cancelled.get() },
-                currentSession = { 1L },
-                connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS
-            )
-            client = adbClient
-            activeClient.set(adbClient)
+            val wirelessFallbackAllowed = verification == null && LocalAdbSettings.isWirelessEnabled(app)
+            var directFailure: Throwable? = null
+            var directSucceeded = false
 
-            onStage("正在连接本机 ADB（首次使用若弹出调试授权请点击允许）…")
-            try {
-                adbClient.connect(1L)
-            } catch (error: Throwable) {
-                if (error is CancellationException || cancelled.get()) {
-                    throw CancellationException("已取消本机 ADB 安装")
-                }
-                val reason = error.message?.takeIf { it.isNotBlank() } ?: "无法连接到本机 ADB 服务"
-                throw LocalAdbUnavailableException(reason, error)
-            }
-
-            if (cancelled.get()) {
-                throw CancellationException("已取消本机 ADB 安装")
-            }
-
-            try {
-                adbClient.install(
-                    apk = apkFile,
-                    verification = verification,
-                    autoSubmitDefaultOnPrompt = true,
-                    relaunchComponentOnSelfUpdate = relaunchComponent,
-                    onBeforeInstallCommand = {
-                        installCommandSent = true
-                        ToolboxDiagnostics.eventSync(
-                            MODULE,
-                            "install_commit",
-                            DiagnosticResult.START,
-                            LocalAdbPolicy.formatDiagnosticDetail(
-                                stage = "commit",
-                                port = port,
-                                kindLabel = matchedKind,
-                                selfUpdate = selfUpdate,
-                                elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
-                            )
-                        )
-                        ToolboxDiagnostics.flush(500L)
-                    },
-                    progress = { stage, percent ->
-                        val text = if (percent in 1..99 && stage.contains("传送")) {
-                            "$stage $percent%"
-                        } else {
-                            stage
-                        }
-                        onStage(text)
-                    }
+            LocalAdbRuntime.withDirectSessionLock {
+                val adbClient = L06AdbClient(
+                    endpoint = endpoint,
+                    network = null,
+                    keyDirectory = keyDirectory,
+                    selected = { !cancelled.get() },
+                    currentSession = { 1L },
+                    connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS
                 )
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: AdbVerificationRequiredException) {
-                throw error
-            } catch (error: AdbVerificationRejectedException) {
-                throw error
-            } catch (error: LocalAdbPackageRejectedException) {
-                throw error
-            } catch (error: Throwable) {
-                if (cancelled.get()) {
-                    throw CancellationException("已取消本机 ADB 安装")
-                }
-                if (installCommandSent) {
-                    val hint = if (relaunchComponent != null) {
-                        "安装命令已提交到本机 ADB，正在完成更新并重新打开工具箱"
-                    } else {
-                        "安装命令已提交到本机 ADB，但等待结果时连接中断，请检查应用列表后再决定是否重试"
+                client = adbClient
+                activeClient.set(adbClient)
+
+                try {
+                    onStage("正在连接本机 ADB（首次使用若弹出调试授权请点击允许）…")
+                    try {
+                        adbClient.connect(1L)
+                    } catch (error: Throwable) {
+                        if (error is CancellationException || cancelled.get()) {
+                            throw CancellationException("已取消本机 ADB 安装")
+                        }
+                        val reason = error.message?.takeIf { it.isNotBlank() } ?: "无法连接到本机 ADB 服务"
+                        val unavailable = LocalAdbUnavailableException(reason, error)
+                        if (LocalAdbPolicy.shouldFallbackDirectToWireless(
+                                directEstablished = false,
+                                wirelessEnabled = wirelessFallbackAllowed,
+                                error = unavailable
+                            )
+                        ) {
+                            directFailure = unavailable
+                            return@withDirectSessionLock
+                        }
+                        throw unavailable
                     }
-                    throw IllegalStateException(hint, error)
+
+                    if (cancelled.get()) {
+                        throw CancellationException("已取消本机 ADB 安装")
+                    }
+
+                    try {
+                        adbClient.install(
+                            apk = apkFile,
+                            verification = verification?.copyOf(),
+                            autoSubmitDefaultOnPrompt = true,
+                            relaunchComponentOnSelfUpdate = relaunchComponent,
+                            onBeforeInstallCommand = {
+                                installCommandSent = true
+                                ToolboxDiagnostics.eventSync(
+                                    MODULE,
+                                    "install_commit",
+                                    DiagnosticResult.START,
+                                    LocalAdbPolicy.formatDiagnosticDetail(
+                                        stage = "commit",
+                                        port = port,
+                                        kindLabel = matchedKind,
+                                        selfUpdate = selfUpdate,
+                                        elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                                    )
+                                )
+                                ToolboxDiagnostics.flush(500L)
+                            },
+                            progress = { stage, percent ->
+                                val text = if (percent in 1..99 && stage.contains("传送")) {
+                                    "$stage $percent%"
+                                } else {
+                                    stage
+                                }
+                                onStage(text)
+                            }
+                        )
+                        LocalAdbRuntime.clearDirectHandshakeFailure()
+                        directSucceeded = true
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: AdbVerificationRequiredException) {
+                        throw error
+                    } catch (error: AdbVerificationRejectedException) {
+                        throw error
+                    } catch (error: LocalAdbPackageRejectedException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        if (cancelled.get()) {
+                            throw CancellationException("已取消本机 ADB 安装")
+                        }
+                        if (installCommandSent) {
+                            val hint = if (relaunchComponent != null) {
+                                "安装命令已提交到本机 ADB，正在完成更新并重新打开工具箱"
+                            } else {
+                                "安装命令已提交到本机 ADB，但等待结果时连接中断，请检查应用列表后再决定是否重试"
+                            }
+                            throw IllegalStateException(hint, error)
+                        }
+                        val reason = error.message?.takeIf { it.isNotBlank() } ?: "本机 ADB 安装通道异常"
+                        val unavailable = LocalAdbUnavailableException(reason, error)
+                        if (LocalAdbPolicy.shouldFallbackDirectToWireless(
+                                directEstablished = false,
+                                wirelessEnabled = wirelessFallbackAllowed,
+                                error = unavailable
+                            )
+                        ) {
+                            directFailure = unavailable
+                            return@withDirectSessionLock
+                        }
+                        throw unavailable
+                    }
+                } finally {
+                    runCatching { adbClient.close() }
+                    activeClient.compareAndSet(adbClient, null)
+                    client = null
                 }
-                val reason = error.message?.takeIf { it.isNotBlank() } ?: "本机 ADB 安装通道异常"
-                throw LocalAdbUnavailableException(reason, error)
+            }
+
+            if (!directSucceeded) {
+                val failure = directFailure ?: LocalAdbUnavailableException("本机 ADB 连接失败")
+                if (wirelessFallbackAllowed && !cancelled.get()) {
+                    LocalAdbRuntime.markDirectHandshakeFailed()
+                    ToolboxDiagnostics.eventChain(
+                        MODULE,
+                        "install_direct_fallback",
+                        "本机直连安装未建立，尝试降级本机无线调试",
+                        failure
+                    )
+                    val wirelessResult = runCatching {
+                        LocalAdbRuntime.installOverWireless(app, apkFile, relaunchComponent, onStage)
+                    }
+                    if (wirelessResult.isSuccess) {
+                        val res = wirelessResult.getOrThrow()
+                        matchedKind = res.matchedKind
+                        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                        ToolboxDiagnostics.event(
+                            MODULE,
+                            "install",
+                            DiagnosticResult.SUCCESS,
+                            LocalAdbPolicy.formatDiagnosticDetail("success_wireless", res.port, res.matchedKind, selfUpdate, elapsedMs)
+                        )
+                        return res
+                    }
+                    val wirelessErr = wirelessResult.exceptionOrNull()
+                    // 无线安装可能已提交。必须传播它的真实异常，不能重新抛出直连的未提交错误触发二次安装。
+                    if (wirelessErr != null) throw wirelessErr
+                }
+                throw failure
             }
 
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)

@@ -25,13 +25,11 @@ import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
-import dev.deepal.toolbox.adb.LocalAdbInstaller
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.installer.ApkInstaller
 import dev.deepal.toolbox.installer.SystemInstallerUnavailableException
-import dev.deepal.toolbox.installer.UpdateInstallMode
-import dev.deepal.toolbox.installer.UpdateInstallPlan
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
@@ -116,15 +114,12 @@ object UpdateDialog {
             }
         )
 
-        val initialInstallMode = UpdatePreferences.getUpdateInstallMode(activity)
-        val initialInstallerState = ApkInstaller.state(activity)
+        val cachedAdb = PrivilegeRuntime.cachedState(activity.applicationContext)
         val channelHint = context.text(
             UpdateInstallPolicy.dialogChannelHint(
-                mode = initialInstallMode,
-                installed = initialInstallerState.shizukuInstalled,
-                running = initialInstallerState.shizukuRunning,
-                granted = initialInstallerState.shizukuReady,
-                directCapable = initialInstallerState.directInstallCapable
+                backend = cachedAdb.backend,
+                ready = cachedAdb.ready,
+                statusMessage = cachedAdb.message
             ),
             TextStyles.BodySmall,
             TextTone.SECONDARY
@@ -314,7 +309,7 @@ object UpdateDialog {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
         val cancelButton = context.button("稍后再说", style = ButtonStyle.OUTLINED) {
-            if (installing) LocalAdbInstaller.cancel()
+            if (installing) PrivilegeRuntime.cancelOperations()
             downloadJob?.cancel()
             dialog?.dismiss()
         }.apply { minimumHeight = context.dp(48f) }
@@ -331,17 +326,29 @@ object UpdateDialog {
             updateButton.text = buttonText
             ignoreButton.isEnabled = true
             githubButton.isEnabled = true
-            val refreshedMode = UpdatePreferences.getUpdateInstallMode(activity)
-            val refreshedState = ApkInstaller.state(activity)
+            val refreshedCached = PrivilegeRuntime.cachedState(activity.applicationContext)
             channelHint.setTextAnimated(
                 UpdateInstallPolicy.dialogChannelHint(
-                    mode = refreshedMode,
-                    installed = refreshedState.shizukuInstalled,
-                    running = refreshedState.shizukuRunning,
-                    granted = refreshedState.shizukuReady,
-                    directCapable = refreshedState.directInstallCapable
+                    backend = refreshedCached.backend,
+                    ready = refreshedCached.ready,
+                    statusMessage = refreshedCached.message
                 )
             )
+            activity.lifecycleScope.launch(Dispatchers.IO) {
+                val probed = runCatching { PrivilegeRuntime.state(activity.applicationContext) }.getOrNull() ?: return@launch
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true &&
+                        PrivilegeRuntime.selected(activity) == probed.backend) {
+                        channelHint.setTextAnimated(
+                            UpdateInstallPolicy.dialogChannelHint(
+                                backend = probed.backend,
+                                ready = probed.ready,
+                                statusMessage = probed.message
+                            )
+                        )
+                    }
+                }
+            }
             if (activity is MainActivity) {
                 openInstallerButton.setVisibilityAnimated(true, progressLayout)
             }
@@ -418,38 +425,37 @@ object UpdateDialog {
             progressBar.visibility = View.VISIBLE
             progressBar.isIndeterminate = true
             try {
-                val installMode = UpdatePreferences.getUpdateInstallMode(activity)
-                val installerState = ApkInstaller.state(activity)
-                val plan = UpdateInstallPolicy.decidePlan(
-                    mode = installMode,
-                    installed = installerState.shizukuInstalled,
-                    running = installerState.shizukuRunning,
-                    granted = installerState.shizukuReady,
-                    directCapable = installerState.directInstallCapable
+                val installerState = withContext(Dispatchers.IO) {
+                    ApkInstaller.state(activity)
+                }
+                channelHint.setTextAnimated(
+                    UpdateInstallPolicy.dialogChannelHint(
+                        backend = installerState.backend,
+                        ready = installerState.ready,
+                        statusMessage = installerState.message
+                    )
                 )
                 ToolboxDiagnostics.event(
                     "update",
                     "install_route",
                     DiagnosticResult.START,
-                    UpdateInstallPolicy.formatRouteLogDetail(plan, installerState.message)
+                    UpdateInstallPolicy.formatRouteLogDetail(installerState.backend, installerState.ready, installerState.message)
                 )
                 if (adbVerification != null) {
                     updateProgressText("正在使用输入的调试密码连接本机 ADB…")
                 } else {
-                    when (plan) {
-                        UpdateInstallPlan.SHIZUKU_DIRECT ->
-                            updateProgressText("下载完成，正在通过内置 Shizuku 安装器更新…")
-                        UpdateInstallPlan.LOCAL_ADB_FALLBACK ->
-                            updateProgressText("内置 Shizuku 未就绪，正在自动切换本机 ADB 安装…")
-                        UpdateInstallPlan.LOCAL_ADB_ONLY ->
-                            updateProgressText("下载完成，正在通过本机 ADB 准备更新…")
-                    }
+                    updateProgressText(
+                        if (installerState.ready) {
+                            "下载完成，正在通过${installerState.backend.label}更新…"
+                        } else {
+                            "下载完成，正在尝试${installerState.backend.label}更新…"
+                        }
+                    )
                 }
 
                 val installResult = UpdateManager.installApk(
                     context = activity,
                     apkFile = apkFile,
-                    installMode = installMode,
                     adbVerification = adbVerification
                 ) { stage ->
                     activity.runOnUiThread {
@@ -586,7 +592,7 @@ object UpdateDialog {
             .setView(root)
             .setOnDismissListener {
                 if (activeDialog === dialog) activeDialog = null
-                if (installing) LocalAdbInstaller.cancel()
+                if (installing) PrivilegeRuntime.cancelOperations()
                 passwordDialog?.dismiss()
                 passwordDialog = null
                 downloadJob?.cancel()

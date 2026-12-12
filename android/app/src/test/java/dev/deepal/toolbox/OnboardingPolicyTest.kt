@@ -2,15 +2,23 @@ package dev.deepal.toolbox
 
 import dev.deepal.toolbox.ui.OnboardingPolicy
 import dev.deepal.toolbox.ui.OnboardingPolicy.LaunchDecision
-import dev.deepal.toolbox.ui.OnboardingPolicy.ShizukuAction
-import dev.deepal.toolbox.ui.OnboardingPolicy.ShizukuStatusKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnboardingPolicyTest {
+    @Test
+    fun phoneQuickInstallAppearsOnlyOnTheWelcomeStepForEligibleDevices() {
+        assertTrue(OnboardingPolicy.showPhoneQuickInstallBanner(1, true))
+        assertFalse(OnboardingPolicy.showPhoneQuickInstallBanner(2, true))
+        assertFalse(OnboardingPolicy.showPhoneQuickInstallBanner(3, true))
+        assertTrue(OnboardingPolicy.showPhoneQuickInstallBanner(0, true))
+        assertFalse(OnboardingPolicy.showPhoneQuickInstallBanner(9, true))
+        for (step in -1..4) assertFalse(OnboardingPolicy.showPhoneQuickInstallBanner(step, false))
+        assertEquals("phone_quick_install", OnboardingPolicy.REASON_PHONE_QUICK_INSTALL)
+    }
+
     @Test
     fun decideOnLaunchDistinguishesFreshUpgradeAndCompleted() {
         assertEquals(
@@ -105,44 +113,51 @@ class OnboardingPolicyTest {
     }
 
     @Test
-    fun resolveShizukuDisplayCoversAllFiveStatesAndOfficialUrls() {
-        assertEquals("https://github.com/RikkaApps/Shizuku/releases", OnboardingPolicy.SHIZUKU_RELEASES_URL)
-        assertEquals("https://shizuku.rikka.app/zh-hans/", OnboardingPolicy.SHIZUKU_GUIDE_URL)
+    fun resolveLocalAdbDisplayCoversAllFourStates() {
+        val checking = OnboardingPolicy.resolveLocalAdbDisplay(
+            checked = false,
+            ready = false,
+            transportName = "NONE",
+            directPort = 5555,
+            statusMessage = ""
+        )
+        assertEquals(OnboardingPolicy.LocalAdbCheckKind.CHECKING, checking.kind)
+        assertEquals("检查中", checking.badgeLabel)
+        assertTrue(checking.detailText.contains("5555"))
 
-        val ready = OnboardingPolicy.resolveShizukuDisplay(installed = true, running = true, granted = true, preV11 = false)
-        assertEquals(ShizukuStatusKind.READY, ready.kind)
-        assertEquals("已就绪", ready.badgeLabel)
-        assertEquals(ShizukuAction.NONE, ready.primaryAction)
-        assertNull(ready.primaryActionLabel)
-        assertFalse(ready.showGuideLink)
+        val direct = OnboardingPolicy.resolveLocalAdbDisplay(
+            checked = true,
+            ready = true,
+            transportName = "DIRECT_5555",
+            directPort = 5555,
+            statusMessage = "本机 ADB 已就绪（直连端口 5555）"
+        )
+        assertEquals(OnboardingPolicy.LocalAdbCheckKind.READY_DIRECT, direct.kind)
+        assertEquals("已就绪", direct.badgeLabel)
+        assertTrue(direct.showRetryButton)
+        assertTrue(direct.showConfigButton)
 
-        val preV11 = OnboardingPolicy.resolveShizukuDisplay(installed = true, running = true, granted = false, preV11 = true)
-        assertEquals(ShizukuStatusKind.UNAUTHORIZED, preV11.kind)
-        assertEquals("版本过低", preV11.badgeLabel)
-        assertEquals(ShizukuAction.DOWNLOAD, preV11.primaryAction)
-        assertEquals("下载 Shizuku", preV11.primaryActionLabel)
-        assertTrue(preV11.showGuideLink)
+        val wireless = OnboardingPolicy.resolveLocalAdbDisplay(
+            checked = true,
+            ready = true,
+            transportName = "WIRELESS_DEBUG",
+            directPort = 5555,
+            statusMessage = ""
+        )
+        assertEquals(OnboardingPolicy.LocalAdbCheckKind.READY_WIRELESS, wireless.kind)
+        assertEquals("无线就绪", wireless.badgeLabel)
+        assertTrue(wireless.detailText.contains("本机无线调试已就绪"))
 
-        val unauthorized = OnboardingPolicy.resolveShizukuDisplay(installed = true, running = true, granted = false, preV11 = false)
-        assertEquals(ShizukuStatusKind.UNAUTHORIZED, unauthorized.kind)
-        assertEquals("待授权", unauthorized.badgeLabel)
-        assertEquals(ShizukuAction.AUTHORIZE, unauthorized.primaryAction)
-        assertEquals("授权 Shizuku", unauthorized.primaryActionLabel)
-        assertTrue(unauthorized.showGuideLink)
-
-        val stopped = OnboardingPolicy.resolveShizukuDisplay(installed = true, running = false, granted = false, preV11 = false)
-        assertEquals(ShizukuStatusKind.STOPPED, stopped.kind)
-        assertEquals("未启动", stopped.badgeLabel)
-        assertEquals(ShizukuAction.OPEN_APP, stopped.primaryAction)
-        assertEquals("打开 Shizuku", stopped.primaryActionLabel)
-        assertTrue(stopped.showGuideLink)
-
-        val uninstalled = OnboardingPolicy.resolveShizukuDisplay(installed = false, running = false, granted = false, preV11 = false)
-        assertEquals(ShizukuStatusKind.UNINSTALLED, uninstalled.kind)
-        assertEquals("未安装", uninstalled.badgeLabel)
-        assertEquals(ShizukuAction.DOWNLOAD, uninstalled.primaryAction)
-        assertEquals("下载 Shizuku", uninstalled.primaryActionLabel)
-        assertTrue(uninstalled.showGuideLink)
+        val notReady = OnboardingPolicy.resolveLocalAdbDisplay(
+            checked = true,
+            ready = false,
+            transportName = "NONE",
+            directPort = 5556,
+            statusMessage = ""
+        )
+        assertEquals(OnboardingPolicy.LocalAdbCheckKind.NOT_READY, notReady.kind)
+        assertEquals("未就绪", notReady.badgeLabel)
+        assertTrue(notReady.detailText.contains("5556"))
     }
 
     @Test

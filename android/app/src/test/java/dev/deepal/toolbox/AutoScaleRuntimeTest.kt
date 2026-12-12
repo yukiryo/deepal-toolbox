@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import dev.deepal.toolbox.privilege.PrivilegeRestoreState
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -294,12 +295,12 @@ class AutoScaleRuntimeTest {
         val clock = TestClock()
         val state = ConnectionState(clock)
         assertTrue(state.needsStart())
-        val attempt = state.begin(13)
+        val attempt = state.begin()
         assertTrue(state.canBind(attempt))
-        clock.now = 34999L
+        clock.now = 24999L
         assertTrue(state.error().isEmpty())
-        clock.now = 35000L
-        assertTrue(state.error().contains("35 秒"))
+        clock.now = 25000L
+        assertTrue(state.error().contains("25 秒"))
         assertFalse(state.canBind(attempt))
         assertFalse(state.needsStart())
         assertFalse(state.connected(attempt))
@@ -312,13 +313,13 @@ class AutoScaleRuntimeTest {
     fun connectionStateReusesServiceAndRejectsStaleCallbacks() {
         val clock = TestClock()
         val state = ConnectionState(clock)
-        val first = state.begin(13)
-        clock.now = 35000L
+        val first = state.begin()
+        clock.now = 25000L
         state.error()
-        val retry = state.begin(13)
+        val retry = state.begin()
         assertNotEquals(first, retry)
         assertTrue(state.canBind(retry))
-        clock.now = 69999L
+        clock.now = 49999L
         assertTrue(state.connected(retry))
         clock.now = 1000000L
         assertTrue(state.ready(retry) && state.error().isEmpty())
@@ -326,8 +327,8 @@ class AutoScaleRuntimeTest {
 
         val staleClock = TestClock()
         val stale = ConnectionState(staleClock)
-        val old = stale.begin(13)
-        val current = stale.begin(13)
+        val old = stale.begin()
+        val current = stale.begin()
         assertFalse(stale.connected(old))
         assertFalse(stale.fail(old, "old failure"))
         assertFalse(stale.lost(old, "old death"))
@@ -337,39 +338,127 @@ class AutoScaleRuntimeTest {
     }
 
     @Test
-    fun connectionStateVersionGateAndDeathHandling() {
-        val clock = TestClock()
-        val state = ConnectionState(clock)
-        val old = state.begin(12)
-        assertFalse(state.canBind(old))
-        assertTrue(state.error().contains("v13"))
-        assertFalse(state.needsStart())
-        val unknown = state.begin(-1)
-        assertFalse(state.canBind(unknown))
-        assertTrue(state.error().contains("无法读取"))
-        assertFalse(state.error().contains("过旧"))
-        val current = state.begin(13)
-        assertTrue(state.canBind(current) && state.connected(current))
+    fun handoverSafetyPreservesIntentAndUsesConfirmedRecoveryEvidence() {
+        assertFalse(AutoScaleBridgePolicy.shouldPersistStopped(recoveryOnly = true, userEnabled = true))
+        assertTrue(AutoScaleBridgePolicy.shouldPersistStopped(recoveryOnly = false, userEnabled = false))
+        val record = AutoScaleBridgePolicy.RecoveryEvidence(PrivilegeRestoreState.CONFIRMED, exitConfirmed = true)
+        assertTrue(AutoScaleBridgePolicy.canCompleteRecovery(record, pendingRestoreFlag = true, oldState = AutoScaleOldInstanceState.CONFIRMED_GONE))
+        assertFalse(AutoScaleBridgePolicy.canCompleteRecovery(record.copy(exitConfirmed = false), true, AutoScaleOldInstanceState.CONFIRMED_GONE))
+    }
 
+    @Test
+    fun legacyRootLedgerChoosesBakWhenJsonMissingOrInvalid() {
+        val temp = Files.createTempDirectory("root-ledger-review-").toFile()
+        val legacy = File(temp, "legacy").apply { mkdirs() }
+        val target = File(temp, "target").apply { mkdirs() }
+        try {
+            File(legacy, "journal.json.bak").writeText("{\"version\":1,\"source\":\"bak\"}")
+            assertEquals(LegacyRootLedger.JOURNAL_BAK, LegacyRootLedger.selectSource(legacy)!!.name)
+            File(legacy, LegacyRootLedger.JOURNAL).writeText("broken")
+            assertEquals(LegacyRootLedger.JOURNAL_BAK, LegacyRootLedger.selectSource(legacy)!!.name)
+            File(legacy, LegacyRootLedger.JOURNAL).writeText("{\"version\":1,\"source\":\"primary\"}")
+            val loadSource = File("src/main/java/dev/deepal/toolbox/autoscale/AndroidTaskPort.kt")
+                .readText().substringAfter("fun load():")
+            assertTrue("运行时必须先恢复 .bak 再读主账本",
+                loadSource.indexOf("Os.rename(legacyBackup.path, journal.path)") in
+                    0 until loadSource.indexOf("if (!journal.exists())"))
+            assertEquals(
+                "AndroidTaskPort.load 优先恢复备份账本",
+                LegacyRootLedger.JOURNAL_BAK,
+                LegacyRootLedger.selectSource(legacy)!!.name
+            )
+            val migratedFrom = mutableListOf<String>()
+            assertEquals(
+                LegacyRootLedger.Result.MIGRATED,
+                LegacyRootLedger.migrate(0, legacy, File(temp, "root"), { 0 }) { source, destination ->
+                    migratedFrom += source.name
+                    destination.parentFile!!.mkdirs()
+                    source.copyTo(destination)
+                    true
+                }
+            )
+            assertEquals(listOf(LegacyRootLedger.JOURNAL_BAK), migratedFrom)
+            assertTrue(File(File(temp, "root"), LegacyRootLedger.JOURNAL).readText().contains("bak"))
+            assertEquals(LegacyRootLedger.Result.UNSAFE_LEGACY, LegacyRootLedger.migrate(0, legacy, target, { null }) { _, _ -> true })
+        } finally { temp.deleteRecursively() }
+    }
+
+    @Test
+    fun connectionStateFailureDeathAndResetHandling() {
         val deathClock = TestClock()
         val death = ConnectionState(deathClock)
-        val first = death.begin(13)
+        val first = death.begin()
         assertTrue(death.fail(first, "linkToDeath failed"))
         assertTrue(death.error().contains("linkToDeath failed"))
         assertFalse(death.connected(first) || death.needsStart())
-        val retry = death.begin(13)
+        val retry = death.begin()
         death.connected(retry)
         assertTrue(death.lost(retry, "Binder died"))
         assertTrue(!death.ready(retry) && death.needsStart())
-        val replacement = death.begin(13)
+        val replacement = death.begin()
         assertTrue(death.connected(replacement) && death.error().isEmpty())
         death.reset()
         assertFalse(death.ready(replacement) || death.connected(replacement))
         assertTrue(death.needsStart())
-        val starting = death.begin(13)
+        val starting = death.begin()
         assertTrue(death.lost(starting, "Startup failed"))
         assertFalse(death.needsStart())
         assertTrue(death.error().contains("Startup failed"))
+    }
+
+    @Test
+    fun connectionStateFailedAutoRecoverFollowsBackoffAndResetsOnSuccess() {
+        val clock = TestClock()
+        val state = ConnectionState(clock)
+
+        val attempt1 = state.begin()
+        clock.now = 25_000L
+        assertTrue(state.error().contains("25 秒"))
+        assertFalse(state.needsStart())
+        assertEquals(15_000L, state.autoRecoverDelayMs())
+        clock.now = 39_999L
+        assertFalse(state.canAutoRecover())
+        clock.now = 40_000L
+        assertTrue(state.canAutoRecover())
+
+        val attempt2 = state.begin()
+        assertNotEquals(attempt1, attempt2)
+        assertTrue(state.fail(attempt2, "boot fail 2"))
+        assertEquals(30_000L, state.autoRecoverDelayMs())
+        clock.now = 69_999L
+        assertFalse(state.canAutoRecover())
+        clock.now = 70_000L
+        assertTrue(state.canAutoRecover())
+
+        val attempt3 = state.begin()
+        assertTrue(state.fail(attempt3, "boot fail 3"))
+        assertEquals(60_000L, state.autoRecoverDelayMs())
+        clock.now = 129_999L
+        assertFalse(state.canAutoRecover())
+        clock.now = 130_000L
+        assertTrue(state.canAutoRecover())
+
+        val attempt4 = state.begin()
+        assertTrue(state.fail(attempt4, "boot fail 4"))
+        assertEquals(60_000L, state.autoRecoverDelayMs())
+
+        clock.now = 190_000L
+        assertTrue(state.canAutoRecover())
+        val attempt5 = state.begin()
+        assertTrue(state.connected(attempt5))
+        assertEquals(Long.MAX_VALUE, state.autoRecoverDelayMs())
+        assertFalse(state.canAutoRecover())
+
+        // 连接成功后再断开且下一轮启动失败，应重新从 15 秒起步
+        assertTrue(state.lost(attempt5, "Binder died"))
+        val attempt6 = state.begin()
+        assertTrue(state.fail(attempt6, "after died fail"))
+        assertEquals(15_000L, state.autoRecoverDelayMs())
+
+        state.reset()
+        assertTrue(state.needsStart())
+        assertFalse(state.canAutoRecover())
+        assertEquals(Long.MAX_VALUE, state.autoRecoverDelayMs())
     }
 
     @Test
@@ -476,6 +565,105 @@ class AutoScaleRuntimeTest {
         val (noneKept, allRemoved) = pruneInstalledRules(rules) { false }
         assertTrue(noneKept.isEmpty())
         assertEquals(rules, allRemoved)
+    }
+
+    @Test
+    fun legacyRootLedgerMigrationOnlyRunsForRootAndNeverTouchesShellOwnedLedger() {
+        val base = Files.createTempDirectory("legacy-ledger-")
+        val legacy = base.resolve("deepal-autoscale-10123").toFile().apply { mkdirs() }
+        val target = base.resolve("deepal-autoscale-10123-root").toFile().apply { mkdirs() }
+        File(legacy, LegacyRootLedger.JOURNAL).writeText("{\"version\":1}", Charsets.UTF_8)
+        val copies = mutableListOf<String>()
+        val copy: (File, File) -> Boolean = { from, to ->
+            copies += "${from.name}->${to.name}"
+            to.writeText(from.readText(), Charsets.UTF_8)
+            true
+        }
+        try {
+            // shell 身份永不迁移、永不读写 root 账本
+            assertEquals(
+                LegacyRootLedger.Result.NOT_APPLICABLE,
+                LegacyRootLedger.migrate(2000, legacy, target, { 0 }, copy)
+            )
+            assertTrue(copies.isEmpty())
+            // 旧目录属主不是 root 时 root 也不接管
+            assertEquals(
+                LegacyRootLedger.Result.NOT_APPLICABLE,
+                LegacyRootLedger.migrate(0, legacy, target, { 2000 }, copy)
+            )
+            assertTrue(copies.isEmpty())
+            // root 身份且旧目录属主为 root 时迁移账本
+            assertEquals(
+                LegacyRootLedger.Result.MIGRATED,
+                LegacyRootLedger.migrate(0, legacy, target, { 0 }, copy)
+            )
+            assertEquals(listOf("journal.json->journal.json"), copies)
+            assertTrue(File(target, LegacyRootLedger.JOURNAL).isFile)
+            // 目标已有账本时不覆盖
+            copies.clear()
+            assertEquals(
+                LegacyRootLedger.Result.TARGET_PRESENT,
+                LegacyRootLedger.migrate(0, legacy, target, { 0 }, copy)
+            )
+            assertTrue(copies.isEmpty())
+            // 无旧账本时无事可做
+            File(legacy, LegacyRootLedger.JOURNAL).delete()
+            assertEquals(
+                LegacyRootLedger.Result.NOTHING_TO_MIGRATE,
+                LegacyRootLedger.migrate(0, legacy, target, { 0 }, copy)
+            )
+        } finally {
+            base.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyRootLedgerMigrationWriteFailureIsReportedAndTargetStaysAbsent() {
+        val base = Files.createTempDirectory("legacy-ledger-fail-")
+        val legacy = base.resolve("deepal-autoscale-10123").toFile().apply { mkdirs() }
+        val target = base.resolve("deepal-autoscale-10123-root").toFile().apply { mkdirs() }
+        File(legacy, LegacyRootLedger.JOURNAL).writeText("{\"version\":1}", Charsets.UTF_8)
+        try {
+            assertEquals(
+                LegacyRootLedger.Result.WRITE_FAILED,
+                LegacyRootLedger.migrate(0, legacy, target, { 0 }) { _, _ -> false }
+            )
+            assertFalse(File(target, LegacyRootLedger.JOURNAL).exists())
+            // 旧账本保持原样，留给下一次 root 启动重试；不得当作已迁移
+            assertTrue(File(legacy, LegacyRootLedger.JOURNAL).isFile)
+        } finally {
+            base.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun serviceInitFailsClosedAndBackgroundLoopsHonorTheSwitchBarrier() {
+        val port = File("src/main/java/dev/deepal/toolbox/autoscale/AndroidTaskPort.kt").readText()
+        assertTrue("root 服务必须尝试迁移旧账本", port.contains("LegacyRootLedger.migrate("))
+        assertTrue(
+            "迁移写失败必须抛错以暂停自动缩放并保留屏障",
+            port.contains("LegacyRootLedger.Result.WRITE_FAILED") &&
+                port.contains("throw IOException")
+        )
+        val background = File(
+            "src/main/java/dev/deepal/toolbox/background/BackgroundProtectionService.kt"
+        ).readText()
+        assertTrue(
+            "后台巡检必须在切换/恢复屏障期间冻结旧重试",
+            background.contains("AutoScaleFreeze.frozen(this)")
+        )
+        val boot = File("src/main/java/dev/deepal/toolbox/background/BootRestoreService.kt").readText()
+        assertTrue(
+            "开机等待必须在切换/恢复屏障期间冻结旧重试",
+            boot.contains("AutoScaleFreeze.frozen(this@BootRestoreService)")
+        )
+        val bridge = File("src/main/java/dev/deepal/toolbox/autoscale/AutoScaleBridge.kt").readText()
+        assertTrue("守护注册必须校验后端与代次", bridge.contains("acceptsRegistration("))
+        assertTrue("状态快照必须经连接状态机核验并允许初始化重试", bridge.contains("connectionState.observeSnapshot("))
+        assertTrue(
+            "切换会等待 Binder/进程退出，不得在主线程调用",
+            bridge.contains("Looper.getMainLooper()")
+        )
     }
 
     @Test

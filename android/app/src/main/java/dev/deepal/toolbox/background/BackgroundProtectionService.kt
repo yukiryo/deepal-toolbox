@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.SystemClock
 import dev.deepal.toolbox.autoscale.AutoScaleController
+import dev.deepal.toolbox.autoscale.AutoScaleFreeze
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
@@ -128,7 +129,9 @@ class BackgroundProtectionService : Service() {
     }
 
     private fun runMaintenanceTick() {
-        if (ToolboxPreferences.autoScaleBootDesired(this)) {
+        dev.deepal.toolbox.autoscale.AutoScaleBridge.retryRecovery(this)
+        // 切换/恢复屏障期间冻结旧后端重试；门禁释放后下一轮自动重新读取所选后端与代次。
+        if (ToolboxPreferences.autoScaleBootDesired(this) && !AutoScaleFreeze.frozen(this)) {
             val rules = ToolboxPreferences.readAutoScaleRules(ToolboxPreferences.autoScale(this))
             if (rules.isNotEmpty()) {
                 val state = AutoScaleController.state(this)

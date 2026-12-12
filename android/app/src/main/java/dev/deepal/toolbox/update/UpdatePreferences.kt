@@ -3,7 +3,6 @@ package dev.deepal.toolbox.update
 import android.content.Context
 import android.content.SharedPreferences
 import dev.deepal.toolbox.installer.SelfRelaunchPolicy
-import dev.deepal.toolbox.installer.UpdateInstallMode
 import org.json.JSONObject
 
 object UpdatePreferences {
@@ -14,14 +13,10 @@ object UpdatePreferences {
     const val PROXY_MODE_CUSTOM = "custom"
     const val PROXY_MODE_SPECIFIC = "specific"
 
-    const val INSTALL_MODE_AUTO = "auto"
-    const val INSTALL_MODE_LOCAL_ADB = "local_adb"
-
     private const val KEY_TOKEN = "github_token"
     private const val KEY_PROXY_MODE = "proxy_mode"
     private const val KEY_SELECTED_PROXY_ID = "selected_proxy_id"
     private const val KEY_CUSTOM_PROXY_URL = "custom_proxy_url"
-    private const val KEY_INSTALL_MODE = "install_mode"
     private const val KEY_PENDING_SELF_RELAUNCH_AT = "pending_self_relaunch_at"
     private const val KEY_CHECK_ON_STARTUP = "check_on_startup"
     private const val KEY_CHECK_PERIODIC = "check_periodic"
@@ -63,23 +58,6 @@ object UpdatePreferences {
     fun setCustomProxyUrl(context: Context, url: String) {
         prefs(context).edit().putString(KEY_CUSTOM_PROXY_URL, url.trim()).apply()
     }
-
-    fun getInstallMode(context: Context): String {
-        val raw = prefs(context).getString(KEY_INSTALL_MODE, INSTALL_MODE_AUTO).orEmpty()
-        return if (raw == INSTALL_MODE_LOCAL_ADB) INSTALL_MODE_LOCAL_ADB else INSTALL_MODE_AUTO
-    }
-
-    fun setInstallMode(context: Context, mode: String) {
-        val normalized = if (mode == INSTALL_MODE_LOCAL_ADB) INSTALL_MODE_LOCAL_ADB else INSTALL_MODE_AUTO
-        prefs(context).edit().putString(KEY_INSTALL_MODE, normalized).apply()
-    }
-
-    fun getUpdateInstallMode(context: Context): UpdateInstallMode =
-        if (getInstallMode(context) == INSTALL_MODE_LOCAL_ADB) {
-            UpdateInstallMode.LOCAL_ADB_ONLY
-        } else {
-            UpdateInstallMode.AUTO
-        }
 
     fun markPendingSelfRelaunch(context: Context, nowMs: Long = System.currentTimeMillis()) {
         synchronized(this) {

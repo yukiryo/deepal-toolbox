@@ -1,11 +1,7 @@
 package dev.deepal.toolbox.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.PowerManager
 import android.view.Gravity
 import android.view.View
@@ -25,11 +21,12 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import dev.deepal.toolbox.shizuku.ShizukuGateway
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 private data class GuideToolSummary(
@@ -40,10 +37,10 @@ private data class GuideToolSummary(
 
 private val GUIDE_TOOLS = listOf(
     GuideToolSummary("修改 APK", "为应用加入 L06 分屏兼容或应用内 DPI 组件", R.drawable.ic_split),
-    GuideToolSummary("应用自动缩放", "按应用单独设置缩放比例，打开时自动生效（需 Shizuku）", R.drawable.ic_text_size),
-    GuideToolSummary("强制锁定横屏", "系统级按应用横屏兼容，零后台常驻（需 Shizuku）", R.drawable.ic_landscape),
+    GuideToolSummary("应用自动缩放", "按应用单独设置缩放比例，打开时自动生效", R.drawable.ic_text_size),
+    GuideToolSummary("强制锁定横屏", "系统级按应用横屏兼容，零后台常驻", R.drawable.ic_landscape),
     GuideToolSummary("媒体增强", "同步逐句歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics),
-    GuideToolSummary("安装 APK", "支持本机 Shizuku、本机 ADB 与无线 ADB 远程安装", R.drawable.ic_adb_install),
+    GuideToolSummary("安装 APK", "支持本机 ADB / Shizuku、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install),
     GuideToolSummary("后台与开机", "保持后台稳定运行，开机或唤醒后自动恢复功能", R.drawable.ic_background)
 )
 
@@ -57,6 +54,7 @@ object OnboardingDialog {
     fun dismissIfShowing() {
         activeRefreshJob?.cancel()
         activeRefreshJob = null
+        LocalAdbConfigDialog.dismissIfShowing()
         val dialog = activeDialog
         activeDialog = null
         if (dialog != null && dialog.isShowing) {
@@ -66,11 +64,23 @@ object OnboardingDialog {
         }
     }
 
+    // 保留第五个位置参数为 onFinished 的既有调用签名。
     fun show(
         activity: MainActivity,
         uiContext: Context,
         scalePercent: Int,
         manual: Boolean,
+        onFinished: (String) -> Unit
+    ) = show(activity, uiContext, scalePercent, manual,
+        showPhoneQuickInstall = false, onQuickInstallToCar = null, onFinished = onFinished)
+
+    fun show(
+        activity: MainActivity,
+        uiContext: Context,
+        scalePercent: Int,
+        manual: Boolean,
+        showPhoneQuickInstall: Boolean = false,
+        onQuickInstallToCar: (() -> Unit)? = null,
         onFinished: (String) -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
@@ -188,9 +198,7 @@ object OnboardingDialog {
         var currentStep = OnboardingPolicy.STEP_WELCOME
         var finishReason: String? = null
         var dialogRef: AlertDialog? = null
-        var shizukuActionBusy = false
         var lastStep3Signature: String? = null
-        var lastFallbackMessage: String? = null
 
         val actionRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -233,55 +241,7 @@ object OnboardingDialog {
         fun stopRefreshLoop() {
             activeRefreshJob?.cancel()
             activeRefreshJob = null
-        }
-
-        fun badgeToneForShizuku(kind: OnboardingPolicy.ShizukuStatusKind): BadgeTone = when (kind) {
-            OnboardingPolicy.ShizukuStatusKind.READY -> BadgeTone.SUCCESS
-            OnboardingPolicy.ShizukuStatusKind.UNAUTHORIZED,
-            OnboardingPolicy.ShizukuStatusKind.STOPPED -> BadgeTone.WARNING
-            OnboardingPolicy.ShizukuStatusKind.UNINSTALLED -> BadgeTone.NEUTRAL
-        }
-
-        fun openExternalUrl(label: String, url: String, onFallbackChanged: () -> Unit) {
-            runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                activity.startActivity(intent)
-                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.SUCCESS, "引导页打开外部链接：$label")
-            }.onFailure { error ->
-                ToolboxDiagnostics.eventChain(MODULE, "action", "引导页打开链接失败，回退复制剪贴板：$label", error)
-                val copied = runCatching {
-                    val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(label, url))
-                    clipboard != null
-                }.getOrDefault(false)
-                lastFallbackMessage = if (copied) {
-                    "车机未检测到可用浏览器，已将「$label」链接复制到剪贴板，可在手机下载后传入车机：\n$url"
-                } else {
-                    "车机未检测到可用浏览器，请手动记下「$label」地址：\n$url"
                 }
-                activity.showMessage(
-                    if (copied) "此设备未检测到浏览器，已复制链接到剪贴板" else "此设备未检测到可用浏览器"
-                )
-                onFallbackChanged()
-            }
-        }
-
-        fun openShizukuApp() {
-            val intent = activity.packageManager.getLaunchIntentForPackage(ToolboxPreferences.SHIZUKU_PACKAGE)
-            if (intent == null) {
-                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.FAILURE, "引导页未找到 Shizuku 启动入口")
-                activity.showMessage("未能打开 Shizuku，可点击下载或查看官网教程")
-                return
-            }
-            runCatching {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                activity.startActivity(intent)
-                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.SUCCESS, "引导页打开 Shizuku 应用")
-            }.onFailure { error ->
-                ToolboxDiagnostics.eventChain(MODULE, "action", "引导页打开 Shizuku 失败", error)
-                activity.showMessage("无法打开 Shizuku，请在桌面手动启动")
-            }
-        }
 
         fun buildInfoCard(title: String, body: String): View {
             val inner = LinearLayout(context).apply {
@@ -322,6 +282,24 @@ object OnboardingDialog {
         }
 
         fun renderStep1() {
+            if (OnboardingPolicy.showPhoneQuickInstallBanner(currentStep, showPhoneQuickInstall) && onQuickInstallToCar != null) {
+                val quickCard = context.cardColumn().apply {
+                    val padding = context.dp(16f)
+                    setPadding(padding, padding, padding, padding)
+                }
+                context.addCardHeader(quickCard, "检测到当前在手机上运行",
+                    context.statusBadge("手机快捷安装", BadgeTone.ACTIVE), titleAppearance = TextStyles.TitleMedium)
+                context.addCardInset(quickCard, context.text(
+                    "可离线直接将本工具箱（v${BuildConfig.VERSION_NAME}）一键无线安装到深蓝 L06 车机，免选 APK、免开无线调试。",
+                    TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
+                context.addCardInset(quickCard, context.button("立即一键安装到车机", style = ButtonStyle.FILLED) {
+                    finishReason = OnboardingPolicy.REASON_PHONE_QUICK_INSTALL
+                    dialogRef?.dismiss()
+                })
+                stepContainer.addView(context.card(quickCard, CardStyle.TONAL),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                context.addSpace(stepContainer, 12)
+            }
             stepContainer.addView(
                 context.text(
                     "专为深蓝 L06 车机打造的开源实用工具箱，核心功能本地运行（仅歌词搜索与版本更新联网），无需注册账号，不收集个人隐私。",
@@ -464,20 +442,13 @@ object OnboardingDialog {
 
         fun renderStep3(force: Boolean) {
             if (currentStep != OnboardingPolicy.STEP_PREREQS) return
-            val szState = ShizukuGateway.state(activity)
             val hudState = HudGateway.state(activity)
             val batteryExempt = isBatteryExempt()
             val notifGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
             val signature = listOf(
-                szState.installed,
-                szState.running,
-                szState.granted,
-                szState.preV11,
-                shizukuActionBusy,
                 hudState.notificationAccess,
                 batteryExempt,
-                notifGranted,
-                lastFallbackMessage.orEmpty()
+                notifGranted
             ).joinToString("|")
             if (!force && signature == lastStep3Signature) return
             lastStep3Signature = signature
@@ -485,7 +456,7 @@ object OnboardingDialog {
             stepContainer.removeAllViews()
             stepContainer.addView(
                 context.text(
-                    "以下权限按需准备即可，现在不设置也能直接开始使用，之后在对应工具页随时可补设。",
+                    "以下权限与调试能力按需准备即可，现在不设置也能直接开始使用，之后在对应工具页随时可补设。",
                     TextStyles.BodyMedium,
                     TextTone.SECONDARY
                 ),
@@ -493,99 +464,11 @@ object OnboardingDialog {
             )
             context.addSpace(stepContainer, 10)
 
-            val szSpec = OnboardingPolicy.resolveShizukuDisplay(
-                installed = szState.installed,
-                running = szState.running,
-                granted = szState.granted,
-                preV11 = szState.preV11
-            )
-            val szButtons = buildList {
-                szSpec.primaryActionLabel?.let { label ->
-                    val btn = context.button(label, style = ButtonStyle.FILLED) {
-                        when (szSpec.primaryAction) {
-                            OnboardingPolicy.ShizukuAction.DOWNLOAD -> {
-                                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "点击下载 Shizuku")
-                                openExternalUrl("Shizuku 官方下载页", OnboardingPolicy.SHIZUKU_RELEASES_URL) {
-                                    renderStep3(force = true)
-                                }
-                            }
-                            OnboardingPolicy.ShizukuAction.OPEN_APP -> {
-                                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "点击打开 Shizuku")
-                                openShizukuApp()
-                            }
-                            OnboardingPolicy.ShizukuAction.AUTHORIZE -> {
-                                if (shizukuActionBusy) return@button
-                                shizukuActionBusy = true
-                                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页申请 Shizuku 授权")
-                                renderStep3(force = true)
-                                activity.lifecycleScope.launch {
-                                    val granted = ShizukuGateway.requestPermissionAndAwait(activity).getOrDefault(false)
-                                    shizukuActionBusy = false
-                                    ToolboxDiagnostics.event(
-                                        MODULE,
-                                        "action",
-                                        if (granted) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-                                        "引导页 Shizuku 授权结果=$granted"
-                                    )
-                                    renderStep3(force = true)
-                                }
-                            }
-                            OnboardingPolicy.ShizukuAction.NONE -> Unit
-                        }
-                    }.apply {
-                        if (szSpec.primaryAction == OnboardingPolicy.ShizukuAction.AUTHORIZE) {
-                            isEnabled = !shizukuActionBusy
-                            if (shizukuActionBusy) text = "等待授权…"
-                        }
-                    }
-                    add(btn)
-                }
-                if (szSpec.showGuideLink) {
-                    add(
-                        context.button("官网与教程", style = ButtonStyle.TONAL) {
-                            ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "点击 Shizuku 官网与教程")
-                            openExternalUrl("Shizuku 中文官网", OnboardingPolicy.SHIZUKU_GUIDE_URL) {
-                                renderStep3(force = true)
-                            }
-                        }
-                    )
-                }
-            }
-            val urlNote = context.text(
-                "官方下载：${OnboardingPolicy.SHIZUKU_RELEASES_DISPLAY} · 教程：${OnboardingPolicy.SHIZUKU_GUIDE_DISPLAY}",
-                TextStyles.BodySmall,
-                TextTone.SECONDARY
-            ).apply { setTextIsSelectable(true) }
-            val fallbackCard = lastFallbackMessage?.let { msg ->
-                LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    val pad = context.dp(10f)
-                    setPadding(pad, pad, pad, pad)
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = context.dp(12f).toFloat()
-                        setColor(context.colorOf(R.color.deepal_warning_container))
-                    }
-                    addView(
-                        MaterialTextView(context).apply {
-                            setTextAppearance(TextStyles.BodySmall)
-                            setTextColor(context.colorOf(R.color.deepal_on_warning_container))
-                            text = msg
-                            setTextIsSelectable(true)
-                        }
-                    )
-                }
-            }
             stepContainer.addView(
-                buildCheckCard(
-                    title = "Shizuku（自动缩放 / 强制横屏 / 静默安装）",
-                    badgeText = szSpec.badgeLabel,
-                    badgeTone = badgeToneForShizuku(szSpec.kind),
-                    description = "使用应用自动缩放、系统级强制横屏或静默安装 APK 时需要先安装并启动。",
-                    buttons = szButtons,
-                    footerView = urlNote,
-                    fallbackView = fallbackCard
-                ),
+                context.card(PrivilegeBackendStatusPanel(activity).apply {
+                    val inset = context.dp(14f)
+                    setPadding(inset, context.dp(12f), inset, context.dp(12f))
+                }, CardStyle.OUTLINED),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = context.dp(8f)
                 }
@@ -728,6 +611,9 @@ object OnboardingDialog {
                     activity.showMessage("已跳过新手引导，可随时在「关于」页重新查看")
                 }
                 onFinished(reason)
+                if (reason == OnboardingPolicy.REASON_PHONE_QUICK_INSTALL && !activity.isFinishing && !activity.isDestroyed) {
+                    onQuickInstallToCar?.invoke()
+                }
             }
             .create()
 

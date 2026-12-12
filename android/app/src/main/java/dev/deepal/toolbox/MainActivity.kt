@@ -52,6 +52,10 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.ambient.AmbientRhythmSettings
+import dev.deepal.toolbox.adb.DeviceRole
+import dev.deepal.toolbox.adb.DeviceRoleDetector
+import dev.deepal.toolbox.adb.QuickCarInstallDiagnostics
+import dev.deepal.toolbox.adb.QuickInstallSource
 import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
@@ -70,9 +74,11 @@ import dev.deepal.toolbox.tools.ForceLandscapePage
 import dev.deepal.toolbox.tools.HudLyricsPage
 import dev.deepal.toolbox.tools.SplitApkPage
 import dev.deepal.toolbox.ui.BadgeTone
+import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.ConditionalScrollView
 import dev.deepal.toolbox.ui.DisplayScalePolicy
+import dev.deepal.toolbox.ui.LocalAdbConfigDialog
 import dev.deepal.toolbox.ui.MotionPolicy
 import dev.deepal.toolbox.ui.OnboardingDialog
 import dev.deepal.toolbox.ui.OnboardingPolicy
@@ -82,9 +88,13 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.ToolboxMotion
 import dev.deepal.toolbox.ui.addPageHeader
+import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.card
+import dev.deepal.toolbox.ui.cardColumn
+import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
@@ -129,9 +139,9 @@ private data class ToolDefinition(
 private val TOOLS = listOf(
     ToolDefinition("split-apk", "修改 APK", "为应用加入分屏兼容或应用内 DPI 工具", R.drawable.ic_split, ::SplitApkPage),
     ToolDefinition("auto-scale", "应用自动缩放", "按应用设置缩放比例，打开时自动生效", R.drawable.ic_text_size, ::AutoScalePage),
-    ToolDefinition("force-landscape", "强制锁定横屏", "通过 Shizuku 为指定应用启用系统级横屏兼容，零后台常驻", R.drawable.ic_landscape, ::ForceLandscapePage),
+    ToolDefinition("force-landscape", "强制锁定横屏", "通过本机 ADB 为指定应用启用系统级横屏兼容，零后台常驻", R.drawable.ic_landscape, ::ForceLandscapePage),
     ToolDefinition("hud-lyrics", "媒体增强", "同步歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics, ::HudLyricsPage),
-    ToolDefinition("adb-install", "安装 APK", "支持本机 Shizuku、本机 ADB 或无线 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it) },
+    ToolDefinition("adb-install", "安装 APK", "支持本机 ADB、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it) },
     ToolDefinition("background-boot", "后台与开机", "保持后台运行，开机或唤醒后自动恢复功能", R.drawable.ic_background, ::BackgroundBootPage)
 )
 
@@ -346,10 +356,13 @@ class MainActivity : AppCompatActivity() {
 
     fun showOnboarding(manual: Boolean) {
         if (isFinishing || isDestroyed) return
-        OnboardingDialog.show(this, uiContext, scalePercent, manual) { _ ->
+        OnboardingDialog.show(this, uiContext, scalePercent, manual,
+            showPhoneQuickInstall = isPhoneQuickInstallEligible(),
+            onQuickInstallToCar = { openQuickInstallToCar(QuickInstallSource.ONBOARDING) }
+        ) { reason ->
             if (!manual && deferredStartupUpdate) {
                 deferredStartupUpdate = false
-                if (!isFinishing && !isDestroyed) {
+                if (reason != OnboardingPolicy.REASON_PHONE_QUICK_INSTALL && !isFinishing && !isDestroyed) {
                     lifecycleScope.launch {
                         checkSilentUpdate()
                     }
@@ -398,6 +411,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        LocalAdbConfigDialog.dismissIfShowing()
         OnboardingDialog.dismissIfShowing()
         cancelSidebarAnimation()
         cancelThemeTransition()
@@ -1467,6 +1481,23 @@ class MainActivity : AppCompatActivity() {
             setPadding(uiContext.dp(24f), uiContext.dp(18f), uiContext.dp(24f), uiContext.dp(20f))
         }
         uiContext.addPageHeader(column, "工具箱", "为深蓝 L06 车机打造的实用工具集。")
+        if (isPhoneQuickInstallEligible()) {
+            val quickCard = uiContext.cardColumn().apply {
+                val padding = uiContext.dp(20f)
+                setPadding(padding, padding, padding, padding)
+            }
+            uiContext.addCardHeader(quickCard, "一键安装到深蓝 L06 车机",
+                uiContext.statusBadge("手机快捷安装", BadgeTone.ACTIVE), titleAppearance = TextStyles.TitleMedium)
+            uiContext.addCardInset(quickCard, uiContext.text(
+                "车机连同一 Wi-Fi 或手机热点，离线推送当前版本（v${BuildConfig.VERSION_NAME}）并在车机自动打开。",
+                TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
+            uiContext.addCardInset(quickCard, uiContext.button("一键安装到车机", style = ButtonStyle.FILLED) {
+                openQuickInstallToCar(QuickInstallSource.HOME_CARD)
+            })
+            column.addView(uiContext.card(quickCard, CardStyle.TONAL),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            uiContext.addSpace(column, 16)
+        }
         val snapshot = ToolboxPreferences.readSnapshot(this)
         if (wideLayout) {
             TOOLS.chunked(2).forEachIndexed { rowIndex, pair ->
@@ -1571,6 +1602,21 @@ class MainActivity : AppCompatActivity() {
             }
             else -> null
         }
+
+    private fun isPhoneQuickInstallEligible(): Boolean = DeviceRoleDetector.detect(this) == DeviceRole.PHONE_OR_OTHER
+
+    fun openQuickInstallToCar(source: QuickInstallSource) {
+        if (!canLeaveTool()) return
+        val next = AdbInstallPage(this, quickCarInstallSource = source)
+        toolPage?.dispose()
+        toolPage = next
+        currentToolId = "adb-install"
+        toolTitle = "安装 APK"
+        showingAbout = false
+        ToolboxDiagnostics.event("quick_car_install", "start", DiagnosticResult.START,
+            QuickCarInstallDiagnostics.formatDetail("start", source = source))
+        renderTool(animate = true)
+    }
 
     private fun openTool(tool: ToolDefinition) {
         if (currentToolId == tool.id) {

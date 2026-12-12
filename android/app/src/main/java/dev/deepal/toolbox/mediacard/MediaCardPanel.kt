@@ -86,22 +86,50 @@ class MediaCardPanel(
 
     val view: View = buildCard()
 
+    private var presentCheckInFlight: String? = null
+    private var lastVerifiedMissingPackage: String? = null
+
     fun refresh() {
         if (disposed) return
         state = MediaCardSettings.state(appContext)
-        if (state.installedPackage.isNotBlank() && !bridgePresent(state.installedPackage)) {
-            MediaCardSettings.clearInstalled(appContext)
-            MediaCardSettings.writeError(appContext, "卡片来源已不在本机，请重新安装。")
-            logAction(
-                "mediacard",
-                "installed_missing",
-                "已安装的卡片来源不在本机，清理状态",
-                DiagnosticResult.FAILURE
-            )
-            state = MediaCardSettings.state(appContext)
-            options = computeOptions()
+        val installedPkg = state.installedPackage
+        if (installedPkg.isNotBlank()) {
+            if (MediaCardSlots.visibleInstalled(appContext, installedPkg)) {
+                lastVerifiedMissingPackage = null
+            } else {
+                verifyInstalledAsync(installedPkg)
+            }
         }
         render()
+    }
+
+    private fun verifyInstalledAsync(packageName: String) {
+        if (presentCheckInFlight == packageName || lastVerifiedMissingPackage == packageName) return
+        presentCheckInFlight = packageName
+        scope.launch {
+            val present = withContext(Dispatchers.IO) {
+                MediaCardSlots.isInstalled(appContext, packageName)
+            }
+            if (presentCheckInFlight == packageName) presentCheckInFlight = null
+            if (disposed) return@launch
+            val latest = MediaCardSettings.state(appContext)
+            if (latest.installedPackage == packageName && !present) {
+                lastVerifiedMissingPackage = packageName
+                MediaCardSettings.clearInstalled(appContext)
+                MediaCardSettings.writeError(appContext, "卡片来源已不在本机，请重新安装。")
+                logAction(
+                    "mediacard",
+                    "installed_missing",
+                    "已安装的卡片来源不在本机，清理状态",
+                    DiagnosticResult.FAILURE
+                )
+                state = MediaCardSettings.state(appContext)
+                options = computeOptions()
+                render()
+            } else if (present) {
+                lastVerifiedMissingPackage = null
+            }
+        }
     }
 
     fun dispose() {
@@ -343,7 +371,7 @@ class MediaCardPanel(
         return runCatching { appContext.packageManager.getLaunchIntentForPackage(target) }.getOrNull() == null
     }
 
-    /** 已装来源是否真的在本机：PackageManager 看得见就不起 shell 进程，看不见再用 `pm path` 复核。 */
+    /** 已装来源是否可见：用于主线程零阻塞判断，不可见时走异步 shell 复核。 */
     private fun bridgePresent(packageName: String): Boolean =
         MediaCardSlots.visibleInstalled(appContext, packageName) ||
             MediaCardSlots.isInstalled(appContext, packageName)
@@ -526,12 +554,12 @@ class MediaCardPanel(
                     logAction(
                         "mediacard",
                         "uninstall",
-                        "没有可用 Shizuku，已打开应用详情页手动卸载=$target",
+                        "本机 ADB 不可用，已打开应用详情页手动卸载=$target",
                         DiagnosticResult.START
                     )
                     openAppDetails(target)
                     host.showMessage(
-                        "没有可用的 Shizuku，请在系统应用详情页卸载 ${MediaCardSlots.displayName(target)}，返回后自动刷新。"
+                        "本机 ADB 不可用，请在系统应用详情页卸载 ${MediaCardSlots.displayName(target)}，返回后自动刷新。"
                     )
                 }
             }.onFailure { error ->

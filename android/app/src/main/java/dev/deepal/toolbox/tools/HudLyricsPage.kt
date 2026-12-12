@@ -28,6 +28,7 @@ import dev.deepal.toolbox.ui.PageRefreshSnapshot
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
+import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
 import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addListRow
@@ -376,6 +377,8 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     /** 支持窗格：运行状态、正在播放、错误提示与匹配说明（无卡中卡）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
+        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
+        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
         statusChip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
         val main = context.addSupportingSection(supporting, "运行状态", statusChip)
         context.addSpace(main, 8)
@@ -452,7 +455,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 "若遇到切歌进度滞后，或车机导航、语音短暂抢占后 HUD 歌词停滞不动，可点击「正在播放」里的「刷新」一键重连 HUD 焦点并重搜歌词（弱网时自动保留已有歌词）。",
                 "切歌或正在匹配歌词期间，HUD 不显示占位内容；匹配成功后立即同步显示。",
                 "检测到车机定制 QQ 音乐或蓝牙音乐播放时，工具箱会自动避让，避免与车机原生 HUD 显示冲突。",
-                "开启「桌面灵动岛」后（免 Shizuku 与桥接），会在第三方音乐播放时于顶栏展示歌名（推荐）或实时歌词，点击直达对应播放器；受车机系统底座限制，实时歌词每次换句会伴随弹跳动效且收起态约显示 3～5 字；通话、蓝牙音乐及原车 QQ 音乐时自动避让，暂停即收起。",
+                "开启「桌面灵动岛」后（免安装桥），会在第三方音乐播放时于顶栏展示歌名（推荐）或实时歌词，点击直达对应播放器；受车机系统底座限制，实时歌词每次换句会伴随弹跳动效且收起态约显示 3～5 字；通话、蓝牙音乐及原车 QQ 音乐时自动避让，暂停即收起。",
                 "开启「氛围灯音乐律动」后，默认随音量快起快收闪烁、相近色平滑流光，无音源或暂停时自动温和呼吸兜底，通话或原车 QQ 音乐（未开接管）时自动避让并恢复原车灯效。"
             )
         )

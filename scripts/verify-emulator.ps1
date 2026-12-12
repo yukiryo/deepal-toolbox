@@ -538,7 +538,7 @@ if ($script:LogScan) {
 [void]$lines.Add('')
 [void]$lines.Add('- **精确闹钟限制**：Android 15 会给应用 `AlarmManager: ... lost permission to set exact alarms!`，会影响「后台与开机」类定时行为的结论，不能当成 L06 实车行为。')
 [void]$lines.Add('- **ARM 翻译层**：APK 带 arm64 native 库，在 x86_64 模拟器上经 `libhoudini` / `native_bridge` 转译运行；渲染与功能结论可用，性能与时序结论不可用。')
-[void]$lines.Add('- **覆盖范围**：本脚本只验证「装包 / 启动 / 车机规格 / 截图 / 无崩溃」五项，不代表 Shizuku 直接安装、ADB 远程配对、HUD DSI、开机恢复已通过。')
+[void]$lines.Add('- **覆盖范围**：本脚本只验证「装包 / 启动 / 车机规格 / 截图 / 无崩溃」五项，不代表本机 ADB 静默安装、ADB 远程配对、HUD DSI、开机恢复已通过。')
 [void]$lines.Add('- **实车未验**：模拟器通过不等于 L06 实车通过。')
 if ($script:LogScan) {
     [void]$lines.Add('')

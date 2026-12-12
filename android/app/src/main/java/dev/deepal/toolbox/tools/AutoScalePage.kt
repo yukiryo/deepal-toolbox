@@ -15,14 +15,17 @@ import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.autoscale.AutoScaleState
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import dev.deepal.toolbox.shizuku.ShizukuGateway
-import dev.deepal.toolbox.shizuku.ShizukuState
 import dev.deepal.toolbox.ui.AppEntry
 import dev.deepal.toolbox.ui.AppPickerDialog
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
+import dev.deepal.toolbox.ui.LocalAdbConfigDialog
+import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
+import dev.deepal.toolbox.ui.LabCoexistence
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -75,7 +78,6 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     private var settingsLoaded = false
     private var savedRules: List<AutoScaleRule> = emptyList()
     private var state = AutoScaleState(false, false, false, emptyList(), "正在读取状态。", false, false)
-    private var shizukuState = ShizukuState(false, false, false, -1, Build.VERSION.SDK_INT >= 34, "正在读取状态。")
     private var operationEpoch = 0L
     private var dialogGeneration = 0L
     private var activeDialog: AlertDialog? = null
@@ -85,7 +87,8 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     private val ruleButtons = mutableListOf<MaterialButton>()
     private val ruleSliders = mutableListOf<ScaleSlider>()
 
-    private lateinit var authorize: MaterialButton
+    private lateinit var reconnectBtn: MaterialButton
+    private lateinit var configAdbBtn: MaterialButton
     private lateinit var addApp: MaterialButton
     private lateinit var enable: MaterialButton
     private lateinit var disable: MaterialButton
@@ -109,12 +112,12 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         if (disposed) return
         closeDialog()
         val context = activity.uiContext
-        // 修正版 M3 两窗格：主窗格放应用列表（无卡中卡），支持窗格固定 360dp 满高承接 Shizuku 状态与操作。
+        // 修正版 M3 两窗格：主窗格放应用列表（无卡中卡），支持窗格固定 360dp 满高承接本机 ADB 与监测服务状态。
         // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
             title = "应用自动缩放",
-            subtitle = "为多个应用分别设置 25%–200% 缩放比例，进入前台时自动生效，离开自动恢复（需 Shizuku）。",
+            subtitle = "为多个应用分别设置 25%–200% 缩放比例，进入前台时自动生效，离开自动恢复（通过所选执行方式连接独立监测服务）。",
             focusContent = { focus -> buildApplicationsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -135,21 +138,29 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         context.addCardInset(applications, addApp)
     }
 
-    /** 支持窗格：Shizuku 状态与缩放控制操作（无嵌套卡片）。 */
+    /** 支持窗格：本机 ADB 与独立监测服务状态、缩放控制操作（无嵌套卡片）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
+        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
+        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
         statusChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
-        val shizukuSec = context.addSupportingSection(supporting, "Shizuku 状态", statusChip)
-        context.addSpace(shizukuSec, 12)
+        val serviceSec = context.addSupportingSection(supporting, "所选执行方式与监测服务", statusChip)
+        context.addSpace(serviceSec, 12)
         stateText = context.text("正在读取状态。", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setTextIsSelectable(true)
         }
-        shizukuSec.addView(stateText)
-        context.addSpace(shizukuSec, 12)
-        authorize = context.button("授权 Shizuku", style = ButtonStyle.TONAL) { authorizeShizuku() }
-        shizukuSec.addView(
-            authorize,
+        serviceSec.addView(stateText)
+        context.addSpace(serviceSec, 12)
+        reconnectBtn = context.button("重新连接监测服务", style = ButtonStyle.TONAL) { reconnectDaemon() }
+        serviceSec.addView(
+            reconnectBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        context.addSpace(serviceSec, 8)
+        configAdbBtn = context.button("配置本机 ADB", style = ButtonStyle.OUTLINED) { openLocalAdbConfig() }
+        serviceSec.addView(
+            configAdbBtn,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
@@ -180,7 +191,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         )
         context.addSpace(actionSec, 10)
         componentHint = context.text(
-            "停用会恢复窗口并保留应用列表。调整的是应用任务窗口，系统显示密度保持不变。Shizuku 中断时可能需要重新连接后恢复。",
+            "停用会恢复窗口并保留应用列表。调整的是应用任务窗口，系统显示密度保持不变。本机 ADB 中断时可能需要重新连接后恢复。",
             TextStyles.BodyMedium
         )
         actionSec.addView(componentHint)
@@ -388,14 +399,13 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                     if (!pruned && !disposed && !isBusy && requestedEpoch == operationEpoch) {
                         val snapshot = withContext(Dispatchers.IO) {
                             runCatching {
-                                AutoScaleController.state(activity.applicationContext) to
-                                    ShizukuGateway.state(activity.applicationContext)
+                                AutoScaleController.state(activity.applicationContext)
                             }
                         }
                         snapshot.fold(
-                            onSuccess = { (nextState, nextShizuku) ->
+                            onSuccess = { nextState ->
                                 if (!disposed && !isBusy && requestedEpoch == operationEpoch) {
-                                    applyState(nextState, nextShizuku)
+                                    applyState(nextState)
                                 }
                             },
                             onFailure = { error ->
@@ -409,9 +419,8 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         }
     }
 
-    private fun applyState(nextState: AutoScaleState, nextShizuku: ShizukuState) {
+    private fun applyState(nextState: AutoScaleState) {
         state = nextState
-        shizukuState = nextShizuku
         receivedState = true
         if (activeSliderDrags == 0 && nextState.hasSettings && (!settingsLoaded || savedRules != nextState.rules)) {
             settingsLoaded = true
@@ -422,11 +431,28 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         updateControls()
     }
 
-    private fun authorizeShizuku() {
-        runOperation("授权 Shizuku", "permission") {
+    private fun reconnectDaemon() {
+        runOperation("重新连接监测服务", "reconnect") {
             requirePlatform()
-            AutoScaleController.requestPermission(activity)
+            withContext(Dispatchers.IO) {
+                AutoScaleController.reconnect(activity.applicationContext)
+            }
+            delay(300L)
             refreshStateAfterOperation()
+        }
+    }
+
+    private fun openLocalAdbConfig() {
+        LocalAdbConfigDialog.show(activity) { status ->
+            if (disposed) return@show
+            if (status.ready) {
+                AutoScaleController.reconnect(activity.applicationContext)
+            }
+            scope.launch {
+                if (!disposed && !isBusy) {
+                    refreshStateAfterOperation()
+                }
+            }
         }
     }
 
@@ -543,6 +569,11 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun enableAutoScale() {
+        if (disposed || isBusy) return
+        LabCoexistence.confirm(activity) { if (!disposed && !isBusy) enableConfirmedAutoScale() }
+    }
+
+    private fun enableConfirmedAutoScale() {
         logAction(MODULE, "enable", "点击启用自动缩放", DiagnosticResult.START)
         runOperation("启用自动缩放", "enable") {
             requirePlatform()
@@ -557,14 +588,8 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             if (!current.supported) {
                 throw IllegalStateException(current.status.ifBlank { "当前系统暂不支持安全调整应用窗口。" })
             }
-            if (!shizukuState.installed) {
-                throw IllegalStateException("请先安装并启动 Shizuku。")
-            }
-            if (!shizukuState.running) {
-                throw IllegalStateException("Shizuku 服务未启动，请先在 Shizuku 中启动服务。")
-            }
-            if (!shizukuState.granted) {
-                throw IllegalStateException("请先点击“授权 Shizuku”。")
+            if (!current.localAdbReady) {
+                throw IllegalStateException(current.localAdbMessage.ifBlank { "所选执行方式未就绪，请先检查该方式的启动或授权状态。" })
             }
             if (!setBootDesired(true)) {
                 throw IllegalStateException("自动缩放已请求启用，但开机恢复意图未能保存。请重试。")
@@ -576,7 +601,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             result.getOrThrow()
             refreshStateAfterOperation()
             if (!state.enabled) {
-                throw IllegalStateException("应用列表已保存，但自动缩放未启用。请查看 Shizuku 状态后重新启用。")
+                throw IllegalStateException("应用列表已保存，但自动缩放未启用。请查看所选执行方式与监测服务状态后重新启用。")
             }
             logAction(MODULE, "enable", "启用自动缩放", DiagnosticResult.SUCCESS)
         }
@@ -631,13 +656,13 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         logAction(MODULE, "prune_notice", "界面同步移除未安装应用：${removed.size} 个", DiagnosticResult.SUCCESS)
         val refreshed = withContext(Dispatchers.IO) {
             runCatching {
-                AutoScaleController.state(appContext) to ShizukuGateway.state(appContext)
+                AutoScaleController.state(appContext)
             }
         }
         if (disposed) return true
         refreshed.fold(
-            onSuccess = { (nextState, nextShizuku) ->
-                applyState(nextState, nextShizuku)
+            onSuccess = { nextState ->
+                applyState(nextState)
             },
             onFailure = { error ->
                 logResult(MODULE, "prune_notice", "读取清理后自动缩放状态", Result.failure<Unit>(error))
@@ -657,18 +682,17 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
 
     private suspend fun readCurrentState(): AutoScaleState {
         val next = withContext(Dispatchers.IO) {
-            AutoScaleController.state(activity.applicationContext) to
-                ShizukuGateway.state(activity.applicationContext)
+            AutoScaleController.state(activity.applicationContext)
         }
-        applyState(next.first, next.second)
-        return next.first
+        applyState(next)
+        return next
     }
 
     private suspend fun refreshStateAfterOperation() {
-        if (!disposed) applyState(
-            AutoScaleController.state(activity.applicationContext),
-            ShizukuGateway.state(activity.applicationContext)
-        )
+        val next = withContext(Dispatchers.IO) {
+            AutoScaleController.state(activity.applicationContext)
+        }
+        if (!disposed) applyState(next)
     }
 
     private fun setBootDesired(desired: Boolean): Boolean =
@@ -731,10 +755,11 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun updateControls() {
-        if (disposed || !::authorize.isInitialized) return
+        if (disposed || !::reconnectBtn.isInitialized) return
         val available = !isBusy && activeDialog == null
-        authorize.isEnabled = available && platformSupported &&
-            (!shizukuState.granted || !shizukuState.running || !state.capabilityAvailable)
+        reconnectBtn.isEnabled = available && platformSupported && !state.capabilityAvailable
+        configAdbBtn.isEnabled = available && platformSupported
+        configAdbBtn.visibility = if (PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB) View.VISIBLE else View.GONE
         addApp.isEnabled = available && platformSupported && settingsLoaded
         ruleButtons.forEach { it.isEnabled = available && platformSupported && settingsLoaded }
         ruleSliders.forEach { it.isEnabled = available && platformSupported && settingsLoaded }
@@ -749,19 +774,15 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         disable.text = if (desired && !state.enabled) "停用并清除开机恢复" else "停用并恢复"
         restore.isEnabled = available && platformSupported
         restore.setVisibilityAnimated(state.pendingRestore && !state.active)
-        authorize.text = if (shizukuState.granted && shizukuState.running) {
-            if (state.capabilityAvailable) "Shizuku 已连接" else "重新连接监测服务"
-        } else {
-            "授权 Shizuku"
-        }
+        reconnectBtn.text = if (state.capabilityAvailable) "监测服务已连接" else "重新连接监测服务"
         when {
             !receivedState -> statusChip.updateBadge("检查中", BadgeTone.NEUTRAL)
             !platformSupported -> statusChip.updateBadge("不支持", BadgeTone.ERROR)
-            !shizukuState.running -> statusChip.updateBadge("未启动", BadgeTone.WARNING)
-            !shizukuState.granted -> statusChip.updateBadge("需授权", BadgeTone.WARNING)
+            !state.localAdbReady -> statusChip.updateBadge("未就绪", BadgeTone.WARNING)
             state.active -> statusChip.updateBadge("缩放中", BadgeTone.SUCCESS)
             state.enabled -> statusChip.updateBadge("已启用", BadgeTone.SUCCESS)
             state.capabilityAvailable -> statusChip.updateBadge("已连接", BadgeTone.ACTIVE)
+            state.error.isNotBlank() && state.status.contains("失败") -> statusChip.updateBadge("连接失败", BadgeTone.ERROR)
             else -> statusChip.updateBadge("连接中", BadgeTone.NEUTRAL)
         }
         componentHint.setVisibilityAnimated(platformSupported)
@@ -773,37 +794,44 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         return if (state.pendingRestore && !state.active &&
             !description.contains("等待恢复") && !description.contains("正在恢复")
         ) {
-            "$description\n仍有窗口等待恢复，请保持 Shizuku 可用。"
+            "$description\n仍有窗口等待恢复，请保持所选执行方式可用。"
         } else {
             description
         }
     }
 
     private fun describeStateCore(): String {
-        if (!receivedState) return "正在检查 Shizuku 和窗口缩放能力。"
+        val selectedBackend = PrivilegeRuntime.selected(activity.applicationContext)
+        if (!receivedState) return "正在检查${selectedBackend.label}与窗口缩放能力。"
         if (!platformSupported) return "此功能仅支持 Android 14 及以上系统，当前设备不可用。"
-        if (!shizukuState.installed) return "未检测到 Shizuku。请先安装并启动它。应用列表可先保存。"
-        if (!shizukuState.running) return "Shizuku 已安装，但服务未启动。应用列表可先保存。"
-        if (!shizukuState.granted) return "Shizuku 未授权。点击“授权 Shizuku”后请在系统窗口中允许。"
-        if (!state.capabilityAvailable) return state.status.ifBlank { "正在连接独立监测服务。" }
+        if (!state.localAdbReady) {
+            return state.localAdbMessage.ifBlank { "${selectedBackend.label}未就绪。请先检查所选方式的状态。" }
+        }
+        if (!state.capabilityAvailable) {
+            return if (state.error.isNotBlank()) {
+                "${state.status.ifBlank { "正在连接独立监测服务" }}\n${state.error}"
+            } else {
+                state.status.ifBlank { "正在通过${selectedBackend.label}连接独立监测服务。" }
+            }
+        }
         if (!state.supported) return state.status.ifBlank { "此系统暂不支持安全调整应用窗口。" }
         if (state.active) {
             return "正在缩放列表内应用：${savedRules.size} 个规则。离开该应用时会自动恢复。"
         }
         if (state.pendingRestore && !state.enabled) {
-            return "正在恢复之前应用的原始窗口配置，请保持 Shizuku 可用。"
+            return "正在恢复之前应用的原始窗口配置，请保持所选执行方式可用。"
         }
         if (state.enabled) {
             return "已启用 ${savedRules.size} 个应用的自动缩放。\n${state.status.ifBlank { "等待列表内应用进入前台。" }}"
         }
         if (settingsLoaded && bootDesired()) {
             return "自动缩放当前未运行，但已保存 ${savedRules.size} 个应用并设为下次开机自动恢复。\n" +
-                "可以连接 Shizuku 后点“立即恢复”，或点“停用并清除开机恢复”取消。"
+                "可在保持所选执行方式就绪后点“立即恢复”，或点“停用并清除开机恢复”取消。"
         }
         return if (settingsLoaded && savedRules.isNotEmpty()) {
             "已保存 ${savedRules.size} 个应用的独立比例。自动缩放未启用。"
         } else {
-            "Shizuku 已连接。添加应用并保存比例后，再启用自动缩放。"
+            "监测服务已连接。添加应用并保存比例后，再启用自动缩放。"
         }
     }
 

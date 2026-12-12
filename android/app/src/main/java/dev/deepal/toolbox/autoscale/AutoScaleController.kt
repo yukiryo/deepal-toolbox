@@ -1,6 +1,5 @@
 package dev.deepal.toolbox.autoscale
 
-import android.app.Activity
 import android.content.Context
 import android.os.Build
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
@@ -63,6 +62,10 @@ data class AutoScaleState(
     val status: String,
     val pendingRestore: Boolean,
     val capabilityAvailable: Boolean,
+    val localAdbReady: Boolean = false,
+    val localAdbTransport: String = "NONE",
+    val localAdbMessage: String = "",
+    val localAdbPort: Int = 5555,
     val error: String = "",
     val hasSettings: Boolean = true,
     val acknowledged: Boolean = false
@@ -238,7 +241,7 @@ object AutoScaleController {
         val next = applyRules(appContext, kept, enabled && kept.isNotEmpty())
         if (next.error.isNotBlank()) throw IllegalStateException(next.error)
         if (enabled && !next.enabled) {
-            throw IllegalStateException(next.status.ifBlank { "自动缩放未启用，请检查 Shizuku 后重试。" })
+            throw IllegalStateException(next.status.ifBlank { "自动缩放未启用，请检查执行方式状态后重试。" })
         }
         if (removed.isNotEmpty()) {
             if (kept.isEmpty()) {
@@ -266,12 +269,12 @@ object AutoScaleController {
         ToolboxDiagnostics.eventChain(MODULE, "restore", "停用并恢复失败", error)
     }
 
-    fun requestPermission(activity: Activity) {
+    fun reconnect(context: Context) {
         runCatching {
-            AutoScaleBridge.requestPermission(activity)
-            ToolboxDiagnostics.event(MODULE, "permission", DiagnosticResult.SUCCESS, "已请求 Shizuku 授权或重连")
+            AutoScaleBridge.requestReconnect(context)
+            ToolboxDiagnostics.event(MODULE, "reconnect", DiagnosticResult.SUCCESS, "已发起本机 ADB 检测与监测服务重连")
         }.onFailure { error ->
-            ToolboxDiagnostics.eventChain(MODULE, "permission", "请求 Shizuku 授权失败", error)
+            ToolboxDiagnostics.eventChain(MODULE, "reconnect", "发起监测服务重连失败", error)
         }
     }
 
@@ -305,6 +308,10 @@ object AutoScaleController {
             status = json.optString("status"),
             pendingRestore = json.optBoolean("pendingRestore", true),
             capabilityAvailable = json.optBoolean("connected", false),
+            localAdbReady = json.optBoolean("localAdbReady", false),
+            localAdbTransport = json.optString("localAdbTransport", "NONE"),
+            localAdbMessage = json.optString("localAdbMessage", ""),
+            localAdbPort = json.optInt("localAdbPort", 5555),
             error = json.optString("error"),
             hasSettings = json.has("rules") || json.has("packageName"),
             acknowledged = json.optBoolean("acknowledged", false)

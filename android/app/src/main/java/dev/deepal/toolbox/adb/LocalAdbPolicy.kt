@@ -1,7 +1,32 @@
 package dev.deepal.toolbox.adb
 
+import kotlinx.coroutines.CancellationException
 import java.net.Inet4Address
 import java.net.Inet6Address
+
+enum class LocalAdbTransportKind(val label: String) {
+    NONE("未连接"),
+    DIRECT_5555("直连端口"),
+    WIRELESS_DEBUG("本机无线调试")
+}
+
+data class LocalAdbStatus(
+    val ready: Boolean,
+    val transport: LocalAdbTransportKind,
+    val directPort: Int,
+    val matchedChannel: String? = null,
+    val wirelessPort: Int? = null,
+    val wirelessConfigured: Boolean = false,
+    val message: String
+)
+
+data class LocalShellResult(
+    val exitCode: Int,
+    val stdout: String,
+    val stderr: String = "",
+    val timedOut: Boolean = false,
+    val transport: LocalAdbTransportKind = LocalAdbTransportKind.NONE
+)
 
 data class LocalAdbCandidate(
     val host: String,
@@ -217,5 +242,103 @@ object LocalAdbPolicy {
                 append(" error_type=").append(errToken)
             }
         }
+    }
+
+    fun isOwnHostAddress(host: String?, networks: List<AdbLanNetwork>): Boolean {
+        val clean = host?.trim()?.removeSurrounding("[", "]")?.substringBefore('%').orEmpty()
+        if (clean.isEmpty()) return false
+        val parsed = AdbIpLiteralParser.parseNumeric(clean) ?: return false
+        if (parsed.isLoopbackAddress) return true
+        val parsedBytes = parsed.address
+        return networks.any { net ->
+            net.addresses.any { local ->
+                val localAddr = AdbIpLiteralParser.parseNumeric(local.host.substringBefore('%'))
+                localAddr != null && localAddr.address.contentEquals(parsedBytes)
+            }
+        }
+    }
+
+    fun formatSocketAddress(host: String, port: Int): String {
+        val clean = host.trim().removeSurrounding("[", "]")
+        return if (':' in clean) "[$clean]:$port" else "$clean:$port"
+    }
+
+    fun buildMarkedShellCommand(shellCommand: String, startMarker: String, endMarker: String): String {
+        val cleanCommand = shellCommand.trim()
+        require(cleanCommand.isNotEmpty()) { "shell 命令不能为空" }
+        val (startHead, startTail) = splitMarker(startMarker)
+        val (endHead, endTail) = splitMarker(endMarker)
+        return "printf '\\n%s%s\\n' '$startHead' '$startTail'; " +
+            "$cleanCommand; __dt_rc=\$?; " +
+            "printf '\\n%s%s:%d\\n' '$endHead' '$endTail' \"\$__dt_rc\"\n"
+    }
+
+    private fun splitMarker(marker: String): Pair<String, String> {
+        if (marker.length <= 2) return marker to ""
+        val pivot = marker.length / 2
+        return marker.substring(0, pivot) to marker.substring(pivot)
+    }
+
+    fun parseMarkedShellOutput(raw: String, startMarker: String, endMarker: String): Pair<Int, String>? {
+        val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        var capturing = false
+        val collected = StringBuilder()
+        for (line in lines) {
+            if (!capturing) {
+                if (line == startMarker) {
+                    capturing = true
+                }
+                continue
+            }
+            if (line.startsWith("$endMarker:")) {
+                val codeText = line.substring(endMarker.length + 1).trim()
+                val exitCode = codeText.toIntOrNull() ?: return null
+                return exitCode to collected.toString().trimEnd('\n')
+            }
+            if (collected.isNotEmpty()) collected.append('\n')
+            collected.append(line)
+        }
+        return null
+    }
+
+    fun formatStatusSummary(
+        ready: Boolean,
+        transport: LocalAdbTransportKind,
+        directPort: Int,
+        matchedChannel: String?,
+        wirelessPort: Int?,
+        wirelessConfigured: Boolean
+    ): String = when {
+        ready && transport == LocalAdbTransportKind.DIRECT_5555 ->
+            "本机 ADB 已就绪（直连端口 $directPort，${channelLabel(matchedChannel)}）"
+        ready && transport == LocalAdbTransportKind.WIRELESS_DEBUG ->
+            "本机 ADB 已就绪（本机无线调试${wirelessPort?.let { "端口 $it" }.orEmpty()}）"
+        wirelessConfigured ->
+            "未检测到本机 ADB（已查直连端口 $directPort 与本机无线调试，请确认无线调试已开启）"
+        else ->
+            "未检测到本机 ADB（默认直连端口 $directPort，可检查调试状态或配置本机无线调试）"
+    }
+
+    fun isLikelyShellPrompt(text: String): Boolean {
+        if (text.isBlank() || AdbPasswordPrompt.isPrompt(text)) return false
+        val lastLine = text.lineSequence().map { it.trimEnd() }.lastOrNull { it.isNotBlank() } ?: return false
+        val trimmed = lastLine.trim()
+        return (trimmed.endsWith("$") || trimmed.endsWith("#")) && trimmed.length <= 120
+    }
+
+    fun shouldFallbackDirectToWireless(
+        directEstablished: Boolean,
+        wirelessEnabled: Boolean,
+        error: Throwable
+    ): Boolean {
+        if (directEstablished || !wirelessEnabled) return false
+        if (error is CancellationException) return false
+        if (error is AdbVerificationRequiredException ||
+            error is AdbVerificationRejectedException ||
+            error is LocalAdbPackageRejectedException
+        ) {
+            return false
+        }
+        return true
     }
 }

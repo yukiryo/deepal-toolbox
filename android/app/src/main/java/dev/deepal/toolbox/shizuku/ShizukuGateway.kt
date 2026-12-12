@@ -1,11 +1,11 @@
 package dev.deepal.toolbox.shizuku
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
-import dev.deepal.toolbox.prefs.ToolboxPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -23,17 +23,30 @@ data class ShizukuState(
     val preV11: Boolean = false
 )
 
+/**
+ * Shizuku 后端基础能力：安装/运行/授权状态检查与授权申请。
+ * 自动缩放、横屏与安装业务路由由后续任务基于统一后端适配器实现，不在本类展开。
+ */
 object ShizukuGateway {
+    const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+
     private const val PERMISSION_REQUEST = 6104
     private const val DEFAULT_PERMISSION_TIMEOUT_MS = 20_000L
     private val permissionRequestCounter = AtomicInteger(6105)
     @Volatile
     private var lastSignature = ""
 
+    fun launchIntent(context: Context): Intent? = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun open(context: Context): Result<Unit> = runCatching {
+        context.startActivity(launchIntent(context) ?: throw IllegalStateException("尚未安装 Shizuku"))
+    }.onFailure { ToolboxDiagnostics.eventChain("shizuku", "open", "无法打开 Shizuku", it) }
+
     fun state(context: Context): ShizukuState {
         ToolboxDiagnostics.initialize(context.applicationContext)
         val installed = runCatching {
-            context.packageManager.getApplicationInfo(ToolboxPreferences.SHIZUKU_PACKAGE, 0)
+            context.packageManager.getApplicationInfo(SHIZUKU_PACKAGE, 0)
             true
         }.getOrDefault(false)
         val running = try {

@@ -31,6 +31,7 @@ import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.ExpandableOptionView
+import dev.deepal.toolbox.ui.PrivilegeBackendChoicePanel
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
@@ -66,6 +67,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AboutPage(private val activity: MainActivity) : ToolPage {
     override var isBusy: Boolean = false
@@ -105,6 +107,8 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
     /** 主窗格：版本更新与 GitHub 仓库配置。 */
     private fun buildUpdatePane(focus: LinearLayout, versionName: String) {
         val context = activity.uiContext
+        val backendCard = context.addPaneCard(focus, "执行方式")
+        context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
         val updateCard = context.addPaneCard(focus, "版本更新与 GitHub 仓库")
         context.addCardInset(
             updateCard,
@@ -147,44 +151,6 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             }
         }
         context.addCardInset(updateCard, proxyOptionView!!)
-
-        context.addListRow(
-            column = updateCard,
-            title = "更新安装方式",
-            subtitle = "无 Shizuku 权限时可自动回退本机 ADB（车机默认 5555 端口）"
-        )
-        val installModeItems = listOf(
-            "自动（Shizuku 优先，自动回退本机 ADB）",
-            "始终使用本机 ADB"
-        )
-        val installModeOption = ExpandableOptionView(context)
-        fun syncInstallModeView() {
-            val isLocalAdbOnly = UpdatePreferences.getInstallMode(activity) == UpdatePreferences.INSTALL_MODE_LOCAL_ADB
-            installModeOption.setHeaderText(
-                if (isLocalAdbOnly) "当前方式：始终使用本机 ADB" else "当前方式：自动（Shizuku 优先，自动回退 ADB）"
-            )
-            installModeOption.setSelectedIndex(if (isLocalAdbOnly) 1 else 0)
-        }
-        installModeOption.setItems(
-            installModeItems,
-            if (UpdatePreferences.getInstallMode(activity) == UpdatePreferences.INSTALL_MODE_LOCAL_ADB) 1 else 0
-        ) { index ->
-            val mode = if (index == 1) {
-                UpdatePreferences.INSTALL_MODE_LOCAL_ADB
-            } else {
-                UpdatePreferences.INSTALL_MODE_AUTO
-            }
-            UpdatePreferences.setInstallMode(activity, mode)
-            syncInstallModeView()
-            logAction(
-                "update",
-                "install_mode",
-                "切换更新安装方式=${if (index == 1) "始终本机ADB" else "自动回退ADB"}",
-                DiagnosticResult.SUCCESS
-            )
-        }
-        syncInstallModeView()
-        context.addCardInset(updateCard, installModeOption)
 
         val startupSwitch = MaterialSwitch(context).apply {
             isChecked = UpdatePreferences.isCheckOnStartup(activity)
@@ -409,7 +375,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         val guideSection = context.addSupportingSection(supporting, "新手引导")
         context.addSpace(guideSection, 6)
         guideSection.addView(
-            context.text("快速回顾 6 大工具说明与 Shizuku 等常用环境权限状态。", TextStyles.BodyMedium)
+            context.text("快速回顾 6 大工具说明与系统操作执行方式等常用环境状态。", TextStyles.BodyMedium)
         )
         context.addSpace(guideSection, 12)
         val replayOnboardingButton = context.button("重新查看新手引导", style = ButtonStyle.TONAL) {

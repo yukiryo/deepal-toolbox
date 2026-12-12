@@ -12,6 +12,7 @@ import android.os.SystemClock
 import dev.deepal.toolbox.ambient.AmbientRhythmService
 import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.autoscale.AutoScaleController
+import dev.deepal.toolbox.autoscale.AutoScaleFreeze
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
@@ -23,6 +24,13 @@ import dev.deepal.toolbox.landscape.LandscapeCompatController
 import dev.deepal.toolbox.mediacard.MediaCardService
 import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.ToolboxPreferences
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
+import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeBootPolicy
+import dev.deepal.toolbox.privilege.PrivilegeOperationGate
+import dev.deepal.toolbox.privilege.PrivilegeOperationState
+import dev.deepal.toolbox.privilege.PrivilegeBusyException
+import dev.deepal.toolbox.shizuku.ShizukuGateway
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,8 +45,7 @@ class BootRestoreService : Service() {
         private const val NOTIFICATION_ID = 4301
         private const val RESTORE_DELAY_MS = 1_500L
         private const val UNLOCK_POLL_MS = 1_500L
-        private const val SHIZUKU_RETRY_MS = 3_000L
-        private const val SHIZUKU_WAIT_LIMIT_MS = 5 * 60_000L
+        private const val BACKEND_RETRY_MS = PrivilegeBootPolicy.RETRY_MS
 
         @Volatile
         var isRunning: Boolean = false
@@ -69,12 +76,13 @@ class BootRestoreService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var restoreRunnable: Runnable? = null
-    private var shizukuWaitRunnable: Runnable? = null
+    private var backendWaitRunnable: Runnable? = null
     private var landscapeReconcileJob: Job? = null
-    private var shizukuWaitStarted = 0L
+    private var backendWaitStarted = 0L
     private var autoScaleWaitSignature = ""
     private var autoScaleReapplyAttempts = 0
     private var autoScaleDone = false
+    private var autoScaleFrozenLogged = false
     private var landscapeDone = false
     private var landscapeInFlight = false
     private var landscapeLastMessage = ""
@@ -114,7 +122,12 @@ class BootRestoreService : Service() {
                 target = BootRestoreService::class.java,
                 notificationId = NOTIFICATION_ID,
                 stopLabel = "停止本次等待",
-                extraAction = if (unlocked) buildShizukuAction() else null
+                extraAction = if (PrivilegeRuntime.selected(this) == PrivilegeBackend.SHIZUKU) {
+                ShizukuGateway.launchIntent(this)?.let { intent ->
+                    "打开 Shizuku" to PendingIntent.getActivity(this, NOTIFICATION_ID + 2, intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                }
+            } else null
             )
             ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
             isRunning = true
@@ -157,7 +170,8 @@ class BootRestoreService : Service() {
     }
 
     private fun restore(signal: String, startId: Int) {
-        cancelShizukuWait()
+        if (!PrivilegeRuntime.initialize(this)) { finish(startId); return }
+        cancelBackendWait()
         val results = mutableListOf<String>()
         var needAutoScaleWait = false
         var needLandscapeWait = false
@@ -187,9 +201,9 @@ class BootRestoreService : Service() {
             } else if (landscapeNeedsWork) {
                 needLandscapeWait = true
                 results += if (snapshot.landscapePendingResetCount > 0 && !snapshot.landscapeEnabled) {
-                    "强制横屏=待精准还原，等待 Shizuku"
+                    "强制横屏=待精准还原，等待所选执行方式"
                 } else {
-                    "强制横屏=等待 Shizuku 校对"
+                    "强制横屏=等待所选执行方式 校对"
                 }
             }
             if (snapshot.bootAutoScaleDesired) {
@@ -201,7 +215,7 @@ class BootRestoreService : Service() {
                     val saved = ToolboxPreferences.writeAutoScaleRules(this, rules, true)
                     if (saved) {
                         AutoScaleController.bootRetry(this)
-                        results += "自动缩放=已写入启用意图，等待 Shizuku"
+                        results += "自动缩放=已写入启用意图，等待所选执行方式"
                         needAutoScaleWait = true
                     } else {
                         results += "自动缩放=启用意图写入失败"
@@ -277,17 +291,17 @@ class BootRestoreService : Service() {
                     )
                 }
             }
-            val waitingShizuku = needAutoScaleWait || needLandscapeWait
+            val waitingBackend = needAutoScaleWait || needLandscapeWait
             val summary = results.joinToString("；").ifEmpty { "无已开启功能" }
             ToolboxPreferences.recordLiveStatus(
                 this,
-                if (waitingShizuku) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
+                if (waitingBackend) "开机恢复进行中：$summary" else "开机恢复完成：$summary"
             )
             ToolboxPreferences.boot(this).edit().putString("lastReport", summary).apply()
-            ToolboxPreferences.recordBootStage(this, if (waitingShizuku) "shizuku_waiting" else "restore_completed")
+            ToolboxPreferences.recordBootStage(this, if (waitingBackend) "backend_waiting" else "restore_completed")
             ToolboxDiagnostics.event(
                 "boot-start",
-                if (waitingShizuku) "restore_waiting_shizuku" else "restore_completed",
+                if (waitingBackend) "restore_waiting_backend" else "restore_completed",
                 DiagnosticResult.SUCCESS,
                 "信号=$signal；未启动界面；$summary"
             )
@@ -298,20 +312,20 @@ class BootRestoreService : Service() {
             return
         }
         if (needAutoScaleWait || needLandscapeWait) {
-            startShizukuWait(signal, startId, needAutoScaleWait, needLandscapeWait)
+            startBackendWait(signal, startId, needAutoScaleWait, needLandscapeWait)
         } else {
             finish(startId)
         }
     }
 
-    private fun startShizukuWait(
+    private fun startBackendWait(
         signal: String,
         startId: Int,
         needAutoScale: Boolean,
         needLandscape: Boolean
     ) {
-        cancelShizukuWait()
-        shizukuWaitStarted = SystemClock.elapsedRealtime()
+        cancelBackendWait()
+        backendWaitStarted = SystemClock.elapsedRealtime()
         autoScaleWaitSignature = ""
         autoScaleReapplyAttempts = 0
         autoScaleDone = !needAutoScale
@@ -321,23 +335,37 @@ class BootRestoreService : Service() {
         val runnable = object : Runnable {
             override fun run() {
                 if (!ToolboxPreferences.shouldStartThisBoot(this@BootRestoreService)) {
-                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机 Shizuku 等待已停止。")
+                    ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机所选执行方式 等待已停止。")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "shizuku_wait_cancelled",
+                        "backend_wait_cancelled",
                         DiagnosticResult.SUCCESS,
                         "用户关闭开机自启或停止本次等待"
                     )
                     finish(startId)
                     return
                 }
-                val elapsed = SystemClock.elapsedRealtime() - shizukuWaitStarted
+                val elapsed = SystemClock.elapsedRealtime() - backendWaitStarted
                 var autoStatusText = ""
 
                 if (!autoScaleDone) {
-                    if (!ToolboxPreferences.autoScaleBootDesired(this@BootRestoreService)) {
+                    if (AutoScaleFreeze.frozen(this@BootRestoreService)) {
+                        dev.deepal.toolbox.autoscale.AutoScaleBridge.retryRecovery(this@BootRestoreService)
+                        // 切换/恢复屏障期间不重拉旧后端，也不计为完成；门禁释放后按新后端继续。
+                        autoStatusText = "执行方式切换或恢复中，自动缩放暂停"
+                        if (!autoScaleFrozenLogged) {
+                            autoScaleFrozenLogged = true
+                            ToolboxDiagnostics.event(
+                                "boot-start",
+                                "autoscale_frozen",
+                                DiagnosticResult.START,
+                                "切换或恢复屏障期间暂停自动缩放重试"
+                            )
+                        }
+                    } else if (!ToolboxPreferences.autoScaleBootDesired(this@BootRestoreService)) {
                         autoScaleDone = true
                     } else {
+                        autoScaleFrozenLogged = false
                         val state = AutoScaleController.state(this@BootRestoreService)
                         autoStatusText = state.status
                         val signature = "连接=${state.capabilityAvailable} 启用=${state.enabled} " +
@@ -379,15 +407,20 @@ class BootRestoreService : Service() {
                     }
                 }
 
-                if (!landscapeDone && !landscapeInFlight) {
+                if (!landscapeDone && !landscapeInFlight && PrivilegeOperationGate.process.state == PrivilegeOperationState.IDLE) {
                     landscapeInFlight = true
                     landscapeReconcileJob = serviceScope.launch {
+                        val session = PrivilegeOperationGate.process.session
                         val res = runCatching { LandscapeCompatController.bootReconcile(this@BootRestoreService) }
                             .getOrElse { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
                                 ToolboxDiagnostics.eventChain("boot-start", "landscape_reconcile", "开机横屏校对异常", err)
-                                dev.deepal.toolbox.landscape.BootReconcileResult(BootReconcileOutcome.FAILED, "校对异常")
+                                dev.deepal.toolbox.landscape.BootReconcileResult(
+                                    if (err is PrivilegeBusyException) BootReconcileOutcome.WAITING_BACKEND else BootReconcileOutcome.FAILED,
+                                    if (err is PrivilegeBusyException) "系统操作进行中，稍后重试" else "校对异常")
                             }
                         landscapeInFlight = false
+                        if (!PrivilegeOperationGate.process.isCurrent(session)) return@launch
                         landscapeLastMessage = res.message
                         when (res.outcome) {
                             BootReconcileOutcome.COMPLETED,
@@ -402,7 +435,7 @@ class BootRestoreService : Service() {
                                     "outcome=${res.outcome.name}；${res.message}"
                                 )
                             }
-                            BootReconcileOutcome.WAITING_SHIZUKU -> Unit
+                            BootReconcileOutcome.WAITING_BACKEND -> Unit
                         }
                     }
                 }
@@ -411,12 +444,12 @@ class BootRestoreService : Service() {
                     val doneMsg = buildList {
                         if (needAutoScale) add("自动缩放已连接并启用")
                         if (needLandscape && landscapeLastMessage.isNotBlank()) add(landscapeLastMessage)
-                    }.joinToString("；").ifBlank { "开机 Shizuku 功能已恢复" }
+                    }.joinToString("；").ifBlank { "开机特权功能已恢复" }
                     ToolboxPreferences.recordLiveStatus(this@BootRestoreService, "开机恢复完成：$doneMsg。")
                     ToolboxPreferences.recordBootStage(this@BootRestoreService, "restore_completed")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "shizuku_restore_ready",
+                        "backend_restore_ready",
                         DiagnosticResult.SUCCESS,
                         "耗时=${elapsed}ms；信号=$signal；$doneMsg"
                     )
@@ -424,13 +457,13 @@ class BootRestoreService : Service() {
                     return
                 }
 
-                if (elapsed >= SHIZUKU_WAIT_LIMIT_MS) {
-                    val timeoutText = "开机等待 Shizuku 超时；启动并授权 Shizuku 后打开工具箱会自动完成同步/还原。"
+                if (elapsed >= PrivilegeBootPolicy.waitLimitMs(PrivilegeRuntime.selected(this@BootRestoreService))) {
+                    val timeoutText = "开机等待所选执行方式 超时；请确认车机调试开关或本机无线调试可用后打开工具箱完成同步/还原。"
                     ToolboxPreferences.recordLiveStatus(this@BootRestoreService, timeoutText)
                     ToolboxPreferences.recordBootStage(this@BootRestoreService, "restore_wait_timeout")
                     ToolboxDiagnostics.event(
                         "boot-start",
-                        "shizuku_wait_timeout",
+                        "backend_wait_timeout",
                         DiagnosticResult.FAILURE,
                         "已等待=${elapsed}ms；autoDone=$autoScaleDone；landscapeDone=$landscapeDone；status=$autoStatusText"
                     )
@@ -440,10 +473,10 @@ class BootRestoreService : Service() {
 
                 val hint = autoStatusText.ifBlank { landscapeLastMessage }
                 updateWaitNotification(elapsed, hint, needAutoScale && !autoScaleDone, needLandscape && !landscapeDone)
-                handler.postDelayed(this, SHIZUKU_RETRY_MS)
+                handler.postDelayed(this, BACKEND_RETRY_MS)
             }
         }
-        shizukuWaitRunnable = runnable
+        backendWaitRunnable = runnable
         handler.post(runnable)
     }
 
@@ -458,7 +491,7 @@ class BootRestoreService : Service() {
             waitingLandscape -> "强制横屏"
             else -> "自动缩放"
         }
-        val text = "正在等待 Shizuku 并恢复$targetText（已等待 ${elapsedMs / 1000} 秒）" +
+        val text = "正在等待所选执行方式 并恢复$targetText（已等待 ${elapsedMs / 1000} 秒）" +
             if (status.isBlank()) "" else "：${status.take(80)}"
         val notification = ServiceNotifications.build(
             context = this,
@@ -469,29 +502,21 @@ class BootRestoreService : Service() {
             target = BootRestoreService::class.java,
             notificationId = NOTIFICATION_ID,
             stopLabel = "停止本次等待",
-            extraAction = buildShizukuAction()
+            extraAction = if (PrivilegeRuntime.selected(this) == PrivilegeBackend.SHIZUKU) {
+                ShizukuGateway.launchIntent(this)?.let { intent ->
+                    "打开 Shizuku" to PendingIntent.getActivity(this, NOTIFICATION_ID + 2, intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                }
+            } else null
         )
         runCatching {
             getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
         }
     }
 
-    private fun buildShizukuAction(): Pair<String, PendingIntent>? = runCatching {
-        val shizukuIntent = packageManager?.getLaunchIntentForPackage(ToolboxPreferences.SHIZUKU_PACKAGE)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            ?: return@runCatching null
-        val pending = PendingIntent.getActivity(
-            this,
-            NOTIFICATION_ID + 2,
-            shizukuIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        "打开 Shizuku" to pending
-    }.getOrNull()
-
-    private fun cancelShizukuWait() {
-        shizukuWaitRunnable?.let(handler::removeCallbacks)
-        shizukuWaitRunnable = null
+    private fun cancelBackendWait() {
+        backendWaitRunnable?.let(handler::removeCallbacks)
+        backendWaitRunnable = null
         landscapeReconcileJob?.cancel()
         landscapeReconcileJob = null
         landscapeInFlight = false
@@ -500,7 +525,7 @@ class BootRestoreService : Service() {
     override fun onDestroy() {
         isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
-        cancelShizukuWait()
+        cancelBackendWait()
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (ToolboxPreferences.isUserUnlocked(this)) {
@@ -515,7 +540,7 @@ class BootRestoreService : Service() {
         isRunning = false
         restoreRunnable?.let(handler::removeCallbacks)
         restoreRunnable = null
-        cancelShizukuWait()
+        cancelBackendWait()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
     }
