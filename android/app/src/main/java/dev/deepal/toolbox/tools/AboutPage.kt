@@ -57,9 +57,6 @@ import dev.deepal.toolbox.ui.twoPanePageRoot
 import dev.deepal.toolbox.ui.updateBadge
 import dev.deepal.toolbox.update.GitHubProxyManager
 import dev.deepal.toolbox.update.ProxyNode
-import dev.deepal.toolbox.update.UpdateCheckResult
-import dev.deepal.toolbox.update.UpdateDialog
-import dev.deepal.toolbox.update.UpdateManager
 import dev.deepal.toolbox.update.UpdatePreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -286,25 +283,12 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
 
         val checkButton = context.button("立即检查更新", style = ButtonStyle.FILLED) {}
         checkButton.setOnClickListener {
+            // 统一走 MainActivity 的单一更新检查入口：它会先取消并等待旧任务真正结束，
+            // 再按任务身份发布结果。直接调 UpdateManager 会在自动检查占用时拿到 NoUpdate，
+            // 从而把「正在检查」误报成「已是最新版本」。
             checkButton.isEnabled = false
-            checkButton.text = "正在检查更新…"
-            scope.launch {
-                val result = UpdateManager.checkUpdate(activity, forceManual = true)
-                if (disposed) return@launch
-                checkButton.isEnabled = true
-                checkButton.text = "立即检查更新"
-                when (result) {
-                    is UpdateCheckResult.HasUpdate -> {
-                        UpdateDialog.show(activity, result.release, activity.uiContext)
-                    }
-                    is UpdateCheckResult.NoUpdate -> {
-                        activity.showMessage("当前已是最新版本 (v$versionName)")
-                    }
-                    is UpdateCheckResult.Error -> {
-                        activity.showError(result.message)
-                    }
-                }
-            }
+            activity.checkManualUpdate()
+            checkButton.postDelayed({ if (!disposed) checkButton.isEnabled = true }, 1500L)
         }
         context.addCardInset(updateCard, checkButton)
     }
