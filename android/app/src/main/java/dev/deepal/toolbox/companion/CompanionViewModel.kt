@@ -1,0 +1,248 @@
+package dev.deepal.toolbox.companion
+
+import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.deepal.toolbox.adb.*
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.io.File
+import java.util.UUID
+
+enum class CompanionAction { CONNECT, DISCONNECT, SCAN, RECENT, LOCAL_APPS, INSTALL, PUSH_FILE, SCREENSHOT, SAVE_SCREENSHOT, CAR_APPS, UNINSTALL, SHIZUKU, TRANSPORT }
+
+data class CompanionState(
+    val session: RemoteAdbSessionSnapshot = RemoteAdbSessionSnapshot(RemoteSessionPhase.DISCONNECTED),
+    val recent: List<RecentAdbDevice> = emptyList(),
+    val candidates: List<AdbEndpoint> = emptyList(),
+    val localApps: List<LocalInstalledApp> = emptyList(),
+    val carApps: List<CarInstalledApp> = emptyList(),
+    val localAppsLoaded: Boolean = false,
+    val carAppsLoaded: Boolean = false,
+    val action: CompanionAction? = null,
+    val message: String = "",
+    val progress: Int? = null,
+    val screenshot: File? = null
+) {
+    val busy: Boolean get() = action != null || session.operationBusy
+}
+
+/** 一份 Activity ViewModel 持有一个远端会话，换 Tab、重绘和旋转不重新建立连接。 */
+class CompanionViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application.applicationContext
+    private val recentDevices = RecentAdbDeviceStore.from(app)
+    private val installer = AdbInstaller(app, initialMode = AdbMode.L06_COMPATIBLE,
+        diagnostic = AdbDiagnosticSink { record ->
+            record(CompanionAction.TRANSPORT, if (record.result == "success") DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE, record.count)
+        })
+    private val session = RemoteAdbSessionManager(installer, recentDevices)
+    private val capabilities = RemoteCarCapabilities(session, app)
+    private val mutableState = MutableStateFlow(CompanionState())
+    val state = mutableState.asStateFlow()
+    private var operation: Job? = null
+    private var generation = 0
+    private val listener = session.addListener { snapshot ->
+        mutableState.update { it.copy(session = snapshot) }
+    }
+
+    init { refreshRecent() }
+
+    fun refreshRecent() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { CompanionUiPolicy.recentDevices(recentDevices.list()) }
+                .onSuccess { devices -> mutableState.update { it.copy(recent = devices) }; record(CompanionAction.RECENT, DiagnosticResult.SUCCESS, devices.size) }
+                .onFailure { record(CompanionAction.RECENT, DiagnosticResult.FAILURE, error = it) }
+        }
+    }
+
+    fun connect(host: String, port: String) = runAction(CompanionAction.CONNECT, "正在连接车机…", "车机已连接") {
+        val address = host.trim().removeSurrounding("[", "]")
+        val number = port.trim().toIntOrNull() ?: throw IllegalArgumentException()
+        // 在工作线程校验网络与输入，不在主线程解析地址。
+        val endpoint = installer.selectManual(address, number, AdbServiceKind.LEGACY, allConnectedNetworks = false)
+        session.connect(endpoint, AdbMode.L06_COMPATIBLE)
+        refreshRecent()
+    }
+
+    fun connect(device: RecentAdbDevice) = connectEndpoint(AdbEndpoint(device.host, device.port,
+        kind = if (device.mode == AdbMode.L06_COMPATIBLE) AdbServiceKind.LEGACY else AdbServiceKind.TLS_CONNECT), device.mode)
+
+    fun connect(endpoint: AdbEndpoint) = connectEndpoint(endpoint, AdbMode.L06_COMPATIBLE)
+
+    private fun connectEndpoint(endpoint: AdbEndpoint, mode: AdbMode) =
+        runAction(CompanionAction.CONNECT, "正在连接车机…", "车机已连接") {
+            val selected = installer.selectManual(endpoint.host, endpoint.port, endpoint.kind, allConnectedNetworks = false)
+            session.connect(selected, mode)
+            refreshRecent()
+        }
+
+    fun disconnect() {
+        if (mutableState.value.action == CompanionAction.DISCONNECT) return
+        generation++
+        operation?.cancel()
+        operation = null
+        runAction(CompanionAction.DISCONNECT, "正在断开车机…", "车机已断开", force = true) { session.disconnect() }
+    }
+
+    fun scan() = runAction(CompanionAction.SCAN, "正在搜索当前网络…", "搜索完成，点击设备连接") {
+        val devices = installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE)
+        mutableState.update { it.copy(candidates = devices) }
+        record(CompanionAction.SCAN, DiagnosticResult.SUCCESS, devices.size)
+        if (devices.isEmpty()) mutableState.update { it.copy(message = "没有发现车机，请检查同一网络或手动输入地址。") }
+    }
+
+    fun loadLocalApps() = runAction(CompanionAction.LOCAL_APPS, "正在读取本机应用…", "本机应用已刷新") {
+        val apps = LocalInstalledAppsProvider(app).list(includeSystem = true)
+        mutableState.update { it.copy(localApps = apps, localAppsLoaded = true) }
+        record(CompanionAction.LOCAL_APPS, DiagnosticResult.SUCCESS, apps.size)
+    }
+
+    fun install(app: LocalInstalledApp) = runAction(CompanionAction.INSTALL, "正在安装到车机…", "车机安装完成") {
+        val pieces = listOf(File(app.sourceDir)) + app.splitSourceDirs.map(::File)
+        installPieces(pieces)
+    }
+
+    fun installDocuments(uris: List<Uri>) = runAction(CompanionAction.INSTALL, "正在读取安装包…", "车机安装完成") {
+        require(uris.isNotEmpty())
+        withTemporaryDirectory { directory ->
+            val pieces = uris.mapIndexed { index, uri -> copyDocument(uri, File(directory, "$index.apk")) }
+            installPieces(pieces)
+        }
+    }
+
+    private suspend fun installPieces(pieces: List<File>) {
+        // 先取得实际 shell 授权；底层仅在真实密码提示后自动认证，不在认证前上传 APK。
+        check(session.executeShell("true").exitCode == 0)
+        currentCoroutineContext().ensureActive()
+        if (pieces.size == 1) {
+            session.install(pieces.single()) { _, percent -> updateProgress(percent) }
+        } else {
+            val job = currentCoroutineContext()[Job]!!
+            session.installSplitApks(pieces, { _, _, _, percent -> updateProgress(percent) }, { !job.isActive })
+        }
+        record(CompanionAction.INSTALL, DiagnosticResult.SUCCESS, pieces.size)
+    }
+
+    fun pushDocument(uri: Uri) = runAction(CompanionAction.PUSH_FILE, "正在传送文件…", "文件已保存到车机的 Download 文件夹，同名文件已保留") {
+        withTemporaryDirectory { directory ->
+            val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }.orEmpty().substringAfterLast('/').substringAfterLast('\\')
+                .filter { !it.isISOControl() }.take(120).takeUnless { it.isBlank() || it == "." || it == ".." } ?: "传送文件"
+            val file = copyDocument(uri, File(directory, name))
+            val job = currentCoroutineContext()[Job]!!
+            capabilities.pushFile(file, conflict = FileConflictAction.KEEP_BOTH,
+                progress = { sent, total -> updateProgress(CompanionUiPolicy.progress(sent, total)) }, isCancelled = { !job.isActive })
+        }
+    }
+
+    fun screenshot() = runAction(CompanionAction.SCREENSHOT, "正在截取车机屏幕…", "车机截屏已就绪，可保存到手机") {
+        val job = currentCoroutineContext()[Job]!!
+        val file = capabilities.screenshot({ sent, total -> updateProgress(CompanionUiPolicy.progress(sent, total)) }, { !job.isActive })
+        mutableState.update { previous -> previous.screenshot?.delete(); previous.copy(screenshot = file) }
+    }
+
+    fun saveScreenshot(destination: Uri) = runAction(CompanionAction.SAVE_SCREENSHOT, "正在保存截屏…", "截屏已保存到手机") {
+        val file = checkNotNull(mutableState.value.screenshot)
+        check(capabilities.saveScreenshotToDocument(file, destination))
+        file.delete()
+        mutableState.update { it.copy(screenshot = null) }
+    }
+
+    fun loadCarApps() = runAction(CompanionAction.CAR_APPS, "正在读取车机应用…", "车机应用已刷新") {
+        val apps = capabilities.listApps()
+        mutableState.update { it.copy(carApps = apps, carAppsLoaded = true) }
+        record(CompanionAction.CAR_APPS, DiagnosticResult.SUCCESS, apps.size)
+    }
+
+    fun uninstall(app: CarInstalledApp) = runAction(CompanionAction.UNINSTALL, "正在卸载车机应用…", "车机应用已卸载") {
+        check(capabilities.uninstall(app.packageName))
+        val apps = capabilities.listApps()
+        mutableState.update { it.copy(carApps = apps, carAppsLoaded = true) }
+    }
+
+    fun activateShizuku() = runAction(CompanionAction.SHIZUKU, "正在激活车机 Shizuku…", "车机 Shizuku 已激活") {
+        check(capabilities.activateShizuku())
+    }
+
+    fun pickerUnavailable() {
+        mutableState.update { it.copy(message = "无法打开系统文件选择器，请启用手机的文件管理应用后重试。") }
+        record(CompanionAction.TRANSPORT, DiagnosticResult.FAILURE)
+    }
+
+    private fun runAction(action: CompanionAction, pending: String, success: String, force: Boolean = false,
+        block: suspend () -> Unit) {
+        if (!force && (operation?.isActive == true || mutableState.value.session.operationBusy)) return
+        val expected = ++generation
+        mutableState.update { it.copy(action = action, message = pending, progress = null) }
+        record(action, DiagnosticResult.START)
+        operation = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { block() }
+                if (expected == generation) mutableState.update { it.copy(message = if (it.message == pending) success else it.message) }
+                record(action, DiagnosticResult.SUCCESS)
+            } catch (cancelled: CancellationException) {
+                record(action, DiagnosticResult.FAILURE, error = cancelled)
+                throw cancelled
+            } catch (error: Exception) {
+                record(action, DiagnosticResult.FAILURE, error = error)
+                if (expected == generation) mutableState.update { it.copy(message = failureMessage(action)) }
+            } finally {
+                if (expected == generation) mutableState.update { it.copy(action = null, progress = null) }
+            }
+        }
+    }
+
+    private fun updateProgress(percent: Int?) { mutableState.update { it.copy(progress = percent?.coerceIn(0, 100)) } }
+
+    private suspend fun copyDocument(uri: Uri, output: File): File {
+        requireNotNull(app.contentResolver.openInputStream(uri)).use { input ->
+            output.outputStream().use { target ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    target.write(buffer, 0, count)
+                }
+            }
+        }
+        require(output.length() > 0)
+        return output
+    }
+
+    private suspend fun <T> withTemporaryDirectory(block: suspend (File) -> T): T {
+        val directory = File(app.cacheDir, "companion-${UUID.randomUUID()}").apply { check(mkdirs()) }
+        return try { block(directory) } finally { directory.deleteRecursively() }
+    }
+
+    private fun failureMessage(action: CompanionAction): String = when (action) {
+        CompanionAction.CONNECT -> "连接失败，请检查车机地址、端口、当前网络和调试授权后重试。"
+        CompanionAction.INSTALL -> "安装失败，请确认车机已授权、空间足够，并选择完整且签名兼容的 APK（含全部分片）。"
+        CompanionAction.SHIZUKU -> "激活失败，请先在车机安装 Shizuku，并确认调试授权。"
+        CompanionAction.SCAN -> "搜索失败，请检查手机网络，或手动输入车机地址。"
+        CompanionAction.UNINSTALL -> "卸载失败，请确认应用可卸载、车机已授权后刷新列表。"
+        else -> "操作失败，请检查车机连接、调试授权和存储空间后重试。"
+    }
+
+    override fun onCleared() {
+        listener.close()
+        mutableState.value.screenshot?.delete()
+        // disconnect 可中止阻塞中的网络任务；不在主线程等待网络收尾。
+        CoroutineScope(Dispatchers.IO).launch { runCatching { session.close() } }
+        super.onCleared()
+    }
+
+    companion object {
+        private fun record(action: CompanionAction, result: DiagnosticResult, count: Int = 0, error: Throwable? = null) {
+            ToolboxDiagnostics.event("companion_ui", action.name.lowercase(), result,
+                "action=${action.name} count=${count.coerceAtLeast(0)}", error)
+        }
+    }
+}

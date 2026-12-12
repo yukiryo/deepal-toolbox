@@ -57,6 +57,8 @@ import dev.deepal.toolbox.adb.DeviceRoleDetector
 import dev.deepal.toolbox.adb.QuickCarInstallDiagnostics
 import dev.deepal.toolbox.adb.QuickInstallSource
 import dev.deepal.toolbox.background.BackgroundProtectionService
+import dev.deepal.toolbox.companion.CompanionScreen
+import dev.deepal.toolbox.companion.CompanionUiPolicy
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
@@ -187,6 +189,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingApkSave: DocumentCallback? = null
     private var pendingRecordAudioCallback: ((Boolean) -> Unit)? = null
     private var pendingPostNotificationsCallback: ((Boolean) -> Unit)? = null
+    private lateinit var companionScreen: CompanionScreen
+    private var companionMode = false
 
     var isExportingDiagnostics: Boolean = false
         private set
@@ -261,36 +265,44 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         ToolboxDiagnostics.initialize(applicationContext)
         ToolboxDiagnostics.event("app", "activity", DiagnosticResult.SUCCESS, "主界面创建")
-        MainActivity.ensureBackgroundProtection(this)
+        companionScreen = CompanionScreen(this)
+        companionMode = usePhoneCompanion()
+        if (!companionMode) MainActivity.ensureBackgroundProtection(this)
         requestedScale = ToolboxPreferences.getDisplayScalePercent(this)
         requestedNightMode = ToolboxPreferences.getNightMode(this)
         AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(requestedNightMode))
         skipInitialHomeResumeRefresh = true
         rebuildShell()
-        val onboardingDecision = resolveStartupOnboardingDecision()
-        if (onboardingDecision == OnboardingPolicy.LaunchDecision.SKIP_EXISTING_USER_UPGRADE) {
-            ToolboxPreferences.markOnboardingCompleted(
-                this,
-                BuildConfig.VERSION_CODE,
-                OnboardingPolicy.REASON_UPGRADE_SKIPPED
-            )
-        }
-        if (OnboardingPolicy.shouldDeferStartupUpdate(onboardingDecision)) {
-            startupUpdateHandled = true
-            deferredStartupUpdate = UpdatePreferences.isCheckOnStartup(this)
-            snackbarHost.post {
-                if (!isFinishing && !isDestroyed) {
-                    showOnboarding(manual = false)
-                }
+        if (!companionMode) {
+            val onboardingDecision = resolveStartupOnboardingDecision()
+            if (onboardingDecision == OnboardingPolicy.LaunchDecision.SKIP_EXISTING_USER_UPGRADE) {
+                ToolboxPreferences.markOnboardingCompleted(
+                    this,
+                    BuildConfig.VERSION_CODE,
+                    OnboardingPolicy.REASON_UPGRADE_SKIPPED
+                )
             }
-        } else if (UpdatePreferences.isCheckOnStartup(this)) {
-            startupUpdateHandled = true
-            lifecycleScope.launch {
-                checkSilentUpdate()
+            if (OnboardingPolicy.shouldDeferStartupUpdate(onboardingDecision)) {
+                startupUpdateHandled = true
+                deferredStartupUpdate = UpdatePreferences.isCheckOnStartup(this)
+                snackbarHost.post {
+                    if (!isFinishing && !isDestroyed) {
+                        showOnboarding(manual = false)
+                    }
+                }
+            } else if (UpdatePreferences.isCheckOnStartup(this)) {
+                startupUpdateHandled = true
+                lifecycleScope.launch {
+                    checkSilentUpdate()
+                }
             }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (companionMode) {
+                    if (!companionScreen.handleBack()) finish()
+                    return
+                }
                 if (drawer?.isDrawerVisible(GravityCompat.START) == true) {
                     drawer?.closeDrawer(GravityCompat.START)
                     return
@@ -305,7 +317,7 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         val prevUiNight = ::uiContext.isInitialized && isUiCurrentlyNight()
         val incomingNight = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        if (shellBuilt && pendingThemeTransition == null && prevUiNight != incomingNight && ::snackbarHost.isInitialized) {
+        if (!companionMode && shellBuilt && pendingThemeTransition == null && prevUiNight != incomingNight && ::snackbarHost.isInitialized) {
             pendingThemeTransition = captureThemeSnapshot(snackbarHost, useCircularReveal = false)
         }
         super.onConfigurationChanged(newConfig)
@@ -326,6 +338,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (companionMode) { companionScreen.resume(); return }
         BackgroundProtectionService.reconcileTaskVisibility(this)
         if (ToolboxPreferences.hudLyrics(this).getBoolean("enabled", false)) {
             lifecycleScope.launch(Dispatchers.IO) {
@@ -411,6 +424,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::companionScreen.isInitialized) companionScreen.detach()
         LocalAdbConfigDialog.dismissIfShowing()
         OnboardingDialog.dismissIfShowing()
         cancelSidebarAnimation()
@@ -426,6 +440,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun rebuildShell(crossfade: Boolean = false) {
+        companionMode = usePhoneCompanion()
+        if (companionMode) {
+            shellBuilt = true
+            cancelSidebarAnimation()
+            cancelThemeTransition()
+            toolPage?.dispose()
+            toolPage = null
+            drawer = null
+            showingAbout = false
+            uiContext = this
+            snackbarHost = companionScreen.createView(uiContext)
+            setContentView(snackbarHost)
+            updateSystemBars(window, snackbarHost)
+            ToolboxDiagnostics.event("companion_ui", "environment", DiagnosticResult.SUCCESS, "form=PHONE_PORTRAIT")
+            return
+        }
+        companionScreen.detach()
         shellBuilt = true
         shellBuildGeneration++
         val themeTransition = pendingThemeTransition
@@ -606,6 +637,12 @@ class MainActivity : AppCompatActivity() {
             renderTool(animate = false)
         } ?: renderHome(animate = isInitialMount && !crossfade && themeTransition == null)
         if (reopenDrawer) drawer?.openDrawer(GravityCompat.START, false)
+    }
+
+    private fun usePhoneCompanion(): Boolean {
+        val config = resources.configuration
+        return CompanionUiPolicy.useCompanion(config.screenWidthDp, config.screenHeightDp,
+            config.smallestScreenWidthDp, config.densityDpi, DeviceRoleDetector.detect(this) == DeviceRole.L06_CAR)
     }
 
     private fun createNavigationPanel(): LinearLayout = LinearLayout(uiContext).apply {
