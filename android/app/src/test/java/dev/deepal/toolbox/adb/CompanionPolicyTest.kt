@@ -5,6 +5,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import android.content.SharedPreferences
+import java.lang.reflect.Proxy
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CopyOnWriteArrayList
 
 class CompanionPolicyTest {
     @Test fun recentDevicesAreDeduplicatedAndCappedAtSix() {
@@ -78,5 +84,54 @@ class CompanionPolicyTest {
     @Test fun invalidSplitFileIsRejected() {
         val result = MultiApkInstallPolicy.validatePieces(listOf(File("does-not-exist.apk")))
         assertTrue(result.isFailure)
+    }
+
+    @Test fun aWrongOwnerCannotReleaseAnotherOperationsGate() {
+        val owner = Any()
+        val other = Any()
+        assertTrue(AdbCompanionOperationGate.tryBegin(owner))
+        try {
+            AdbCompanionOperationGate.end(other)
+            assertFalse(AdbCompanionOperationGate.tryBegin(other))
+        } finally { AdbCompanionOperationGate.end(owner) }
+        assertTrue(AdbCompanionOperationGate.tryBegin(other))
+        AdbCompanionOperationGate.end(other)
+    }
+
+    @Test fun concurrentPersistentStoresRetainAllSixDevices() {
+        val values = ConcurrentHashMap<String, String>()
+        val editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) { proxy, method, args ->
+            when (method.name) {
+                "putString" -> { values[args!![0] as String] = args[1] as String; proxy }
+                "commit" -> true
+                else -> null
+            }
+        } as SharedPreferences.Editor
+        val preferences = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
+            when (method.name) {
+                "getString" -> values[args!![0] as String] ?: args[1]
+                "edit" -> editor
+                else -> null
+            }
+        } as SharedPreferences
+        val stores = List(6) { RecentAdbDeviceStore(preferences) }
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(6)
+        val failures = CopyOnWriteArrayList<Throwable>()
+        stores.forEachIndexed { index, store ->
+            Thread {
+                try {
+                    start.await()
+                    repeat(30) { store.record(RecentAdbDevice("192.0.2.${index + 1}", 5555, AdbMode.L06_COMPATIBLE, "", index + 1L)) }
+                } catch (error: Throwable) { failures += error }
+                finally { done.countDown() }
+            }.apply { isDaemon = true; start() }
+        }
+        start.countDown()
+        assertTrue(done.await(3, TimeUnit.SECONDS))
+        assertTrue(failures.isEmpty())
+        val restored = RecentAdbDeviceStore(preferences).list()
+        assertEquals(6, restored.size)
+        assertEquals((1..6).map { "192.0.2.$it" }.toSet(), restored.map { it.host }.toSet())
     }
 }

@@ -20,6 +20,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -443,6 +444,21 @@ class L06AdbClientProtocolTest {
         }
     }
 
+    @Test fun uploadRejectsNegativeShortAndExcessLengthsWithoutSendingDone() {
+        listOf(-1L, 2L, 4L).forEach { expected ->
+            FakeDevice(noPassword = true).use { device ->
+                withClient(device) { client, _ ->
+                    client.connect(1)
+                    try {
+                        client.syncPush(byteArrayOf(1, 2, 3).inputStream(), "/data/local/tmp/test.apk", totalBytes = expected)
+                        throw AssertionError("上传长度错误却成功")
+                    } catch (_: IllegalArgumentException) { }
+                    assertEquals(0, device.uploadDoneCount)
+                }
+            }
+        }
+    }
+
     private fun withClient(
         device: FakeDevice,
         currentSession: () -> Long = { 1L },
@@ -503,12 +519,16 @@ class L06AdbClientProtocolTest {
         val installCommands = CopyOnWriteArrayList<String>()
         val companionCommands = CopyOnWriteArrayList<String>()
         var companionResponse: ((String) -> Pair<Int, String>)? = null
+        val remoteFiles = ConcurrentHashMap<String, ByteArray>()
+        @Volatile var lastSendPath = ""
+        @Volatile var closeNextShellCommand = false
         lateinit var expectedPublicKey: RSAPublicKey
         @Volatile var signatureVerified = false
         @Volatile var publicKeyVerified = false
         @Volatile var verificationMatched = false
         @Volatile var commandsHaveNewlines = true
         @Volatile var uploadedBytes = 0
+        @Volatile var uploadDoneCount = 0
         @Volatile var syncFramesWereExact = true
         @Volatile private var closed = false
         @Volatile private var expectClientClose = false
@@ -516,6 +536,7 @@ class L06AdbClientProtocolTest {
         private val sendLock = Any()
         private val services = mutableMapOf<Int, String>()
         private val syncBuffers = mutableMapOf<Int, ByteArray>()
+        private val syncTargets = mutableMapOf<Int, String>()
         @Volatile private var authenticated = permissionDenied || noPassword
         @Volatile private var promptSent = false
         private val token = ByteArray(20) { (it * 13 + 7).toByte() }
@@ -711,6 +732,11 @@ class L06AdbClientProtocolTest {
             val startParts = Regex("'(__DEEPAL_S_[^']*)' '([^']*)'").find(command)
             val endParts = Regex("'(__DEEPAL_E_[^']*)' '([^']*)'").find(command)
             if (startParts != null && endParts != null) {
+                if (closeNextShellCommand) {
+                    closeNextShellCommand = false
+                    send(AdbWireCodec.CLSE, channel + 100, channel)
+                    return
+                }
                 if (!authenticated) {
                     promptSent = true
                     write(channel, "password:\n".toByteArray())
@@ -734,6 +760,7 @@ class L06AdbClientProtocolTest {
                 val id = header.int
                 val size = header.int
                 if (id == codec.done) {
+                    uploadDoneCount++
                     buffer = buffer.copyOfRange(8, buffer.size)
                     write(channel, L06SyncPackets.encode(codec.okay, byteArrayOf()))
                     continue
@@ -743,12 +770,27 @@ class L06AdbClientProtocolTest {
                 val payload = buffer.copyOfRange(8, 8 + size)
                 buffer = buffer.copyOfRange(8 + size, buffer.size)
                 when (id) {
-                    codec.stat -> write(channel, L06SyncWireIds.encode(codec.stat) + ByteArray(12))
-                    codec.send -> events += "upload"
-                    codec.data -> uploadedBytes += payload.size
+                    codec.stat -> {
+                        val path = payload.toString(Charsets.UTF_8)
+                        val content = remoteFiles[path]
+                        val stat = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+                            .putInt(if (content != null || path == "/data/local/tmp") 0x81B4 else 0)
+                            .putInt(content?.size ?: 0).putInt(0).array()
+                        write(channel, L06SyncWireIds.encode(codec.stat) + stat)
+                    }
+                    codec.send -> {
+                        events += "upload"
+                        lastSendPath = payload.toString(Charsets.UTF_8).substringBeforeLast(',')
+                        syncTargets[channel] = lastSendPath
+                        remoteFiles[lastSendPath] = byteArrayOf()
+                    }
+                    codec.data -> {
+                        uploadedBytes += payload.size
+                        syncTargets[channel]?.let { path -> remoteFiles[path] = (remoteFiles[path] ?: byteArrayOf()) + payload }
+                    }
                     codec.recv -> {
                         events += "download"
-                        write(channel, L06SyncPackets.encode(codec.data, downloadBytes) +
+                        write(channel, L06SyncPackets.encode(codec.data, remoteFiles[payload.toString(Charsets.UTF_8)] ?: downloadBytes) +
                             L06SyncWireIds.encode(codec.done) + ByteArray(4))
                     }
                     else -> {

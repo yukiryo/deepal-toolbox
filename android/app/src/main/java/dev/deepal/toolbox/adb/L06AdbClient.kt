@@ -460,7 +460,7 @@ internal class L06AdbClient(
         autoSubmitDefaultOnPrompt: Boolean = true
     ): Int {
         check(connected && !closed) { "请先连接本机 ADB。" }
-        authorizedShellChannel?.let {
+        authorizedShellChannel?.takeIf { it !in closedChannels }?.let {
             verification?.fill('\u0000')
             return it
         }
@@ -705,6 +705,7 @@ internal class L06AdbClient(
     ) {
         checkCurrentSession("设备连接已取消，未上传文件。")
         require(remotePath.isNotBlank() && !remotePath.contains('\u0000')) { "远端文件路径无效。" }
+        require(totalBytes == null || totalBytes >= 0L) { "预期文件大小无效。" }
         check(!isCancelled()) { "文件传输已取消。" }
         // 包括拆分 APK 在内的流式上传同样必须先完成 shell 认证。
         authorizeShell()
@@ -719,6 +720,7 @@ internal class L06AdbClient(
                 val count = input.read(buffer)
                 if (count < 0) break
                 if (count == 0) continue
+                require(totalBytes == null || count <= totalBytes - sent) { "待上传文件超过预期大小。" }
                 val packet = syncPacket(codec.data, buffer.copyOf(count))
                 writeChannel(channel, packet) { check(!isCancelled()) }
                 packet.fill(0)
@@ -726,6 +728,7 @@ internal class L06AdbClient(
                 progress(sent, totalBytes)
             }
             check(!isCancelled()) { "文件传输已取消。" }
+            require(totalBytes == null || sent == totalBytes) { "待上传文件不完整。" }
             writeChannel(channel, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
                 .putInt(codec.done).putInt((System.currentTimeMillis() / 1000).toInt()).array())
             val reply = readChannelUInt32(channel, 15_000)
@@ -745,7 +748,7 @@ internal class L06AdbClient(
         writeFrame(AdbWireCodec.OPEN, local, 0, (service + '\u0000').toByteArray())
         while (true) {
             readOneFrameIntoQueues()
-            if (local in closedChannels) throw IllegalStateException("设备拒绝打开调试通道。")
+            if (local in closedChannels) throw java.io.IOException("设备拒绝打开调试通道。")
             if (local in acknowledgedChannels) {
                 acknowledgedChannels.remove(local)
                 return local
@@ -754,6 +757,7 @@ internal class L06AdbClient(
     }
 
     private fun writeChannel(local: Int, bytes: ByteArray, beforeEachChunk: (() -> Unit)? = null) {
+        if (local in closedChannels) throw java.io.IOException("设备关闭了调试通道。")
         val chunkSize = AdbWireCodec.maxFramePayload(peerMaxData)
         var offset = 0
         do {
@@ -767,7 +771,7 @@ internal class L06AdbClient(
 
     private fun awaitWriteAcknowledgement(local: Int) {
         while (local !in acknowledgedChannels) {
-            if (local in closedChannels) throw IllegalStateException("设备关闭了调试通道。")
+            if (local in closedChannels) throw java.io.IOException("设备关闭了调试通道。")
             readOneFrameIntoQueues()
         }
         acknowledgedChannels.remove(local)
@@ -779,7 +783,7 @@ internal class L06AdbClient(
         if (buffered != null) output.write(buffered.toByteArray())
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
         while (output.size() == 0 && System.nanoTime() < deadline) {
-            if (local in closedChannels) throw IllegalStateException("设备关闭了调试通道。")
+            if (local in closedChannels) throw java.io.IOException("设备关闭了调试通道。")
             val remaining = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
             socket.soTimeout = remaining
             readOneFrameIntoQueues()
@@ -912,7 +916,7 @@ internal class L06AdbClient(
                 else pendingPayloads[local] = ByteArrayOutputStream().apply { write(remaining) }
                 continue
             }
-            if (local in closedChannels) throw IllegalStateException("设备关闭了调试通道。")
+            if (local in closedChannels) throw java.io.IOException("设备关闭了调试通道。")
             socket.soTimeout = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1).toInt()
             readOneFrameIntoQueues()
         }
@@ -935,7 +939,15 @@ internal class L06AdbClient(
                 writeFrame(AdbWireCodec.OKAY, frame.arg1, frame.arg0)
                 pendingPayloads.getOrPut(frame.arg1) { ByteArrayOutputStream() }.write(frame.payload)
             }
-            AdbWireCodec.CLSE -> closedChannels += frame.arg1
+            AdbWireCodec.CLSE -> {
+                closedChannels += frame.arg1
+                acknowledgedChannels -= frame.arg1
+                if (authorizedShellChannel == frame.arg1) authorizedShellChannel = null
+                if (pendingVerificationChannel == frame.arg1) {
+                    pendingVerificationChannel = null
+                    pendingVerificationPromptObserved = false
+                }
+            }
             else -> throw IllegalStateException("设备返回无效的通道帧。")
         }
     }

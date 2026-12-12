@@ -28,6 +28,7 @@ class RecentAdbDeviceStore private constructor(
     private val preferences: SharedPreferences?,
     private val memory: MutableList<RecentAdbDevice>?
 ) {
+    private val lock: Any = preferences ?: checkNotNull(memory)
     companion object {
         const val MAX_DEVICES = 6
         const val PREFS_NAME = "recent-adb-devices-v1"
@@ -39,24 +40,24 @@ class RecentAdbDeviceStore private constructor(
         operator fun invoke(entries: MutableList<RecentAdbDevice>): RecentAdbDeviceStore = RecentAdbDeviceStore(null, entries)
     }
 
-    fun list(): List<RecentAdbDevice> = read().sortedByDescending { it.lastConnectedAt }
+    fun list(): List<RecentAdbDevice> = synchronized(lock) { read().sortedByDescending { it.lastConnectedAt } }
 
-    fun record(device: RecentAdbDevice): List<RecentAdbDevice> {
+    fun record(device: RecentAdbDevice): List<RecentAdbDevice> = synchronized(lock) {
         val updated = (read().filterNot { it.key == device.key } + device)
             .sortedByDescending { it.lastConnectedAt }
             .take(MAX_DEVICES)
         write(updated)
-        return updated
+        updated
     }
 
-    fun remove(host: String, port: Int, mode: AdbMode): List<RecentAdbDevice> {
+    fun remove(host: String, port: Int, mode: AdbMode): List<RecentAdbDevice> = synchronized(lock) {
         val key = "${mode.name}|${host.trim().lowercase()}|$port"
         val updated = read().filterNot { it.key == key }
         write(updated)
-        return updated
+        updated
     }
 
-    fun clear() = write(emptyList())
+    fun clear() = synchronized(lock) { write(emptyList()) }
 
     private fun read(): List<RecentAdbDevice> {
         memory?.let { return it.toList() }
@@ -95,7 +96,7 @@ class RecentAdbDeviceStore private constructor(
                 put("lastConnectedAt", device.lastConnectedAt)
             })
         }
-        preferences?.edit()?.putString(PREF_KEY, array.toString())?.commit()
+        check(preferences?.edit()?.putString(PREF_KEY, array.toString())?.commit() == true) { "最近设备记录保存失败。" }
     }
 }
 

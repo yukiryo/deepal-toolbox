@@ -1,8 +1,11 @@
 package dev.deepal.toolbox.adb
 
 import java.io.File
+import java.io.DataInputStream
+import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.CRC32
 
 data class ApkSessionPiece(val file: File, val remotePath: String)
 
@@ -90,9 +93,66 @@ object ScreenshotPolicy {
     fun isValidPng(bytes: ByteArray): Boolean = bytes.size >= PNG_MAGIC.size && bytes.copyOf(PNG_MAGIC.size).contentEquals(PNG_MAGIC)
     fun validate(file: File): Result<File> = runCatching {
         require(file.isFile && file.length() in PNG_MAGIC.size.toLong()..MAX_BYTES) { "截屏文件大小无效。" }
-        require(isValidPng(file.inputStream().use { it.readNBytes(PNG_MAGIC.size) })) { "车机返回的不是有效 PNG 截屏。" }
+        DataInputStream(file.inputStream().buffered()).use { input ->
+            val magic = ByteArray(PNG_MAGIC.size).also(input::readFully)
+            require(isValidPng(magic)) { "车机返回的不是有效 PNG 截屏。" }
+            var header = false
+            var data = false
+            var dataEnded = false
+            while (true) {
+                val length = input.readInt()
+                require(length in 0..MAX_BYTES.toInt()) { "PNG 数据块大小无效。" }
+                val type = ByteArray(4).also(input::readFully)
+                val name = type.toString(Charsets.US_ASCII)
+                require(type.all { it.toInt().toChar() in 'A'..'Z' || it.toInt().toChar() in 'a'..'z' }) { "PNG 数据块类型无效。" }
+                require(header || name == "IHDR") { "PNG 缺少文件头。" }
+                val crc = CRC32().apply { update(type) }
+                val buffer = ByteArray(minOf(length, 64 * 1024))
+                var remaining = length
+                while (remaining > 0) {
+                    val count = minOf(remaining, buffer.size)
+                    input.readFully(buffer, 0, count)
+                    crc.update(buffer, 0, count)
+                    remaining -= count
+                }
+                require(crc.value == (input.readInt().toLong() and 0xffff_ffffL)) { "PNG 数据校验失败。" }
+                when (name) {
+                    "IHDR" -> {
+                        require(!header && length == 13) { "PNG 文件头无效。" }
+                        val fields = DataInputStream(buffer.inputStream())
+                        require(fields.readInt() > 0 && fields.readInt() > 0) { "PNG 图像尺寸无效。" }
+                        val depth = fields.readUnsignedByte()
+                        val color = fields.readUnsignedByte()
+                        val depths = when (color) {
+                            0 -> listOf(1, 2, 4, 8, 16)
+                            2, 4, 6 -> listOf(8, 16)
+                            3 -> listOf(1, 2, 4, 8)
+                            else -> emptyList()
+                        }
+                        require(depth in depths && fields.readUnsignedByte() == 0 &&
+                            fields.readUnsignedByte() == 0 && fields.readUnsignedByte() in 0..1) { "PNG 图像格式无效。" }
+                        header = true
+                    }
+                    "IDAT" -> { require(!dataEnded) { "PNG 图像数据不连续。" }; data = data || length > 0 }
+                    "IEND" -> {
+                        require(data && length == 0 && input.read() == -1) { "PNG 文件未完整结束。" }
+                        break
+                    }
+                    else -> { if (data) dataEnded = true }
+                }
+            }
+        }
         file
     }
+
+    /** SAF 提供用户选定的输出流；所有版本都不需要公共存储写权限。 */
+    internal fun saveDocument(file: File, destination: () -> OutputStream?): Boolean = runCatching {
+        validate(file).getOrThrow()
+        requireNotNull(destination()) { "无法打开截屏保存位置。" }.use { output ->
+            file.inputStream().use { it.copyTo(output) }
+        }
+        true
+    }.getOrDefault(false)
 }
 
 object ShizukuActivationPolicy {

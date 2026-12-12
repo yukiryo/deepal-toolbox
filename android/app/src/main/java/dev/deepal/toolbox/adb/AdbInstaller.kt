@@ -221,11 +221,16 @@ class AdbInstaller private constructor(
     }
 
     fun connect(endpoint: AdbEndpoint, requestedMode: AdbMode, onAwaitingDeviceAuth: (() -> Unit)?) {
+        connect(endpoint, requestedMode, onAwaitingDeviceAuth, isCancelled = { false })
+    }
+
+    internal fun connect(endpoint: AdbEndpoint, requestedMode: AdbMode, onAwaitingDeviceAuth: (() -> Unit)?, isCancelled: () -> Boolean) {
         check(operationLock.tryBegin(operationLockOwner)) { "另一项 ADB 操作仍在结束。" }
         var localRelay: AdbNetworkRelay? = null
         var localSession: L06AdbClient? = null
         var sessionId = -1L
         try {
+            check(!isCancelled()) { "车机连接已取消。" }
             require(selectedCandidate == endpoint) { "请先显式选中自己的设备，不能自动尝试其他候选。" }
             require(endpoint.kind != AdbServiceKind.PAIRING) { "配对端口不能用于连接或安装。" }
             endpoint.validateConnectTarget()
@@ -251,7 +256,7 @@ class AdbInstaller private constructor(
             AdbConnectionTransaction.connect(
                 endpoint = endpoint,
                 requestedMode = requestedMode,
-                isCurrent = { sessionIsCurrent(sessionId, endpoint, requestedMode) },
+                isCurrent = { !isCancelled() && sessionIsCurrent(sessionId, endpoint, requestedMode) },
                 connectStandard = {
                     createRelay(endpoint).also { relay ->
                         localRelay = relay
@@ -271,7 +276,7 @@ class AdbInstaller private constructor(
                         AdbNetworkPolicy.localBindAddress(selected, targetInet)
                             ?: throw IllegalStateException("所选热点网络已断开或地址不匹配，请重新选择。")
                     } else null
-                    val stillSelected = { selectedCandidate == endpoint && selectedSessionId.get() == sessionId }
+                    val stillSelected = { !isCancelled() && selectedCandidate == endpoint && selectedSessionId.get() == sessionId }
                     val sessionGeneration = { selectedSessionId.get() }
                     (l06ClientFactory?.invoke(endpoint, stillSelected, sessionGeneration, onAwaitingDeviceAuth) ?: L06AdbClient(
                         endpoint,
@@ -284,13 +289,14 @@ class AdbInstaller private constructor(
                     )).also { session ->
                         localSession = session
                         connectingSession = session
+                        check(!isCancelled()) { "车机连接已取消。" }
                         requireCurrentSession(sessionId, endpoint, requestedMode)
                         session.connect(sessionId)
                     }
                 },
                 publication = AdbConnectionPublication(endpoint, requestedMode, sessionId),
                 publish = { expected, relay, session ->
-                    check(sessionIsCurrent(expected.sessionId, expected.endpoint, expected.mode)) {
+                    check(!isCancelled() && sessionIsCurrent(expected.sessionId, expected.endpoint, expected.mode)) {
                         "所选设备或连接模式已变化。"
                     }
                     standardRelay = relay?.let { require(it is AdbNetworkRelay); it }
@@ -442,7 +448,8 @@ class AdbInstaller private constructor(
                     ?: throw IllegalStateException("L06 兼容连接已断开。")
             } else {
                 val address = standardRelay?.localAddress ?: throw IllegalStateException("ADB 连接已断开。")
-                val result = server.run(listOf("-s", address, "shell", "sh", "-c", command), timeoutSeconds = (timeoutMs / 1000L).coerceAtLeast(1L))
+                val result = server.run(listOf("-s", address, "shell", "sh", "-c", command),
+                    timeoutSeconds = (timeoutMs / 1000L).coerceAtLeast(1L), redactOutput = false)
                 LocalShellResult(result.exitCode, result.output.trimEnd(), transport = LocalAdbTransportKind.WIRELESS_DEBUG)
             }.also { require(endpoint == connected) { "车机连接已变化。" } }
         } finally { operationLock.end(operationLockOwner) }

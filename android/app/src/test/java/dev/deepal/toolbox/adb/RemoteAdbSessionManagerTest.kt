@@ -9,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -204,6 +205,103 @@ class RemoteAdbSessionManagerTest {
         }
     }
 
+    @Test fun cancellingInConnectingNotificationPreventsAClientFromBeingCreated() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        fixture(null).use { fixture ->
+            fixture.manager.addListener {
+                if (it.phase == RemoteSessionPhase.CONNECTING) {
+                    entered.countDown()
+                    check(release.await(3, TimeUnit.SECONDS))
+                }
+            }.use {
+                val connected = CountDownLatch(1)
+                Thread {
+                    try { fixture.manager.connect(car) } catch (_: IllegalStateException) { }
+                    finally { connected.countDown() }
+                }.apply { isDaemon = true; start() }
+                assertTrue(entered.await(1, TimeUnit.SECONDS))
+                val disconnected = CountDownLatch(1)
+                Thread { fixture.manager.disconnect(); disconnected.countDown() }.apply { isDaemon = true; start() }
+                assertTrue(fixture.cancelObserved.await(1, TimeUnit.SECONDS))
+                release.countDown()
+                assertTrue(connected.await(1, TimeUnit.SECONDS))
+                assertTrue(disconnected.await(1, TimeUnit.SECONDS))
+                assertEquals(0, fixture.clientCreations)
+                assertEquals(RemoteSessionPhase.DISCONNECTED, fixture.manager.snapshot.phase)
+            }
+        }
+    }
+
+    @Test fun closeDuringClientCreationPreventsHandshakeAndCannotBeUndoneByConcurrentClose() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        L06AdbClientProtocolTest.FakeDevice().use { device ->
+            fixture(device, beforeClientCreation = { entered.countDown(); check(release.await(3, TimeUnit.SECONDS)) }).use { fixture ->
+                val connected = CountDownLatch(1)
+                Thread {
+                    try { fixture.manager.connect(car) } catch (_: IllegalStateException) { }
+                    finally { connected.countDown() }
+                }.apply { isDaemon = true; start() }
+                assertTrue(entered.await(2, TimeUnit.SECONDS))
+                val closed = CountDownLatch(2)
+                repeat(2) { Thread { fixture.manager.close(); closed.countDown() }.apply { isDaemon = true; start() } }
+                assertTrue(fixture.cancelObserved.await(1, TimeUnit.SECONDS))
+                release.countDown()
+                assertTrue(connected.await(2, TimeUnit.SECONDS))
+                assertTrue(closed.await(2, TimeUnit.SECONDS))
+                assertTrue(device.authEvents.isEmpty())
+                assertRejectedPromptly { fixture.manager.connect(car) }
+            }
+        }
+    }
+
+    @Test fun anIdleNotificationCanImmediatelyStartTheNextOperation() {
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { device ->
+            fixture(device).use { fixture ->
+                val entered = AtomicBoolean()
+                val result = AtomicReference<String?>()
+                fixture.manager.addListener { state ->
+                    if (state.connected && !state.operationBusy && entered.compareAndSet(false, true)) {
+                        result.set(fixture.manager.executeShell("echo ok").stdout)
+                    }
+                }.use { fixture.manager.connect(car) }
+                assertEquals("ok", result.get())
+                assertFalse(fixture.manager.snapshot.operationBusy)
+            }
+        }
+    }
+
+    @Test fun connectingTheSameEndpointReusesTheAuthenticatedSession() {
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { device ->
+            fixture(device).use { fixture ->
+                fixture.manager.connect(car)
+                fixture.manager.connect(car)
+                assertEquals(1, fixture.clientCreations)
+                assertEquals("ok", fixture.manager.executeShell("echo ok").stdout)
+            }
+        }
+    }
+
+    @Test fun closedRemoteShellTurnsIntoErrorAndRecentDeviceCanReconnect() {
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { first ->
+            fixture(first).use { fixture ->
+                fixture.manager.connect(car)
+                assertEquals("ok", fixture.manager.executeShell("echo ok").stdout)
+                first.closeNextShellCommand = true
+                try { fixture.manager.executeShell("echo ok"); fail("关闭通道却执行成功") }
+                catch (_: IOException) { }
+                assertEquals(RemoteSessionPhase.ERROR, fixture.manager.snapshot.phase)
+                assertFalse(fixture.manager.snapshot.connected)
+                L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { next ->
+                    fixture.useDevice(next)
+                    assertTrue(fixture.manager.autoReconnectIfEligible())
+                    assertEquals("ok", fixture.manager.executeShell("echo ok").stdout)
+                }
+            }
+        }
+    }
+
     private fun assertRejectedPromptly(action: () -> Unit) {
         val failure = AtomicReference<Throwable?>()
         val done = CountDownLatch(1)
@@ -215,22 +313,31 @@ class RemoteAdbSessionManagerTest {
         assertTrue(failure.get() is IllegalStateException)
     }
 
-    private fun fixture(device: L06AdbClientProtocolTest.FakeDevice?, failDiagnostics: Boolean = false): Fixture =
-        Fixture(temporary.newFolder(), device, failDiagnostics)
+    private fun fixture(device: L06AdbClientProtocolTest.FakeDevice?, failDiagnostics: Boolean = false,
+        beforeClientCreation: (() -> Unit)? = null): Fixture =
+        Fixture(temporary.newFolder(), device, failDiagnostics, beforeClientCreation)
 
-    private class Fixture(directory: File, device: L06AdbClientProtocolTest.FakeDevice?, failDiagnostics: Boolean) : AutoCloseable {
+    private class Fixture(directory: File, device: L06AdbClientProtocolTest.FakeDevice?, failDiagnostics: Boolean,
+        beforeClientCreation: (() -> Unit)?) : AutoCloseable {
         val store = RecentAdbDeviceStore()
         private val keys = File(directory, "keys")
+        private var currentDevice = device
+        @Volatile var clientCreations = 0
+        val cancelObserved = CountDownLatch(1)
         private val networks = listOf(AdbLanNetwork(1, 7, "wlan0", listOf(AdbLocalAddress("192.0.2.10", 24)), true, false))
         private val installer = AdbInstaller(keys, AdbDiscoveryPort { _, _ -> emptyList() },
             object : AdbSubnetSource { override fun connectedNetworks() = networks },
+            diagnostic = AdbDiagnosticSink { record -> if (record.stage == "disconnect") cancelObserved.countDown() },
             l06ClientFactory = { _, selected, generation, onAuth ->
-                val target = checkNotNull(device)
+                clientCreations++
+                beforeClientCreation?.invoke()
+                val target = checkNotNull(currentDevice)
                 L06AdbClient(AdbEndpoint("127.0.0.1", target.port), null, keys,
                     selected = selected, currentSession = generation, onAwaitingDeviceAuth = onAuth)
             })
         val diagnosticDirectory = File(directory, "diagnostics").apply { mkdirs() }
         val manager = RemoteAdbSessionManager(installer, store) { stage, result, detail, error ->
+            if (stage == "disconnect" && result == dev.deepal.toolbox.diagnostics.DiagnosticResult.START) cancelObserved.countDown()
             if (failDiagnostics) throw IOException("diagnostic write failed")
             File(diagnosticDirectory, "events.current.txt").appendText(checkNotNull(
                 ToolboxDiagnostics.formatEventLine("companion_adb", stage, result, detail, error)))
@@ -238,7 +345,12 @@ class RemoteAdbSessionManagerTest {
 
         init {
             AdbHostIdentity.load(keys)
-            device?.expectedPublicKey = KeyFactory.getInstance("RSA").generatePublic(
+            device?.let(::useDevice)
+        }
+
+        fun useDevice(device: L06AdbClientProtocolTest.FakeDevice) {
+            currentDevice = device
+            device.expectedPublicKey = KeyFactory.getInstance("RSA").generatePublic(
                 X509EncodedKeySpec(File(keys, "identity.der").readBytes())) as RSAPublicKey
         }
 
