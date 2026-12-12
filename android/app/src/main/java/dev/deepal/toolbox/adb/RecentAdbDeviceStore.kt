@@ -1,6 +1,8 @@
 package dev.deepal.toolbox.adb
 
+import android.content.Context
 import android.content.SharedPreferences
+import dev.deepal.toolbox.prefs.ToolboxPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,6 +35,7 @@ class RecentAdbDeviceStore private constructor(
 
         operator fun invoke(): RecentAdbDeviceStore = RecentAdbDeviceStore(null, mutableListOf())
         operator fun invoke(prefs: SharedPreferences): RecentAdbDeviceStore = RecentAdbDeviceStore(prefs, null)
+        fun from(context: Context): RecentAdbDeviceStore = RecentAdbDeviceStore(ToolboxPreferences.recentAdbDevices(context.applicationContext), null)
         operator fun invoke(entries: MutableList<RecentAdbDevice>): RecentAdbDeviceStore = RecentAdbDeviceStore(null, entries)
     }
 

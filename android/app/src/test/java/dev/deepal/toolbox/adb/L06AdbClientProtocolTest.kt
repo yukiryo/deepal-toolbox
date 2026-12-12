@@ -386,6 +386,63 @@ class L06AdbClientProtocolTest {
         }
     }
 
+    @Test fun receiveFileUsesTheNegotiatedNumericAndAsciiProtocol() {
+        val payload = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3)
+        listOf(false, true).forEach { ascii ->
+            FakeDevice(noPassword = true, asciiSync = ascii, downloadBytes = payload).use { device ->
+                withClient(device) { client, _ ->
+                    client.connect(1)
+                    val output = ByteArrayOutputStream()
+                    client.syncRecv("/data/local/tmp/test.png", output, payload.size.toLong())
+                    assertTrue(payload.contentEquals(output.toByteArray()))
+                    assertTrue(device.events.contains("download"))
+                    assertTrue(device.syncFramesWereExact)
+                }
+            }
+        }
+    }
+
+    @Test fun receiveRejectsTruncatedAndExcessFilesBeforeReportingCompletion() {
+        listOf(2L, 4L).forEach { expected ->
+            FakeDevice(noPassword = true, downloadBytes = byteArrayOf(1, 2, 3)).use { device ->
+                withClient(device) { client, _ ->
+                    client.connect(1)
+                    try {
+                        client.syncRecv("/data/local/tmp/test.png", ByteArrayOutputStream(), expected)
+                        throw AssertionError("文件长度与预期不符却成功")
+                    } catch (_: IllegalArgumentException) { }
+                }
+            }
+        }
+    }
+
+    @Test fun rejectedShellAuthorizationCannotUploadThroughTheStreamEntry() {
+        FakeDevice(rejectVerification = true).use { device ->
+            withClient(device) { client, _ ->
+                client.connect(1)
+                try {
+                    client.syncPush(byteArrayOf(1, 2, 3).inputStream(), "/data/local/tmp/test.apk")
+                    throw AssertionError("认证未通过却上传了文件")
+                } catch (_: AdbVerificationRequiredException) { }
+                assertEquals(0, device.uploadedBytes)
+                assertFalse(device.events.contains("upload"))
+            }
+        }
+    }
+
+    @Test fun cancelledReceiveDoesNotSendTheReceiveRequest() {
+        FakeDevice(noPassword = true).use { device ->
+            withClient(device) { client, _ ->
+                client.connect(1)
+                try {
+                    client.syncRecv("/data/local/tmp/test.png", ByteArrayOutputStream(), isCancelled = { true })
+                    throw AssertionError("已取消却继续接收")
+                } catch (_: IllegalStateException) { }
+                assertFalse(device.events.contains("download"))
+            }
+        }
+    }
+
     private fun withClient(
         device: FakeDevice,
         currentSession: () -> Long = { 1L },
@@ -428,6 +485,7 @@ class L06AdbClientProtocolTest {
         private val onPublicKeyReceived: (() -> Unit)? = null,
         private val rejectFirstVerification: Boolean = false,
         private val blockOnRelaunch: Boolean = false,
+        private val downloadBytes: ByteArray = byteArrayOf(),
     ) : AutoCloseable {
         private val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val port = listener.localPort
@@ -443,6 +501,8 @@ class L06AdbClientProtocolTest {
         val releaseRelaunch = CountDownLatch(1)
         val verificationAttempts = CopyOnWriteArrayList<Boolean>()
         val installCommands = CopyOnWriteArrayList<String>()
+        val companionCommands = CopyOnWriteArrayList<String>()
+        var companionResponse: ((String) -> Pair<Int, String>)? = null
         lateinit var expectedPublicKey: RSAPublicKey
         @Volatile var signatureVerified = false
         @Volatile var publicKeyVerified = false
@@ -658,8 +718,9 @@ class L06AdbClientProtocolTest {
                 }
                 val startMarker = startParts.groupValues[1] + startParts.groupValues[2]
                 val endMarker = endParts.groupValues[1] + endParts.groupValues[2]
-                val body = if (command.contains("echo ok")) "ok\r\n" else ""
-                write(channel, "\r\n$startMarker\r\n$body\r\n$endMarker:0\r\n".toByteArray())
+                companionCommands += command
+                val (code, body) = companionResponse?.invoke(command) ?: (0 to if (command.contains("echo ok")) "ok\r\n" else "")
+                write(channel, "\r\n$startMarker\r\n$body\r\n$endMarker:$code\r\n".toByteArray())
                 return
             }
             throw IllegalStateException("Missing shell marker")
@@ -685,6 +746,11 @@ class L06AdbClientProtocolTest {
                     codec.stat -> write(channel, L06SyncWireIds.encode(codec.stat) + ByteArray(12))
                     codec.send -> events += "upload"
                     codec.data -> uploadedBytes += payload.size
+                    codec.recv -> {
+                        events += "download"
+                        write(channel, L06SyncPackets.encode(codec.data, downloadBytes) +
+                            L06SyncWireIds.encode(codec.done) + ByteArray(4))
+                    }
                     else -> {
                         if (asciiSync && id == L06SyncCodecs.numeric.stat) {
                             write(channel, L06SyncPackets.encode(codec.fail, byteArrayOf()))

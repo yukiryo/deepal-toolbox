@@ -276,6 +276,31 @@ class QuickCarInstallFlowTest {
         }
     }
 
+    @Test fun quickInstallAndCompanionUseTheSameGateUntilCancellationFinishes() {
+        val entered = CountDownLatch(1)
+        val discovery = AdbDiscoveryPort { _, _ ->
+            entered.countDown()
+            CountDownLatch(1).await()
+            emptyList()
+        }
+        fixture(null, customDiscovery = discovery).use { flow ->
+            val companionOwner = Any()
+            assertTrue(AdbCompanionOperationGate.tryBegin(companionOwner))
+            try {
+                try { flow.coordinator.start(); fail("伴侣操作忙碌时仍启动一键装机") }
+                catch (_: IllegalStateException) { }
+                assertTrue(flow.stages.isEmpty())
+            } finally { AdbCompanionOperationGate.end(companionOwner) }
+            flow.coordinator.start()
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertFalse(AdbCompanionOperationGate.tryBegin(companionOwner))
+            flow.coordinator.cancel()
+            flow.awaitStage<QuickCarInstallStage.Cancelled>()
+            assertTrue(AdbCompanionOperationGate.tryBegin(companionOwner))
+            AdbCompanionOperationGate.end(companionOwner)
+        }
+    }
+
     private fun fixture(
         device: L06AdbClientProtocolTest.FakeDevice?,
         endpoints: List<AdbEndpoint> = listOf(car),

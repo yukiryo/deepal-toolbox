@@ -58,7 +58,16 @@ class CompanionPolicyTest {
 
     @Test fun shizukuPolicyUsesExpectedPackageAndCommands() {
         assertEquals("pm path moe.shizuku.privileged.api", ShizukuActivationPolicy.pathCommand())
-        assertTrue(ShizukuActivationPolicy.verifyCommand().contains("pidof"))
+        assertEquals("pidof shizuku_server", ShizukuActivationPolicy.verifyCommand())
+        assertEquals("'/data/app/shizuku/lib/arm64/libshizuku.so' --apk='/data/app/shizuku/base.apk'",
+            ShizukuActivationPolicy.starterCommand("/data/app/shizuku/lib/arm64/libshizuku.so", "/data/app/shizuku/base.apk"))
+    }
+
+    @Test fun splitSessionIdMustContainAsciiDigitsAndCannotBeEmpty() {
+        listOf("", "42; echo unsafe", "１２").forEach { session ->
+            try { MultiApkInstallPolicy.commitCommand(session); throw AssertionError("接受了无效会话编号") }
+            catch (_: IllegalArgumentException) { }
+        }
     }
 
     @Test fun failureCodeMapsUpdateIncompatibleToActionableMessage() {

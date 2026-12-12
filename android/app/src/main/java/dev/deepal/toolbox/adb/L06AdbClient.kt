@@ -93,14 +93,15 @@ internal data class L06SyncCodec(
     val data: Int,
     val done: Int,
     val okay: Int,
-    val fail: Int
+    val fail: Int,
+    val recv: Int
 )
 
 data class L06RemoteStat(val mode: Int, val sizeBytes: Long, val modifiedEpochSeconds: Long)
 
 internal object L06SyncCodecs {
-    val numeric = L06SyncCodec(2, 4, 6, 7, 7, 8)
-    val ascii = L06SyncCodec(0x54415453, 0x444E4553, 0x41544144, 0x454E4F44, 0x59414B4F, 0x4C494146)
+    val numeric = L06SyncCodec(2, 4, 6, 7, 7, 8, 5)
+    val ascii = L06SyncCodec(0x54415453, 0x444E4553, 0x41544144, 0x454E4F44, 0x59414B4F, 0x4C494146, 0x56434552)
 }
 
 internal object L06SyncWireIds {
@@ -642,7 +643,9 @@ internal class L06AdbClient(
             if (response == codec.fail) throw IllegalStateException("设备拒绝读取远端文件状态。")
             check(response == codec.stat) { "设备返回了无效的文件状态。" }
             val fields = ByteBuffer.wrap(readChannelBytes(channel, 12, 5_000)).order(ByteOrder.LITTLE_ENDIAN)
-            return L06RemoteStat(fields.int, fields.int.toLong() and 0xffff_ffffL, fields.int.toLong() and 0xffff_ffffL)
+            return L06RemoteStat(fields.int, fields.int.toLong() and 0xffff_ffffL, fields.int.toLong() and 0xffff_ffffL).also {
+                check(it.mode != 0) { "远端文件不存在或无法读取。" }
+            }
         } finally { runCatching { closeChannel(channel) } }
     }
 
@@ -655,17 +658,20 @@ internal class L06AdbClient(
     ) {
         checkCurrentSession("设备连接已取消，未读取远端文件。")
         require(remotePath.isNotBlank() && !remotePath.contains('\u0000')) { "远端文件路径无效。" }
+        require(expectedBytes == null || expectedBytes >= 0L) { "预期文件大小无效。" }
+        check(!isCancelled()) { "文件传输已取消。" }
         val codec = detectSyncCodec()
         val channel = openChannel("sync:")
         var received = 0L
         try {
-            writeChannel(channel, syncPacket("RECV", remotePath.toByteArray(Charsets.UTF_8)))
+            writeChannel(channel, syncPacket(codec.recv, remotePath.toByteArray(Charsets.UTF_8)))
             while (true) {
                 check(!isCancelled()) { "文件传输已取消。" }
                 when (val id = readChannelUInt32(channel, 15_000)) {
                     codec.data -> {
-                        val length = readChannelUInt32(channel, 15_000).coerceAtLeast(0)
-                        require(length <= 1_048_576) { "设备返回的数据块过大。" }
+                        val length = readChannelUInt32(channel, 15_000)
+                        require(length in 0..1_048_576) { "设备返回的数据块大小无效。" }
+                        require(expectedBytes == null || length <= expectedBytes - received) { "设备返回的文件超过预期大小。" }
                         val bytes = readChannelBytes(channel, length, 15_000)
                         output.write(bytes)
                         received += bytes.size
@@ -673,11 +679,13 @@ internal class L06AdbClient(
                     }
                     codec.done -> {
                         readChannelUInt32(channel, 5_000)
+                        require(expectedBytes == null || received == expectedBytes) { "设备返回的文件不完整。" }
                         progress(received, expectedBytes)
                         return
                     }
                     codec.fail -> {
-                        val length = readChannelUInt32(channel, 5_000).coerceAtMost(64 * 1024)
+                        val length = readChannelUInt32(channel, 5_000)
+                        require(length in 0..64 * 1024) { "设备返回的错误响应大小无效。" }
                         if (length > 0) readChannelBytes(channel, length, 5_000)
                         throw IllegalStateException("设备拒绝读取远端文件。")
                     }
@@ -697,6 +705,9 @@ internal class L06AdbClient(
     ) {
         checkCurrentSession("设备连接已取消，未上传文件。")
         require(remotePath.isNotBlank() && !remotePath.contains('\u0000')) { "远端文件路径无效。" }
+        check(!isCancelled()) { "文件传输已取消。" }
+        // 包括拆分 APK 在内的流式上传同样必须先完成 shell 认证。
+        authorizeShell()
         val codec = detectSyncCodec()
         val channel = openChannel("sync:")
         var sent = 0L
@@ -714,6 +725,7 @@ internal class L06AdbClient(
                 sent += count
                 progress(sent, totalBytes)
             }
+            check(!isCancelled()) { "文件传输已取消。" }
             writeChannel(channel, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
                 .putInt(codec.done).putInt((System.currentTimeMillis() / 1000).toInt()).array())
             val reply = readChannelUInt32(channel, 15_000)

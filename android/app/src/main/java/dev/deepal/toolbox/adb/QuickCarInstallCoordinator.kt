@@ -108,14 +108,20 @@ class QuickCarInstallCoordinator(
 
     private val monitor = Object()
     private var active: Run? = null
+    private val operationGateOwner = Any()
 
     fun start() {
         synchronized(monitor) {
             check(active == null) { "安装任务仍在进行，请先取消或完成当前任务。" }
+            check(AdbCompanionOperationGate.tryBegin(operationGateOwner)) { "另一项车机 ADB 操作仍在进行，请稍后再试。" }
             val run = Run()
             run.thread = Thread({ execute(run) }, "quick-car-install").apply { isDaemon = true }
             active = run
-            run.thread.start()
+            try { run.thread.start() } catch (error: Throwable) {
+                active = null
+                AdbCompanionOperationGate.end(operationGateOwner)
+                throw error
+            }
         }
     }
 
@@ -212,7 +218,8 @@ class QuickCarInstallCoordinator(
             run.password?.fill('\u0000')
             run.password = null
             // install 返回时已收到安装及拉起命令的最终标记，之后才可关闭连接。
-            installer.disconnect()
+            try { installer.disconnect() }
+            finally { AdbCompanionOperationGate.end(operationGateOwner) }
             synchronized(monitor) {
                 if (active === run) {
                     if (run.cancelled) {

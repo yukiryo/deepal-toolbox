@@ -2,8 +2,16 @@ package dev.deepal.toolbox.adb
 
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 data class ApkSessionPiece(val file: File, val remotePath: String)
+
+/** QuickCarInstallCoordinator 与手机伴侣共用的进程级互斥门。 */
+internal object AdbCompanionOperationGate {
+    private val holder = AtomicReference<Any?>(null)
+    fun tryBegin(owner: Any): Boolean = holder.compareAndSet(null, owner)
+    fun end(owner: Any) { holder.compareAndSet(owner, null) }
+}
 
 object MultiApkInstallPolicy {
     fun temporaryPath(): String = "/data/local/tmp/deepal-split-${UUID.randomUUID().toString().replace("-", "")}.apk"
@@ -18,18 +26,18 @@ object MultiApkInstallPolicy {
 
     fun createCommand(): String = "setprop vecentek.model 1 >/dev/null 2>&1; pm install-create -r"
     fun writeCommand(sessionId: String, remotePath: String, index: Int, length: Long): String {
-        require(sessionId.all { it.isDigit() }) { "安装会话编号无效。" }
+        require(sessionId.isNotEmpty() && sessionId.all { it in '0'..'9' }) { "安装会话编号无效。" }
         require(index >= 0) { "分片序号无效。" }
         require(remotePath.isNotBlank() && !remotePath.contains('\'') && !remotePath.contains('\n'))
         require(length >= 0L) { "分片大小无效。" }
         return "pm install-write -S $length $sessionId $index '$remotePath'"
     }
     fun commitCommand(sessionId: String): String {
-        require(sessionId.all { it.isDigit() }) { "安装会话编号无效。" }
+        require(sessionId.isNotEmpty() && sessionId.all { it in '0'..'9' }) { "安装会话编号无效。" }
         return "pm install-commit $sessionId"
     }
     fun abandonCommand(sessionId: String): String {
-        require(sessionId.all { it.isDigit() }) { "安装会话编号无效。" }
+        require(sessionId.isNotEmpty() && sessionId.all { it in '0'..'9' }) { "安装会话编号无效。" }
         return "pm install-abandon $sessionId"
     }
     fun cleanupCommand(paths: List<String>): String = paths
@@ -94,9 +102,9 @@ object ShizukuActivationPolicy {
     fun starterCommand(libPath: String, packagePath: String): String {
         require(libPath.startsWith("/data/") && !libPath.contains('\''))
         require(packagePath.startsWith("/data/") && !packagePath.contains('\''))
-        return "CLASSPATH='$packagePath' app_process /system/bin moe.shizuku.starter.Starter '$libPath'"
+        return "'$libPath' --apk='$packagePath'"
     }
-    fun verifyCommand(): String = "pidof $PACKAGE"
+    fun verifyCommand(): String = "pidof shizuku_server"
 }
 
 object AdbFailureCodeMapper {
