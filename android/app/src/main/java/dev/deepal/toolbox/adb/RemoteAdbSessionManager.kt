@@ -3,6 +3,7 @@ package dev.deepal.toolbox.adb
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import java.io.File
+import java.util.ArrayDeque
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
@@ -37,12 +38,19 @@ class RemoteAdbSessionManager(
     private var disconnectCount = 0
     private data class Operation(val generation: Long)
     private val operation = ThreadLocal<Operation>()
+    private data class Notification(val state: RemoteAdbSessionSnapshot, val generation: Long,
+        val recipients: List<(RemoteAdbSessionSnapshot) -> Unit>)
+    private val notifications = ArrayDeque<Notification>()
+    private var notifying = false
 
     val snapshot: RemoteAdbSessionSnapshot get() = current
 
     fun addListener(listener: (RemoteAdbSessionSnapshot) -> Unit): AutoCloseable {
-        listeners += listener
-        runCatching { listener(current) }
+        synchronized(lifecycleLock) {
+            listeners += listener
+            notifications.add(Notification(current, generation, listOf(listener)))
+        }
+        drainNotifications()
         return AutoCloseable { listeners -= listener }
     }
 
@@ -51,7 +59,7 @@ class RemoteAdbSessionManager(
 
     private fun connectSelected(endpoint: AdbEndpoint, mode: AdbMode, label: String): RemoteAdbSessionSnapshot {
         checkOperationCurrent()
-        if (current.connected && current.endpoint == endpoint && current.mode == mode && installer.isConnected()) {
+        if (current.connected && current.endpoint == endpoint && current.mode == mode && probeConnection()) {
             return current.copy(operationBusy = false)
         }
         check(!installer.isOperationInProgress()) { "当前 ADB 操作尚未结束。" }
@@ -85,11 +93,11 @@ class RemoteAdbSessionManager(
     }
 
     fun autoReconnectIfEligible(now: Long = System.currentTimeMillis()): Boolean {
-        if (current.connected || current.operationBusy || closed || disconnecting) return false
-        val device = recentDevices.list().firstOrNull { SessionReconnectPolicy.isEligible(it, now) } ?: return false
+        if (current.operationBusy || closed || disconnecting) return false
         return runCatching {
             withOperation("auto_reconnect") {
-                if (current.connected) return@withOperation true
+                if (current.connected && probeConnection()) return@withOperation false
+                val device = recentDevices.list().firstOrNull { SessionReconnectPolicy.isEligible(it, now) } ?: return@withOperation false
                 val endpoint = AdbEndpoint(device.host, device.port,
                     kind = if (device.mode == AdbMode.L06_COMPATIBLE) AdbServiceKind.LEGACY else AdbServiceKind.TLS_CONNECT,
                     name = device.label)
@@ -108,6 +116,8 @@ class RemoteAdbSessionManager(
             generation++
             disconnectCount++
             disconnecting = true
+            setSnapshotLocked(RemoteAdbSessionSnapshot(RemoteSessionPhase.DISCONNECTED,
+                message = "车机已断开", operationBusy = current.operationBusy))
             record("disconnect", DiagnosticResult.START)
             installer.cancelInstall()
         }
@@ -194,13 +204,49 @@ class RemoteAdbSessionManager(
 
     private fun requireConnected() { check(current.connected && installer.isConnected()) { "请先连接车机。" } }
 
-    private fun publish(next: RemoteAdbSessionSnapshot) {
-        current = next
-        notifySnapshot(next)
+    private fun probeConnection(): Boolean {
+        checkOperationCurrent()
+        val result = runCatching { check(installer.executeShell("true", 3_000).exitCode == 0) { "车机连接探测失败。" } }
+        checkOperationCurrent()
+        record("connection_probe", if (result.isSuccess) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE, error = result.exceptionOrNull())
+        if (result.isSuccess) return true
+        installer.disconnect()
+        publish(current.copy(phase = RemoteSessionPhase.ERROR, message = "车机连接已中断，正在重新连接。"))
+        return false
     }
 
-    private fun notifySnapshot(next: RemoteAdbSessionSnapshot) {
-        listeners.forEach { listener -> if (current === next) runCatching { listener(next) } }
+    private fun publish(next: RemoteAdbSessionSnapshot) {
+        synchronized(lifecycleLock) {
+            // 与取消代次在同一个同步边界提交，不能在最近设备落盘返回后发布过期 CONNECTED。
+            if (operation.get()?.let { it.generation != generation || closed || disconnecting } == true) return
+            setSnapshotLocked(next)
+        }
+        drainNotifications()
+    }
+
+    private fun setSnapshotLocked(next: RemoteAdbSessionSnapshot) {
+        current = next
+        // 只保留最新状态，慢监听器不能导致无界通知积压。
+        notifications.clear()
+        notifications.add(Notification(next, generation, listeners.toList()))
+    }
+
+    private fun drainNotifications() {
+        synchronized(lifecycleLock) {
+            if (notifying) return
+            notifying = true
+        }
+        while (true) {
+            val next = synchronized(lifecycleLock) {
+                notifications.pollFirst() ?: run { notifying = false; return }
+            }
+            next.recipients.forEach { listener ->
+                val valid = synchronized(lifecycleLock) {
+                    next.generation == generation && current === next.state && listener in listeners
+                }
+                if (valid) runCatching { listener(next.state) }
+            }
+        }
     }
 
     internal fun <T> transaction(stage: String, block: () -> T): T = withOperation(stage, block)
@@ -224,7 +270,6 @@ class RemoteAdbSessionManager(
             generation
         }
         val started = System.nanoTime()
-        var idle: RemoteAdbSessionSnapshot? = null
         try {
             return synchronized(lock) {
                 operation.set(Operation(expected))
@@ -242,15 +287,16 @@ class RemoteAdbSessionManager(
                     record(stage, DiagnosticResult.FAILURE, elapsedDetail(started), error)
                     throw error
                 } finally {
-                    operation.remove()
-                    idle = current.copy(operationBusy = false)
-                    current = checkNotNull(idle)
-                    AdbCompanionOperationGate.end(operationGateOwner)
+                    synchronized(lifecycleLock) {
+                        operation.remove()
+                        setSnapshotLocked(current.copy(operationBusy = false))
+                        AdbCompanionOperationGate.end(operationGateOwner)
+                    }
                 }
             }
         } finally {
             // 此时原子门和会话锁均已释放，空闲回调可以直接发起下一项操作。
-            idle?.let(::notifySnapshot)
+            drainNotifications()
         }
     }
 

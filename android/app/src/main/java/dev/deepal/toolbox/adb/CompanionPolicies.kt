@@ -1,11 +1,13 @@
 package dev.deepal.toolbox.adb
 
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
+import java.util.zip.Inflater
 
 data class ApkSessionPiece(val file: File, val remotePath: String)
 
@@ -99,6 +101,12 @@ object ScreenshotPolicy {
             var header = false
             var data = false
             var dataEnded = false
+            var width = 0
+            var height = 0
+            var depth = 0
+            var color = 0
+            var interlaced = false
+            val pixels = ByteArrayOutputStream()
             while (true) {
                 val length = input.readInt()
                 require(length in 0..MAX_BYTES.toInt()) { "PNG 数据块大小无效。" }
@@ -113,6 +121,7 @@ object ScreenshotPolicy {
                     val count = minOf(remaining, buffer.size)
                     input.readFully(buffer, 0, count)
                     crc.update(buffer, 0, count)
+                    if (name == "IDAT") pixels.write(buffer, 0, count)
                     remaining -= count
                 }
                 require(crc.value == (input.readInt().toLong() and 0xffff_ffffL)) { "PNG 数据校验失败。" }
@@ -120,22 +129,27 @@ object ScreenshotPolicy {
                     "IHDR" -> {
                         require(!header && length == 13) { "PNG 文件头无效。" }
                         val fields = DataInputStream(buffer.inputStream())
-                        require(fields.readInt() > 0 && fields.readInt() > 0) { "PNG 图像尺寸无效。" }
-                        val depth = fields.readUnsignedByte()
-                        val color = fields.readUnsignedByte()
+                        width = fields.readInt()
+                        height = fields.readInt()
+                        require(width in 1..16_384 && height in 1..16_384) { "PNG 图像尺寸无效。" }
+                        depth = fields.readUnsignedByte()
+                        color = fields.readUnsignedByte()
                         val depths = when (color) {
                             0 -> listOf(1, 2, 4, 8, 16)
                             2, 4, 6 -> listOf(8, 16)
                             3 -> listOf(1, 2, 4, 8)
                             else -> emptyList()
                         }
-                        require(depth in depths && fields.readUnsignedByte() == 0 &&
-                            fields.readUnsignedByte() == 0 && fields.readUnsignedByte() in 0..1) { "PNG 图像格式无效。" }
+                        require(depth in depths && fields.readUnsignedByte() == 0 && fields.readUnsignedByte() == 0) { "PNG 图像格式无效。" }
+                        val interlace = fields.readUnsignedByte()
+                        require(interlace in 0..1) { "PNG 图像格式无效。" }
+                        interlaced = interlace == 1
                         header = true
                     }
                     "IDAT" -> { require(!dataEnded) { "PNG 图像数据不连续。" }; data = data || length > 0 }
                     "IEND" -> {
                         require(data && length == 0 && input.read() == -1) { "PNG 文件未完整结束。" }
+                        validatePixels(pixels.toByteArray(), width, height, depth, color, interlaced)
                         break
                     }
                     else -> { if (data) dataEnded = true }
@@ -143,6 +157,38 @@ object ScreenshotPolicy {
             }
         }
         file
+    }
+
+    private fun validatePixels(bytes: ByteArray, width: Int, height: Int, depth: Int, color: Int, interlaced: Boolean) {
+        val samples = when (color) { 2 -> 3; 4 -> 2; 6 -> 4; else -> 1 }
+        val passes = if (interlaced) listOf(intArrayOf(0, 0, 8, 8), intArrayOf(4, 0, 8, 8), intArrayOf(0, 4, 4, 8),
+            intArrayOf(2, 0, 4, 4), intArrayOf(0, 2, 2, 4), intArrayOf(1, 0, 2, 2), intArrayOf(0, 1, 1, 2))
+            else listOf(intArrayOf(0, 0, 1, 1))
+        val rows = passes.mapNotNull { pass ->
+            val columns = (width - pass[0] + pass[2] - 1) / pass[2]
+            val count = (height - pass[1] + pass[3] - 1) / pass[3]
+            if (columns <= 0 || count <= 0) null else ((columns.toLong() * samples * depth + 7) / 8).toInt() to count
+        }
+        require(rows.sumOf { (size, count) -> (size.toLong() + 1) * count } <= 128L * 1024 * 1024) { "PNG 解压数据过大。" }
+        val inflater = Inflater()
+        try {
+            inflater.setInput(bytes)
+            val buffer = ByteArray(64 * 1024)
+            fun read(count: Int) {
+                var remaining = count
+                while (remaining > 0) {
+                    val size = inflater.inflate(buffer, 0, minOf(remaining, buffer.size))
+                    require(size > 0) { "PNG 图像数据不完整。" }
+                    remaining -= size
+                }
+            }
+            rows.forEach { (size, count) -> repeat(count) {
+                read(1)
+                require(buffer[0].toInt() in 0..4) { "PNG 图像行格式无效。" }
+                read(size)
+            } }
+            require(inflater.inflate(buffer, 0, 1) == 0 && inflater.finished() && inflater.remaining == 0) { "PNG 图像压缩数据无效。" }
+        } finally { inflater.end() }
     }
 
     /** SAF 提供用户选定的输出流；所有版本都不需要公共存储写权限。 */

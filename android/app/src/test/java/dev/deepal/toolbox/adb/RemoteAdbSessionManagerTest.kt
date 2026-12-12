@@ -10,6 +10,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -283,6 +284,113 @@ class RemoteAdbSessionManagerTest {
         }
     }
 
+    @Test fun cancellationDuringRecentDeviceCommitCannotPublishConnectedOrConnectedIdle() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val entries = object : ArrayList<RecentAdbDevice>() {
+            override fun addAll(elements: Collection<RecentAdbDevice>): Boolean {
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                return super.addAll(elements)
+            }
+        }
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { device ->
+            fixture(device, recentStore = RecentAdbDeviceStore(entries)).use { fixture ->
+                val cancelled = AtomicBoolean()
+                val staleSuccess = AtomicBoolean()
+                fixture.manager.addListener { if (cancelled.get() && it.connected) staleSuccess.set(true) }.use {
+                    val connected = CountDownLatch(1)
+                    val disconnected = CountDownLatch(1)
+                    val failure = AtomicReference<Throwable?>()
+                    Thread {
+                        try { fixture.manager.connect(car) } catch (error: Throwable) { failure.set(error) }
+                        finally { connected.countDown() }
+                    }.apply { isDaemon = true; start() }
+                    try {
+                        assertTrue(entered.await(3, TimeUnit.SECONDS))
+                        device.expectClientDisconnect()
+                        Thread { fixture.manager.disconnect(); disconnected.countDown() }.apply { isDaemon = true; start() }
+                        assertTrue(fixture.cancelObserved.await(1, TimeUnit.SECONDS))
+                        cancelled.set(true)
+                    } finally { release.countDown() }
+                    assertTrue(connected.await(3, TimeUnit.SECONDS))
+                    assertTrue(disconnected.await(3, TimeUnit.SECONDS))
+                    assertTrue(failure.get() is IllegalStateException)
+                    assertFalse("取消后仍发布 CONNECTED", staleSuccess.get())
+                    assertEquals(RemoteSessionPhase.DISCONNECTED, fixture.manager.snapshot.phase)
+                    assertFalse(fixture.manager.snapshot.operationBusy)
+                }
+            }
+        }
+    }
+
+    @Test fun idleAndNextBusyCallbacksAreSerialAndCannotApplyAnOlderIdleLast() {
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { device ->
+            fixture(device).use { fixture ->
+                fixture.manager.connect(car)
+                val idleEntered = CountDownLatch(1)
+                val idleRelease = CountDownLatch(1)
+                val networkEntered = CountDownLatch(1)
+                val networkRelease = CountDownLatch(1)
+                val busyApplied = CountDownLatch(1)
+                val armed = AtomicBoolean()
+                val firstIdle = AtomicBoolean()
+                val activeCallbacks = AtomicInteger()
+                val overlap = AtomicBoolean()
+                val lastBusy = AtomicBoolean()
+                device.companionResponse = { command ->
+                    if (command.contains("echo waiting")) { networkEntered.countDown(); check(networkRelease.await(5, TimeUnit.SECONDS)) }
+                    0 to "ok"
+                }
+                val finished = CountDownLatch(2)
+                fixture.manager.addListener { state ->
+                    if (activeCallbacks.incrementAndGet() > 1) overlap.set(true)
+                    try {
+                        if (armed.get() && !state.operationBusy && firstIdle.compareAndSet(false, true)) {
+                            idleEntered.countDown(); check(idleRelease.await(5, TimeUnit.SECONDS))
+                        }
+                        lastBusy.set(state.operationBusy)
+                        if (firstIdle.get() && state.operationBusy) busyApplied.countDown()
+                    } finally { activeCallbacks.decrementAndGet() }
+                }.use {
+                    armed.set(true)
+                    Thread { try { fixture.manager.executeShell("echo ok") } finally { finished.countDown() } }
+                        .apply { isDaemon = true; start() }
+                    try {
+                        assertTrue(idleEntered.await(3, TimeUnit.SECONDS))
+                        Thread { try { fixture.manager.executeShell("echo waiting") } finally { finished.countDown() } }
+                            .apply { isDaemon = true; start() }
+                        assertTrue(networkEntered.await(3, TimeUnit.SECONDS))
+                        idleRelease.countDown()
+                        assertTrue(busyApplied.await(2, TimeUnit.SECONDS))
+                        assertFalse("同一监听器被并发调用", overlap.get())
+                        assertTrue("旧空闲状态覆盖了新忙碌状态", lastBusy.get())
+                    } finally { idleRelease.countDown(); networkRelease.countDown() }
+                    assertTrue(finished.await(3, TimeUnit.SECONDS))
+                    assertFalse(fixture.manager.snapshot.operationBusy)
+                }
+            }
+        }
+    }
+
+    @Test fun idleDisconnectedEndpointIsProbedAndReconnectedInsteadOfReused() {
+        listOf(false, true).forEach { automatic ->
+            L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { first ->
+                fixture(first).use { fixture ->
+                    fixture.manager.connect(car)
+                    fixture.manager.executeShell("echo ok")
+                    first.close()
+                    L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { next ->
+                        fixture.useDevice(next)
+                        if (automatic) assertTrue(fixture.manager.autoReconnectIfEligible()) else fixture.manager.connect(car)
+                        assertEquals(2, fixture.clientCreations)
+                        assertEquals("ok", fixture.manager.executeShell("echo ok").stdout)
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun closedRemoteShellTurnsIntoErrorAndRecentDeviceCanReconnect() {
         L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { first ->
             fixture(first).use { fixture ->
@@ -314,12 +422,12 @@ class RemoteAdbSessionManagerTest {
     }
 
     private fun fixture(device: L06AdbClientProtocolTest.FakeDevice?, failDiagnostics: Boolean = false,
-        beforeClientCreation: (() -> Unit)? = null): Fixture =
-        Fixture(temporary.newFolder(), device, failDiagnostics, beforeClientCreation)
+        beforeClientCreation: (() -> Unit)? = null, recentStore: RecentAdbDeviceStore? = null): Fixture =
+        Fixture(temporary.newFolder(), device, failDiagnostics, beforeClientCreation, recentStore)
 
     private class Fixture(directory: File, device: L06AdbClientProtocolTest.FakeDevice?, failDiagnostics: Boolean,
-        beforeClientCreation: (() -> Unit)?) : AutoCloseable {
-        val store = RecentAdbDeviceStore()
+        beforeClientCreation: (() -> Unit)?, recentStore: RecentAdbDeviceStore?) : AutoCloseable {
+        val store = recentStore ?: RecentAdbDeviceStore()
         private val keys = File(directory, "keys")
         private var currentDevice = device
         @Volatile var clientCreations = 0

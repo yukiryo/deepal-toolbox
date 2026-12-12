@@ -67,6 +67,7 @@ class RemoteCarCapabilities(
         require(directory.startsWith("/") && !directory.contains('\'')) { "远端目录无效。" }
         val bytes = localFile.length()
         var target = "$directory/${localFile.name}"
+        val names = mutableSetOf(localFile.name)
         fun quote(path: String) = "'${path.replace("'", "'\\''")}'"
         val probe = session.executeShell("if [ -e ${quote(target)} ] || [ -L ${quote(target)} ]; then echo EXISTS; " +
             "elif [ -d ${quote(directory)} ] && [ -r ${quote(directory)} ] && [ -x ${quote(directory)} ]; then echo MISSING; else exit 1; fi")
@@ -76,15 +77,37 @@ class RemoteCarCapabilities(
         if (exists && conflict == FileConflictAction.KEEP_BOTH) {
             val listed = session.executeShell("ls -1 ${quote(directory)}")
             check(listed.exitCode == 0) { "无法读取车机文件列表，未上传。" }
-            val names = listed.stdout.lineSequence().toSet() + localFile.name
+            names += listed.stdout.lineSequence().toSet()
             target = "$directory/${FilePushConflictPolicy.keepBothName(localFile.name, names)}"
         }
         val temporary = "$target.deepal-${UUID.randomUUID().toString().replace("-", "")}.tmp"
         try {
             localFile.inputStream().use { input -> session.pushStream(input, temporary, bytes, progress, isCancelled) }
             check(!isCancelled()) { "文件传输已取消。" }
-            val replaced = session.executeShell("mv -f -- ${quote(temporary)} ${quote(target)}")
-            check(replaced.exitCode == 0) { "文件已传输，但车机未能保存到目标位置。" }
+            if (conflict == FileConflictAction.OVERWRITE) {
+                // -T 禁止把同名目录（包括目录链接）解释成容器。
+                check(session.executeShell("mv -fT -- ${quote(temporary)} ${quote(target)}").exitCode == 0) {
+                    "文件已传输，但目标是目录或车机未能保存文件。"
+                }
+            } else {
+                // Android mksh 的 noclobber 使用 O_EXCL；mv -n 仅先检查再改名，仍可能覆盖并发创建的文件。
+                // 只有排他创建成功才复制完整临时文件；复制失败不删除可能已有其他写入者使用的目标。
+                var attempts = 0
+                while (true) {
+                    check(!isCancelled()) { "文件传输已取消。" }
+                    check(attempts++ < 64) { "车机同名文件持续变化，请稍后重试。" }
+                    val saved = session.executeShell("if (set -C; { cat -- ${quote(temporary)} || exit 74; } > ${quote(target)}) 2>/dev/null; " +
+                        "then echo SAVED; elif [ \"\$?\" -eq 74 ]; then exit 1; " +
+                        "elif [ -e ${quote(target)} ] || [ -L ${quote(target)} ]; then echo CONFLICT; else exit 1; fi")
+                    check(saved.exitCode == 0 && saved.stdout.trim() in listOf("SAVED", "CONFLICT")) {
+                        "车机保存文件失败，目标位置可能有未完成文件，请检查后重试。"
+                    }
+                    if (saved.stdout.trim() == "SAVED") break
+                    if (conflict == FileConflictAction.CANCEL) throw java.util.concurrent.CancellationException("目标已有同名文件，已取消保存。")
+                    names += target.substringAfterLast('/')
+                    target = "$directory/${FilePushConflictPolicy.keepBothName(localFile.name, names)}"
+                }
+            }
             FilePushResult(target, bytes)
         } finally {
             runCatching { session.executeShell("rm -f -- ${quote(temporary)}") }

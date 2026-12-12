@@ -1,6 +1,7 @@
 package dev.deepal.toolbox.adb
 
 import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.security.KeyFactory
 import java.security.interfaces.RSAPublicKey
@@ -9,6 +10,9 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.CRC32
+import java.util.zip.DeflaterOutputStream
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -84,6 +88,46 @@ class RemoteCarCapabilitiesTest {
         }
     }
 
+    @Test fun keepBothCannotOverwriteAFileCreatedDuringUpload() {
+        fixture().use { fixture ->
+            val file = temporary.newFile("same.txt").apply { writeText("new") }
+            fixture.device.remoteFiles["/sdcard/Download/same.txt"] = "old".toByteArray()
+            val inserted = AtomicBoolean()
+            val result = fixture.capabilities.pushFile(file, conflict = FileConflictAction.KEEP_BOTH, progress = { _, _ ->
+                if (inserted.compareAndSet(false, true)) fixture.device.remoteFiles["/sdcard/Download/same (2).txt"] = "other".toByteArray()
+            })
+            assertEquals("/sdcard/Download/same (3).txt", result.remotePath)
+            assertEquals("other", fixture.device.remoteFiles.getValue("/sdcard/Download/same (2).txt").toString(Charsets.UTF_8))
+            assertEquals("new", fixture.device.remoteFiles.getValue(result.remotePath).toString(Charsets.UTF_8))
+        }
+    }
+
+    @Test fun cancelCannotOverwriteAFileCreatedDuringUpload() {
+        fixture().use { fixture ->
+            val file = temporary.newFile("late.txt").apply { writeText("new") }
+            try {
+                fixture.capabilities.pushFile(file, conflict = FileConflictAction.CANCEL, progress = { _, _ ->
+                    fixture.device.remoteFiles["/sdcard/Download/late.txt"] = "other".toByteArray()
+                })
+                fail("目标在上传时出现却被覆盖")
+            } catch (_: CancellationException) { }
+            assertEquals("other", fixture.device.remoteFiles.getValue("/sdcard/Download/late.txt").toString(Charsets.UTF_8))
+            assertFalse(fixture.device.remoteFiles.keys.any { it.endsWith(".tmp") })
+        }
+    }
+
+    @Test fun overwriteCannotMoveAFileInsideAnExistingOrLateDirectory() {
+        listOf(false, true).forEach { late -> fixture().use { fixture ->
+            val file = File(temporary.newFolder(), "photos").apply { writeText("new") }
+            if (!late) fixture.directories += "/sdcard/Download/photos"
+            try {
+                fixture.capabilities.pushFile(file, progress = { _, _ -> fixture.directories += "/sdcard/Download/photos" })
+                fail("目标目录被误报为文件保存成功")
+            } catch (_: IllegalStateException) { }
+            assertTrue(fixture.device.remoteFiles.isEmpty())
+        } }
+    }
+
     @Test fun conflictCheckAndUploadHoldOneTransactionUntilMoveFinishes() {
         fixture().use { fixture ->
             val file = temporary.newFile("data.txt").apply { writeText("new data") }
@@ -127,6 +171,22 @@ class RemoteCarCapabilitiesTest {
             .forEach { file.writeBytes(it); assertTrue(ScreenshotPolicy.validate(file).isFailure) }
     }
 
+    @Test fun pngValidationRejectsInvalidCompressedPixelsEvenWithCorrectChunkChecksums() {
+        val file = temporary.newFile("pixels.png")
+        val valid = compressed(byteArrayOf(0, 1, 2, 3, 4))
+        file.writeBytes(pngWithPixels(valid))
+        assertTrue(ScreenshotPolicy.validate(file).isSuccess)
+        listOf(byteArrayOf(0), valid.copyOf(valid.size - 1), compressed(byteArrayOf(0, 1)),
+            compressed(byteArrayOf(0, 1, 2, 3, 4, 5)), compressed(byteArrayOf(5, 1, 2, 3, 4)), valid + byteArrayOf(0))
+            .forEach { pixels ->
+                file.writeBytes(pngWithPixels(pixels))
+                assertTrue("损坏的图像流被接受", ScreenshotPolicy.validate(file).isFailure)
+                assertFalse(ScreenshotPolicy.saveDocument(file) { ByteArrayOutputStream() })
+            }
+        file.writeBytes(pngWithPixels(valid, width = Int.MAX_VALUE))
+        assertTrue(ScreenshotPolicy.validate(file).isFailure)
+    }
+
     @Test fun documentSaveWorksWithoutAStoragePermissionAndCatchesDestinationFailures() {
         val file = temporary.newFile("save.png").apply { writeBytes(pngBytes()) }
         val output = ByteArrayOutputStream()
@@ -155,13 +215,18 @@ class RemoteCarCapabilitiesTest {
         fixture().use { fixture ->
             val file = temporary.newFile("private-note.txt").apply { writeText("private contents") }
             fixture.capabilities.pushFile(file)
+            fixture.screenshotBytes = pngWithPixels(byteArrayOf(0))
+            try { fixture.capabilities.screenshot(); fail("损坏截屏却成功") } catch (_: IllegalArgumentException) { }
+            fixture.screenshotBytes = pngBytes()
+            fixture.capabilities.screenshot()
             fixture.device.companionResponse = { 1 to "permission denied" }
             try { fixture.capabilities.pushFile(file); fail("冲突检查失败仍上传") } catch (_: IllegalStateException) { }
             val report = ToolboxDiagnostics.readReportContent(fixture.diagnosticDirectory,
                 ToolboxDiagnostics.formatReportHeader("test", 1, "15", 35, "test", "test"))
             assertTrue(report.contains("push_file"))
             listOf("START", "SUCCESS", "FAILURE").forEach { assertTrue(report.contains(it)) }
-            listOf(file.name, file.absolutePath, "private contents", "/sdcard/", "192.0.2", "mv -f").forEach {
+            assertTrue(report.contains("screenshot"))
+            listOf(file.name, file.absolutePath, "private contents", "/sdcard/", "192.0.2", "mv -f", "set -C").forEach {
                 assertFalse("日志泄露 $it", report.contains(it))
             }
         }
@@ -169,6 +234,25 @@ class RemoteCarCapabilitiesTest {
 
     private fun pngBytes(): ByteArray = Base64.getDecoder().decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=")
+
+    private fun compressed(bytes: ByteArray): ByteArray = ByteArrayOutputStream().also { output ->
+        DeflaterOutputStream(output).use { it.write(bytes) }
+    }.toByteArray()
+
+    private fun pngWithPixels(pixels: ByteArray, width: Int = 1): ByteArray = ByteArrayOutputStream().also { bytes ->
+        val output = DataOutputStream(bytes)
+        output.write(pngBytes().copyOf(8))
+        fun chunk(name: String, data: ByteArray) {
+            val type = name.toByteArray(Charsets.US_ASCII)
+            output.writeInt(data.size); output.write(type); output.write(data)
+            output.writeInt(CRC32().apply { update(type); update(data) }.value.toInt())
+        }
+        chunk("IHDR", ByteArrayOutputStream().also { fields -> DataOutputStream(fields).apply {
+            writeInt(width); writeInt(1); write(byteArrayOf(8, 6, 0, 0, 0))
+        } }.toByteArray())
+        chunk("IDAT", pixels)
+        chunk("IEND", byteArrayOf())
+    }.toByteArray()
 
     private fun fixture(): Fixture = Fixture(temporary.newFolder())
 
@@ -188,6 +272,7 @@ class RemoteCarCapabilitiesTest {
         val capabilities = RemoteCarCapabilities(session, cacheDirectory = directory)
         var failListing = false
         var screenshotBytes = byteArrayOf()
+        val directories = mutableSetOf<String>()
 
         init {
             AdbHostIdentity.load(keys)
@@ -201,12 +286,18 @@ class RemoteCarCapabilitiesTest {
             val command = wrapped.substringAfter("; ").substringBefore("; __dt_rc=")
             val paths = Regex("'([^']*)'").findAll(command).map { it.groupValues[1] }.toList()
             return when {
-                command.startsWith("if [ -e ") -> 0 to if (device.remoteFiles.containsKey(paths[0])) "EXISTS" else "MISSING"
+                command.startsWith("if [ -e ") -> 0 to if (device.remoteFiles.containsKey(paths[0]) || paths[0] in directories) "EXISTS" else "MISSING"
                 command.startsWith("ls -1 ") -> if (failListing) 1 to "" else 0 to
-                    device.remoteFiles.keys.map { it.substringAfterLast('/') }.joinToString("\n")
-                command.startsWith("mv -f -- ") -> {
-                    device.remoteFiles[paths[1]] = device.remoteFiles.remove(paths[0]) ?: error("临时文件缺失")
+                    (device.remoteFiles.keys + directories).map { it.substringAfterLast('/') }.joinToString("\n")
+                command.startsWith("mv -f") -> {
+                    if (command.startsWith("mv -fT") && paths[1] in directories) return 1 to "is a directory"
+                    val target = if (paths[1] in directories) paths[1] + "/" + paths[0].substringAfterLast('/') else paths[1]
+                    device.remoteFiles[target] = device.remoteFiles.remove(paths[0]) ?: error("临时文件缺失")
                     0 to ""
+                }
+                command.startsWith("if (set -C;") -> {
+                    if (device.remoteFiles.containsKey(paths[1]) || paths[1] in directories) 0 to "CONFLICT"
+                    else { device.remoteFiles[paths[1]] = device.remoteFiles.getValue(paths[0]); 0 to "SAVED" }
                 }
                 command.startsWith("rm -f -- ") -> { device.remoteFiles.remove(paths[0]); 0 to "" }
                 command.startsWith("screencap -p ") -> { device.remoteFiles[paths[0]] = screenshotBytes; 0 to "" }
