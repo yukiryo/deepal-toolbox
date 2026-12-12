@@ -6,8 +6,14 @@ import dev.deepal.toolbox.adb.LocalInstalledApp
 import dev.deepal.toolbox.adb.RecentAdbDevice
 import dev.deepal.toolbox.adb.RemoteAdbSessionSnapshot
 import dev.deepal.toolbox.adb.RemoteSessionPhase
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class CompanionUiPolicyTest {
     @Test fun compactPortraitUsesCompanion() {
@@ -34,6 +40,172 @@ class CompanionUiPolicyTest {
     @Test fun unknownWindowDoesNotBecomeCompanion() {
         assertFalse(CompanionUiPolicy.useCompanion(0, 851, 393, 440, false))
         assertFalse(CompanionUiPolicy.useCompanion(393, 851, 0, 440, false))
+    }
+
+    @Test fun tabletMaximumBoundsStayToolboxWhenFreeformConfigurationBecomesPhoneSized() {
+        val device = CompanionUiPolicy.deviceShortSideDp(2560, 1600, 320)
+        assertEquals(800, device)
+        assertFalse(CompanionUiPolicy.useCompanion(400, 700, device, 320, false))
+        assertFalse(CompanionUiPolicy.useCompanion(320, 640, device, 320, false))
+    }
+
+    @Test fun phoneMaximumBoundsDoNotFollowSplitWindowShortSide() {
+        val device = CompanionUiPolicy.deviceShortSideDp(1080, 2400, 440)
+        assertEquals(392, device)
+        assertTrue(CompanionUiPolicy.useCompanion(320, 600, device, 440, false))
+        assertFalse(CompanionUiPolicy.useCompanion(600, 320, device, 440, false))
+    }
+
+    @Test fun foldPostureUsesMaximumDisplayBoundsOfThatPosture() {
+        val folded = CompanionUiPolicy.deviceShortSideDp(1080, 2400, 440)
+        val unfolded = CompanionUiPolicy.deviceShortSideDp(2208, 1840, 440)
+        assertTrue(CompanionUiPolicy.useCompanion(392, 850, folded, 440, false))
+        assertFalse(CompanionUiPolicy.useCompanion(400, 700, unfolded, 440, false))
+        assertTrue(CompanionUiPolicy.useCompanion(392, 850, folded, 440, false))
+    }
+
+    @Test fun maximumBoundsAreRotationIndependentAndRejectUnknownMetrics() {
+        assertEquals(800, CompanionUiPolicy.deviceShortSideDp(1600, 2560, 320))
+        assertEquals(800, CompanionUiPolicy.deviceShortSideDp(2560, 1600, 320))
+        assertEquals(0, CompanionUiPolicy.deviceShortSideDp(1080, 2400, 0))
+        assertEquals(0, CompanionUiPolicy.deviceShortSideDp(0, 2400, 440))
+        assertEquals(0, CompanionUiPolicy.deviceShortSideDp(-1, 2400, 440))
+    }
+
+    @Test fun slowScanCancellationWaitsForCleanupBeforeReconnectAndRejectsLateState() = runBlocking {
+        val operations = CompanionOperations(this)
+        val entered = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val releaseCleanup = CountDownLatch(1)
+        val old = CompletableDeferred<CompanionOperations.Operation>()
+        val disconnected = CompletableDeferred<Job>()
+        val message = AtomicReference("")
+        try {
+            assertTrue(operations.launch {
+                old.complete(this)
+                try {
+                    interruptible {
+                        entered.countDown()
+                        try { CountDownLatch(1).await() } finally {
+                            interrupted.countDown()
+                            await(releaseCleanup)
+                        }
+                    }
+                } finally { publish { message.set("迟到的搜索结果") } }
+            })
+            await(entered)
+            assertTrue(operations.launch(replace = true) { previous ->
+                publish { message.set("正在断开") }
+                previous?.join()
+                publish { message.set("已断开") }
+                disconnected.complete(job)
+            })
+            await(interrupted)
+            assertFalse(disconnected.isCompleted)
+            assertFalse(operations.launch { message.set("过早重连") })
+            assertFalse(old.await().publish { message.set("迟到的进度 90%") })
+            releaseCleanup.countDown()
+            withTimeout(5_000) { disconnected.await().join() }
+            assertEquals("已断开", message.get())
+            val reconnected = CompletableDeferred<Job>()
+            assertTrue(operations.launch {
+                publish { message.set("新连接") }
+                reconnected.complete(job)
+            })
+            withTimeout(5_000) { reconnected.await().join() }
+            assertFalse(old.await().publish { message.set("旧失败提示") })
+            assertEquals("新连接", message.get())
+        } finally {
+            releaseCleanup.countDown()
+            operations.close().join()
+        }
+    }
+
+    @Test fun cancelledJobCannotPublishEvenBeforeGenerationChanges() = runBlocking {
+        val operations = CompanionOperations(this)
+        val started = CompletableDeferred<CompanionOperations.Operation>()
+        try {
+            operations.launch { started.complete(this); awaitCancellation() }
+            val operation = withTimeout(5_000) { started.await() }
+            operation.job.cancel()
+            assertFalse(operation.publish { fail("取消后不得发布进度或结果") })
+        } finally { operations.close().join() }
+    }
+
+    @Test fun closingDuringScreenshotWaitsForReturnedFileAndDisposesIt() = runBlocking {
+        val operations = CompanionOperations(this)
+        val started = CountDownLatch(1)
+        val returnFile = CountDownLatch(1)
+        val screenshot = Files.createTempFile("companion-cancel-shot", ".png").toFile()
+        val accepted = AtomicBoolean(false)
+        val cleanupObserved = AtomicBoolean(false)
+        try {
+            operations.launch {
+                // 模拟底层已完成接收、尚未把文件返回给界面的竞态。
+                withContext(NonCancellable) { started.countDown(); await(returnFile) }
+                if (!publish { accepted.set(true) }) screenshot.delete()
+            }
+            await(started)
+            // 销毁恰好发生在断开任务刚替换截图任务之后，仍须等待旧截图收尾。
+            assertTrue(operations.launch(replace = true) { previous -> previous?.join() })
+            val closed = operations.close(interrupt = { returnFile.countDown() }, cleanup = {
+                cleanupObserved.set(!screenshot.exists())
+            })
+            withTimeout(5_000) { closed.join() }
+            assertFalse(accepted.get())
+            assertFalse(screenshot.exists())
+            assertTrue(cleanupObserved.get())
+            assertFalse(operations.launch { fail("销毁后不得启动任务") })
+        } finally { returnFile.countDown(); screenshot.delete(); operations.close().join() }
+    }
+
+    @Test fun closingDisposesAlreadyAcceptedScreenshotAfterOperationFinishes() = runBlocking {
+        val operations = CompanionOperations(this)
+        val screenshot = Files.createTempFile("companion-owned-shot", ".png").toFile()
+        val accepted = CompletableDeferred<Job>()
+        try {
+            operations.launch { publish { accepted.complete(job) } }
+            withTimeout(5_000) { accepted.await().join() }
+            withTimeout(5_000) { operations.close(cleanup = { screenshot.delete() }).join() }
+            assertFalse(screenshot.exists())
+        } finally { screenshot.delete(); operations.close().join() }
+    }
+
+    @Test fun localAppsLoadWhileRemoteScanIsBusyAndOnlyOneLocalLoadRuns() = runBlocking {
+        val remote = CompanionOperations(this)
+        val local = CompanionOperations(this)
+        val remoteStarted = CountDownLatch(1)
+        val localStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val loaded = CompletableDeferred<Job>()
+        val apps = AtomicReference<List<String>>(emptyList())
+        try {
+            remote.launch { interruptible { remoteStarted.countDown(); CountDownLatch(1).await() } }
+            await(remoteStarted)
+            assertTrue(local.launch {
+                interruptible { localStarted.countDown(); await(release) }
+                publish { apps.set(listOf("本机应用")) }
+                loaded.complete(job)
+            })
+            await(localStarted)
+            assertFalse(local.launch { fail("重复读取") })
+            release.countDown()
+            withTimeout(5_000) { loaded.await().join() }
+            assertEquals(listOf("本机应用"), apps.get())
+            assertFalse(remote.launch { fail("搜索仍在执行") })
+        } finally { release.countDown(); remote.close().join(); local.close().join() }
+    }
+
+    @Test fun jobIdentityIsReadyBeforeImmediateDispatcherPublishes() = runBlocking {
+        val operations = CompanionOperations(this, Dispatchers.Unconfined)
+        var published = false
+        var prepared = false
+        assertTrue(operations.launch(prepare = { prepared = true }) {
+            assertTrue("开始状态必须早于任务执行，拦住断开按钮连点", prepared)
+            publish { published = true }
+        })
+        assertTrue(published)
+        operations.close().join()
     }
 
     @Test fun everyPhaseHasReadableStateAndFallback() {
@@ -124,4 +296,6 @@ class CompanionUiPolicyTest {
         LocalInstalledApp(name, pkg, "/private/base.apk", emptyList(), 100, false, system)
 
     private fun recent(host: String, time: Long) = RecentAdbDevice(host, 5555, AdbMode.L06_COMPATIBLE, lastConnectedAt = time)
+
+    private fun await(latch: CountDownLatch) { check(latch.await(5, TimeUnit.SECONDS)) { "受控任务未在 5 秒内到达检查点" } }
 }

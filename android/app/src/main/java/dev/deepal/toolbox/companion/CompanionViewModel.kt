@@ -24,6 +24,7 @@ data class CompanionState(
     val localApps: List<LocalInstalledApp> = emptyList(),
     val carApps: List<CarInstalledApp> = emptyList(),
     val localAppsLoaded: Boolean = false,
+    val localAppsLoading: Boolean = false,
     val carAppsLoaded: Boolean = false,
     val action: CompanionAction? = null,
     val message: String = "",
@@ -45,8 +46,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     private val capabilities = RemoteCarCapabilities(session, app)
     private val mutableState = MutableStateFlow(CompanionState())
     val state = mutableState.asStateFlow()
-    private var operation: Job? = null
-    private var generation = 0
+    private val operations = CompanionOperations(viewModelScope)
+    private val localOperations = CompanionOperations(viewModelScope)
+    private val recentOperations = CompanionOperations(viewModelScope)
     private val listener = session.addListener { snapshot ->
         mutableState.update { it.copy(session = snapshot) }
     }
@@ -54,9 +56,12 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     init { refreshRecent() }
 
     fun refreshRecent() {
-        viewModelScope.launch(Dispatchers.IO) {
+        recentOperations.launch(replace = true) {
             runCatching { CompanionUiPolicy.recentDevices(recentDevices.list()) }
-                .onSuccess { devices -> mutableState.update { it.copy(recent = devices) }; record(CompanionAction.RECENT, DiagnosticResult.SUCCESS, devices.size) }
+                .onSuccess { devices -> publish {
+                    mutableState.update { it.copy(recent = devices) }
+                    record(CompanionAction.RECENT, DiagnosticResult.SUCCESS, devices.size)
+                } }
                 .onFailure { record(CompanionAction.RECENT, DiagnosticResult.FAILURE, error = it) }
         }
     }
@@ -84,23 +89,43 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun disconnect() {
         if (mutableState.value.action == CompanionAction.DISCONNECT) return
-        generation++
-        operation?.cancel()
-        operation = null
-        runAction(CompanionAction.DISCONNECT, "正在断开车机…", "车机已断开", force = true) { session.disconnect() }
+        runAction(CompanionAction.DISCONNECT, "正在断开车机…", "车机已断开", force = true) { previous ->
+            // 先关闭网络以中止在途传输，再在 IO 线程等旧任务及临时资源收尾。
+            try { session.disconnect() } finally {
+                previous?.join()
+                if (session.snapshot.phase != RemoteSessionPhase.DISCONNECTED) session.disconnect()
+            }
+        }
     }
 
     fun scan() = runAction(CompanionAction.SCAN, "正在搜索当前网络…", "搜索完成，点击设备连接") {
-        val devices = installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE)
-        mutableState.update { it.copy(candidates = devices) }
-        record(CompanionAction.SCAN, DiagnosticResult.SUCCESS, devices.size)
-        if (devices.isEmpty()) mutableState.update { it.copy(message = "没有发现车机，请检查同一网络或手动输入地址。") }
+        val devices = interruptible { installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE) }
+        publish {
+            mutableState.update { it.copy(candidates = devices,
+                message = if (devices.isEmpty()) "没有发现车机，请检查同一网络或手动输入地址。" else it.message) }
+            record(CompanionAction.SCAN, DiagnosticResult.SUCCESS, devices.size)
+        }
     }
 
-    fun loadLocalApps() = runAction(CompanionAction.LOCAL_APPS, "正在读取本机应用…", "本机应用已刷新") {
-        val apps = LocalInstalledAppsProvider(app).list(includeSystem = true)
-        mutableState.update { it.copy(localApps = apps, localAppsLoaded = true) }
-        record(CompanionAction.LOCAL_APPS, DiagnosticResult.SUCCESS, apps.size)
+    fun loadLocalApps() {
+        // 本机包列表不使用远端会话，可以在搜索或连接车机期间独立加载。
+        localOperations.launch(prepare = { mutableState.update { it.copy(localAppsLoading = true) } }) {
+            record(CompanionAction.LOCAL_APPS, DiagnosticResult.START)
+            try {
+                val apps = interruptible { LocalInstalledAppsProvider(app).list(includeSystem = true) }
+                publish {
+                    mutableState.update { it.copy(localApps = apps, localAppsLoaded = true) }
+                    record(CompanionAction.LOCAL_APPS, DiagnosticResult.SUCCESS, apps.size)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                record(CompanionAction.LOCAL_APPS, DiagnosticResult.FAILURE, error = error)
+                publish { mutableState.update { it.copy(message = "读取本机应用失败，请点击刷新重试。") } }
+            } finally {
+                publish { mutableState.update { it.copy(localAppsLoading = false) } }
+            }
+        }
     }
 
     fun install(app: LocalInstalledApp) = runAction(CompanionAction.INSTALL, "正在安装到车机…", "车机安装完成") {
@@ -116,7 +141,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private suspend fun installPieces(pieces: List<File>) {
+    private suspend fun CompanionOperations.Operation.installPieces(pieces: List<File>) {
         // 先取得实际 shell 授权；底层仅在真实密码提示后自动认证，不在认证前上传 APK。
         check(session.executeShell("true").exitCode == 0)
         currentCoroutineContext().ensureActive()
@@ -126,7 +151,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             val job = currentCoroutineContext()[Job]!!
             session.installSplitApks(pieces, { _, _, _, percent -> updateProgress(percent) }, { !job.isActive })
         }
-        record(CompanionAction.INSTALL, DiagnosticResult.SUCCESS, pieces.size)
+        publish { record(CompanionAction.INSTALL, DiagnosticResult.SUCCESS, pieces.size) }
     }
 
     fun pushDocument(uri: Uri) = runAction(CompanionAction.PUSH_FILE, "正在传送文件…", "文件已保存到车机的 Download 文件夹，同名文件已保留") {
@@ -145,26 +170,32 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     fun screenshot() = runAction(CompanionAction.SCREENSHOT, "正在截取车机屏幕…", "车机截屏已就绪，可保存到手机") {
         val job = currentCoroutineContext()[Job]!!
         val file = capabilities.screenshot({ sent, total -> updateProgress(CompanionUiPolicy.progress(sent, total)) }, { !job.isActive })
-        mutableState.update { previous -> previous.screenshot?.delete(); previous.copy(screenshot = file) }
+        // 文件返回时可能已断开或销毁；未被当前代次接收的截图必须自行回收。
+        if (!publish {
+            val previous = mutableState.value.screenshot
+            mutableState.update { it.copy(screenshot = file) }
+            previous?.delete()
+        }) file.delete()
     }
 
     fun saveScreenshot(destination: Uri) = runAction(CompanionAction.SAVE_SCREENSHOT, "正在保存截屏…", "截屏已保存到手机") {
         val file = checkNotNull(mutableState.value.screenshot)
         check(capabilities.saveScreenshotToDocument(file, destination))
-        file.delete()
-        mutableState.update { it.copy(screenshot = null) }
+        publish { file.delete(); mutableState.update { it.copy(screenshot = null) } }
     }
 
     fun loadCarApps() = runAction(CompanionAction.CAR_APPS, "正在读取车机应用…", "车机应用已刷新") {
         val apps = capabilities.listApps()
-        mutableState.update { it.copy(carApps = apps, carAppsLoaded = true) }
-        record(CompanionAction.CAR_APPS, DiagnosticResult.SUCCESS, apps.size)
+        publish {
+            mutableState.update { it.copy(carApps = apps, carAppsLoaded = true) }
+            record(CompanionAction.CAR_APPS, DiagnosticResult.SUCCESS, apps.size)
+        }
     }
 
     fun uninstall(app: CarInstalledApp) = runAction(CompanionAction.UNINSTALL, "正在卸载车机应用…", "车机应用已卸载") {
         check(capabilities.uninstall(app.packageName))
         val apps = capabilities.listApps()
-        mutableState.update { it.copy(carApps = apps, carAppsLoaded = true) }
+        publish { mutableState.update { it.copy(carApps = apps, carAppsLoaded = true) } }
     }
 
     fun activateShizuku() = runAction(CompanionAction.SHIZUKU, "正在激活车机 Shizuku…", "车机 Shizuku 已激活") {
@@ -177,29 +208,34 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun runAction(action: CompanionAction, pending: String, success: String, force: Boolean = false,
-        block: suspend () -> Unit) {
-        if (!force && (operation?.isActive == true || mutableState.value.session.operationBusy)) return
-        val expected = ++generation
-        mutableState.update { it.copy(action = action, message = pending, progress = null) }
-        record(action, DiagnosticResult.START)
-        operation = viewModelScope.launch {
+        block: suspend CompanionOperations.Operation.(Job?) -> Unit) {
+        if (!force && mutableState.value.session.operationBusy) return
+        operations.launch(replace = force, prepare = {
+            mutableState.update { it.copy(action = action, message = pending, progress = null) }
+            record(action, DiagnosticResult.START)
+        }) { previous ->
             try {
-                withContext(Dispatchers.IO) { block() }
-                if (expected == generation) mutableState.update { it.copy(message = if (it.message == pending) success else it.message) }
-                record(action, DiagnosticResult.SUCCESS)
+                currentCoroutineContext().ensureActive()
+                block(previous)
+                publish {
+                    mutableState.update { it.copy(message = if (it.message == pending) success else it.message) }
+                    record(action, DiagnosticResult.SUCCESS)
+                }
             } catch (cancelled: CancellationException) {
                 record(action, DiagnosticResult.FAILURE, error = cancelled)
                 throw cancelled
             } catch (error: Exception) {
                 record(action, DiagnosticResult.FAILURE, error = error)
-                if (expected == generation) mutableState.update { it.copy(message = failureMessage(action)) }
+                publish { mutableState.update { it.copy(message = failureMessage(action)) } }
             } finally {
-                if (expected == generation) mutableState.update { it.copy(action = null, progress = null) }
+                publish { mutableState.update { it.copy(action = null, progress = null) } }
             }
         }
     }
 
-    private fun updateProgress(percent: Int?) { mutableState.update { it.copy(progress = percent?.coerceIn(0, 100)) } }
+    private fun CompanionOperations.Operation.updateProgress(percent: Int?) {
+        publish { mutableState.update { it.copy(progress = percent?.coerceIn(0, 100)) } }
+    }
 
     private suspend fun copyDocument(uri: Uri, output: File): File {
         requireNotNull(app.contentResolver.openInputStream(uri)).use { input ->
@@ -233,9 +269,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         listener.close()
-        mutableState.value.screenshot?.delete()
-        // disconnect 可中止阻塞中的网络任务；不在主线程等待网络收尾。
-        CoroutineScope(Dispatchers.IO).launch { runCatching { session.close() } }
+        recentOperations.close()
+        localOperations.close()
+        operations.close(interrupt = {
+            runCatching { session.close() }.onFailure { record(CompanionAction.DISCONNECT, DiagnosticResult.FAILURE, error = it) }
+        }, cleanup = { mutableState.value.screenshot?.delete() })
         super.onCleared()
     }
 
@@ -243,6 +281,53 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         private fun record(action: CompanionAction, result: DiagnosticResult, count: Int = 0, error: Throwable? = null) {
             ToolboxDiagnostics.event("companion_ui", action.name.lowercase(), result,
                 "action=${action.name} count=${count.coerceAtLeast(0)}", error)
+        }
+    }
+}
+
+/** 任务持有自己的 Job 和代次；取消后直到收尾完成前，禁止接入下一任务。 */
+internal class CompanionOperations(private val scope: CoroutineScope, private val io: CoroutineDispatcher = Dispatchers.IO) {
+    private val lock = Any()
+    private var current: Job? = null
+    private val inFlight = mutableSetOf<Job>()
+    private var generation = 0
+    private var closed = false
+
+    inner class Operation(private val expected: Int) {
+        lateinit var job: Job
+        fun publish(change: () -> Unit): Boolean = synchronized(lock) {
+            if (closed || expected != generation || current !== job || !job.isActive) false
+            else { change(); true }
+        }
+        suspend fun <T> interruptible(block: () -> T): T = runInterruptible(block = block)
+    }
+
+    fun launch(replace: Boolean = false, prepare: () -> Unit = {}, block: suspend Operation.(Job?) -> Unit): Boolean = synchronized(lock) {
+        if (closed || (!replace && current?.isCompleted == false)) return false
+        val previous = current
+        if (replace) previous?.cancel()
+        val operation = Operation(++generation)
+        val next = scope.launch(io, start = CoroutineStart.LAZY) { operation.block(previous) }
+        operation.job = next
+        current = next
+        inFlight += next
+        next.invokeOnCompletion { synchronized(lock) { inFlight -= next } }
+        prepare()
+        next.start()
+        true
+    }
+
+    fun close(interrupt: () -> Unit = {}, cleanup: () -> Unit = {}): Job {
+        val pending = synchronized(lock) {
+            closed = true
+            generation++
+            inFlight.toList().also { jobs -> jobs.forEach { it.cancel() } }
+        }
+        return CoroutineScope(io).launch {
+            try { interrupt() } finally {
+                pending.joinAll()
+                cleanup()
+            }
         }
     }
 }

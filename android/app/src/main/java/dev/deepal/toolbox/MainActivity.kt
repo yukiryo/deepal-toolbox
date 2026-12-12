@@ -447,6 +447,9 @@ class MainActivity : AppCompatActivity() {
             cancelThemeTransition()
             toolPage?.dispose()
             toolPage = null
+            currentToolId = null
+            toolTitle = ""
+            activeDestination = null
             drawer = null
             showingAbout = false
             uiContext = this
@@ -641,8 +644,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun usePhoneCompanion(): Boolean {
         val config = resources.configuration
+        val deviceSize = if (Build.VERSION.SDK_INT >= 30) {
+            windowManager.maximumWindowMetrics.bounds.let { it.width() to it.height() }
+        } else {
+            @Suppress("DEPRECATION")
+            android.graphics.Point().also { windowManager.defaultDisplay.getRealSize(it) }.let { it.x to it.y }
+        }
         return CompanionUiPolicy.useCompanion(config.screenWidthDp, config.screenHeightDp,
-            config.smallestScreenWidthDp, config.densityDpi, DeviceRoleDetector.detect(this) == DeviceRole.L06_CAR)
+            CompanionUiPolicy.deviceShortSideDp(deviceSize.first, deviceSize.second, config.densityDpi),
+            config.densityDpi, DeviceRoleDetector.detect(this) == DeviceRole.L06_CAR)
     }
 
     private fun createNavigationPanel(): LinearLayout = LinearLayout(uiContext).apply {

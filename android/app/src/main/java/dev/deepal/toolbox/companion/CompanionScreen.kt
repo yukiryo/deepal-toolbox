@@ -99,6 +99,8 @@ class CompanionScreen(private val activity: MainActivity) {
         column.addView(toolbar, fillWrap())
         operationMessage = context.text("", TextStyles.BodyMedium).apply {
             setPadding(context.dp(16f), context.dp(8f), context.dp(16f), context.dp(8f))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         column.addView(operationMessage, fillWrap())
@@ -129,6 +131,7 @@ class CompanionScreen(private val activity: MainActivity) {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            navigation.visibility = if (insets.isVisible(WindowInsetsCompat.Type.ime())) View.GONE else View.VISIBLE
             WindowInsetsCompat.CONSUMED
         }
         renderPage()
@@ -168,7 +171,7 @@ class CompanionScreen(private val activity: MainActivity) {
         }
         page.addView(content, FrameLayout.LayoutParams(-1, -1))
         update(model.state.value)
-        if (destination == CompanionDestination.INSTALL && !model.state.value.localAppsLoaded && !model.state.value.busy) model.loadLocalApps()
+        if (destination == CompanionDestination.INSTALL && !model.state.value.localAppsLoaded) model.loadLocalApps()
     }
 
     private fun connectionPage(): View = scrolled(column().apply {
@@ -179,7 +182,7 @@ class CompanionScreen(private val activity: MainActivity) {
         field("连接端口", portText, InputType.TYPE_CLASS_NUMBER) { portText = it }
         action("连接车机", enabled = { !it.busy && CompanionUiPolicy.connection(it.session).canConnect }) { model.connect(hostText, portText) }
         action("搜索当前网络", ButtonStyle.TONAL, { !it.busy }) { model.scan() }
-        action("断开连接", ButtonStyle.TEXT, { CompanionUiPolicy.connection(it.session).canDisconnect && it.action != CompanionAction.DISCONNECT }) { model.disconnect() }
+        action("断开连接", ButtonStyle.TEXT, { (it.busy || CompanionUiPolicy.connection(it.session).canDisconnect) && it.action != CompanionAction.DISCONNECT }) { model.disconnect() }
         heading("搜索结果")
         scanList = column(0).also { addView(it, fillWrap()) }
         heading("最近设备")
@@ -187,13 +190,27 @@ class CompanionScreen(private val activity: MainActivity) {
         body("请使用车机的连接端口；无线调试配对端口不能用于直连。")
     })
 
-    private fun installPage(): View = column().apply {
+    private fun installPage(): View = ListView(context).apply {
+        divider = null
+        addHeaderView(installHeader(), null, false)
+        adapter = AppRows(context)
+        setOnItemClickListener { _, _, position, _ ->
+            if (!canOperate(model.state.value)) { activity.showMessage("请先在「连接」页连接车机，等待当前操作结束。"); return@setOnItemClickListener }
+            localItems.getOrNull(position - headerViewsCount)?.let { app ->
+                val count = app.splitSourceDirs.size + 1
+                confirm("安装 ${app.name}", "将此应用安装到已连接的车机，共 $count 个 APK。已有应用需使用兼容的签名。") { model.install(app) }
+            }
+        }
+        localList = this
+    }
+
+    private fun installHeader(): View = column().apply {
         heading("安装到车机")
         body("选择本机应用，或选择 APK 文件。分片应用会连同全部分片一起安装。")
         action("选择 APK 文件（可多选分片）", enabled = ::canOperate) {
             launchPicker { pickApks.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }
         }
-        action("刷新本机应用", ButtonStyle.TEXT, { !it.busy }) { model.loadLocalApps() }
+        action("刷新本机应用", ButtonStyle.TEXT, { !it.localAppsLoading }) { model.loadLocalApps() }
         field("搜索应用名称或包名", localQuery) { localQuery = it; updateLocalList(model.state.value) }
         addView(MaterialCheckBox(context).apply {
             text = "显示系统应用"
@@ -201,17 +218,6 @@ class CompanionScreen(private val activity: MainActivity) {
             setOnCheckedChangeListener { _, checked -> includeSystem = checked; updateLocalList(model.state.value) }
         }, fillWrap())
         listSummary = context.text("", TextStyles.BodySmall).also { addView(it, fillWrap()) }
-        localList = ListView(context).apply {
-            divider = null
-            adapter = AppRows(context)
-            setOnItemClickListener { _, _, position, _ ->
-                if (!canOperate(model.state.value)) { activity.showMessage("请先在「连接」页连接车机，等待当前操作结束。"); return@setOnItemClickListener }
-                localItems.getOrNull(position)?.let { app ->
-                    val count = app.splitSourceDirs.size + 1
-                    confirm("安装 ${app.name}", "将此应用安装到已连接的车机，共 $count 个 APK。已有应用需使用兼容的签名。") { model.install(app) }
-                }
-            }
-        }.also { addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) }
     }
 
     private fun morePage(): View = scrolled(column().apply {
@@ -235,23 +241,26 @@ class CompanionScreen(private val activity: MainActivity) {
         action("关于与诊断", ButtonStyle.TEXT, { true }) { showAbout() }
     })
 
-    private fun carAppsPage(): View = column().apply {
+    private fun carAppsPage(): View = ListView(context).apply {
+        divider = null
+        addHeaderView(carAppsHeader(), null, false)
+        adapter = AppRows(context)
+        setOnItemClickListener { _, _, position, _ ->
+            if (!canOperate(model.state.value)) return@setOnItemClickListener
+            carItems.getOrNull(position - headerViewsCount)?.let { app ->
+                confirm("卸载车机应用", "确定从车机卸载 ${app.packageName}？该应用的数据也会删除。") { model.uninstall(app) }
+            }
+        }
+        carList = this
+    }
+
+    private fun carAppsHeader(): View = column().apply {
         action("返回更多", ButtonStyle.TEXT, { true }) { managingApps = false; renderPage() }
         heading("车机应用管理")
         body("显示车机用户应用，点击应用可卸载。卸载会删除该应用的数据。")
         action("刷新车机应用", ButtonStyle.TONAL, ::canOperate) { model.loadCarApps() }
         field("搜索车机应用包名", carQuery) { carQuery = it; updateCarList(model.state.value) }
         listSummary = context.text("", TextStyles.BodySmall).also { addView(it, fillWrap()) }
-        carList = ListView(context).apply {
-            divider = null
-            adapter = AppRows(context)
-            setOnItemClickListener { _, _, position, _ ->
-                if (!canOperate(model.state.value)) return@setOnItemClickListener
-                carItems.getOrNull(position)?.let { app ->
-                    confirm("卸载车机应用", "确定从车机卸载 ${app.packageName}？该应用的数据也会删除。") { model.uninstall(app) }
-                }
-            }
-        }.also { addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) }
     }
 
     private fun update(state: CompanionState) {
@@ -299,11 +308,15 @@ class CompanionScreen(private val activity: MainActivity) {
         val apps = CompanionUiPolicy.localApps(state.localApps, localQuery, includeSystem)
         if (apps != localItems) {
             localItems = apps
-            (list.adapter as AppRows).setRows(apps.map { app ->
+            (list.adapter as android.widget.HeaderViewListAdapter).wrappedAdapter.let { it as AppRows }.setRows(apps.map { app ->
                 app.name to "${app.packageName}\n${size(app.totalSizeBytes)} · ${if (app.isSplit) "分片 APK（${app.splitSourceDirs.size + 1} 个）" else "单个 APK"}"
             })
         }
-        listSummary?.text = if (!state.localAppsLoaded) "正在读取应用…" else "${apps.size} 个应用 · 无启动入口的应用可能不在列表中"
+        listSummary?.text = when {
+            state.localAppsLoading -> "正在读取应用…"
+            !state.localAppsLoaded -> "未能读取应用，请点击刷新重试。"
+            else -> "${apps.size} 个应用 · 无启动入口的应用可能不在列表中"
+        }
     }
 
     private fun updateCarList(state: CompanionState) {
@@ -311,7 +324,8 @@ class CompanionScreen(private val activity: MainActivity) {
         val apps = CompanionUiPolicy.carApps(state.carApps, carQuery)
         if (apps != carItems) {
             carItems = apps
-            (list.adapter as AppRows).setRows(apps.map { it.packageName to "点击卸载" })
+            (list.adapter as android.widget.HeaderViewListAdapter).wrappedAdapter.let { it as AppRows }
+                .setRows(apps.map { it.packageName to "点击卸载" })
         }
         listSummary?.text = if (!state.carAppsLoaded) "尚未读取车机应用" else "${apps.size} 个车机应用"
     }

@@ -19,9 +19,12 @@ data class CompanionConnectionUi(
 
 /** 使用系统原始窗口参数，在创建任一界面前决定形态；不受工具箱界面缩放影响。 */
 object CompanionUiPolicy {
-    fun useCompanion(widthDp: Int, heightDp: Int, smallestWidthDp: Int, densityDpi: Int, isVehicle: Boolean): Boolean =
+    fun deviceShortSideDp(maxWidthPixels: Int, maxHeightPixels: Int, densityDpi: Int): Int =
+        if (densityDpi > 0) (minOf(maxWidthPixels, maxHeightPixels).coerceAtLeast(0) * 160L / densityDpi).toInt() else 0
+
+    fun useCompanion(widthDp: Int, heightDp: Int, deviceShortSideDp: Int, densityDpi: Int, isVehicle: Boolean): Boolean =
         !isVehicle && densityDpi in 1 until 960 && widthDp in 1 until 600 &&
-            heightDp > widthDp && smallestWidthDp in 1 until 600
+            heightDp > widthDp && deviceShortSideDp in 1 until 600
 
     fun connection(snapshot: RemoteAdbSessionSnapshot): CompanionConnectionUi {
         val title = when (snapshot.phase) {
