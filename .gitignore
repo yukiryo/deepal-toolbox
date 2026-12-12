@@ -73,6 +73,12 @@ outputs/*.aab
 outputs/*.zip
 outputs/*.7z
 
+# Pre-release staging is rebuilt per release and shipped through GitHub Releases.
+outputs/prerelease/
+
+# Process design notes stay on this computer.
+/docs/superpowers/
+
 # Local maintenance notes are kept outside the public source package.
 /AGENTS.md
 /项目交接.md

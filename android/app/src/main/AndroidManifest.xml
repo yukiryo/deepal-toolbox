@@ -12,7 +12,6 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <!--
         包可见性：targetSdk 36 下未列出的包对 getPackageInfo 不可见，会导致“装完却查不到卡片来源”。
