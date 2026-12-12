@@ -115,7 +115,12 @@ import dev.deepal.toolbox.update.UpdateCheckResult
 import dev.deepal.toolbox.update.UpdateDialog
 import dev.deepal.toolbox.update.UpdateManager
 import dev.deepal.toolbox.update.UpdatePreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDateTime
@@ -128,6 +133,14 @@ private const val HOME_DESTINATION = 100
 private const val ABOUT_DESTINATION = 101
 private const val FIRST_TOOL_DESTINATION = 1000
 private const val DISPLAY_MENU_ID = 200
+internal const val UPDATE_INSTALL_HANDOFF_GUIDANCE = "请使用系统安装界面安装更新；如仍失败，请前往 GitHub 下载安装包手动安装。"
+
+private enum class MainPageRenderBlockReason {
+    COMPANION_MODE,
+    TOOLBAR_UNINITIALIZED,
+    CONTENT_UNINITIALIZED,
+    TOOL_PAGE_UNAVAILABLE
+}
 private const val NIGHT_MODE_MENU_ID = 201
 
 private data class ToolDefinition(
@@ -191,6 +204,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingPostNotificationsCallback: ((Boolean) -> Unit)? = null
     private lateinit var companionScreen: CompanionScreen
     private var companionMode = false
+    private var updateCheckJob: Job? = null
+    private var updateCheckIsManual = false
 
     var isExportingDiagnostics: Boolean = false
         private set
@@ -421,10 +436,66 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun checkSilentUpdate() {
-        val result = UpdateManager.checkUpdate(this, forceManual = false)
-        if (result is UpdateCheckResult.HasUpdate) {
-            UpdateDialog.show(this, result.release, uiContext)
+        requestUpdateCheck(forceManual = false)
+    }
+
+    fun checkManualUpdate() {
+        requestUpdateCheck(forceManual = true)
+    }
+
+    private fun requestUpdateCheck(forceManual: Boolean) {
+        val previous = updateCheckJob
+        if (previous != null && !previous.isCompleted && (!forceManual || updateCheckIsManual)) {
+            if (forceManual) showMessage("正在检查更新…")
+            return
         }
+
+        if (forceManual) showMessage("正在检查更新…")
+        val task = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            val currentTask = currentCoroutineContext()[Job]
+            try {
+                if (forceManual && previous != null) {
+                    previous.cancel()
+                    previous.cancelAndJoin()
+                }
+                if (currentTask == null || updateCheckJob !== currentTask) return@launch
+
+                ToolboxDiagnostics.event(
+                    "update",
+                    "check_request",
+                    DiagnosticResult.START,
+                    "source=${if (forceManual) "manual" else "automatic"}"
+                )
+                val result = UpdateManager.checkUpdate(this@MainActivity, forceManual = forceManual)
+                if (updateCheckJob !== currentTask || isFinishing || isDestroyed) return@launch
+                when (result) {
+                    is UpdateCheckResult.HasUpdate -> UpdateDialog.show(this@MainActivity, result.release, uiContext)
+                    is UpdateCheckResult.NoUpdate -> if (forceManual) {
+                        ToolboxDiagnostics.event("update", "check_request", DiagnosticResult.SUCCESS, "update_available=false")
+                        showMessage("已是最新版本（v${BuildConfig.VERSION_NAME}）")
+                    }
+                    is UpdateCheckResult.Error -> if (forceManual) {
+                        ToolboxDiagnostics.event("update", "check_request", DiagnosticResult.FAILURE, "source=manual", result.throwable)
+                        showError(result.message)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (updateCheckJob === currentTask && forceManual && !isFinishing && !isDestroyed) {
+                    ToolboxDiagnostics.eventChain("update", "check_request", "手动检查更新失败", error)
+                    showError("检查更新失败，请稍后重试。")
+                }
+            } finally {
+                if (updateCheckJob === currentTask) {
+                    updateCheckJob = null
+                    updateCheckIsManual = false
+                }
+            }
+        }
+        updateCheckJob = task
+        updateCheckIsManual = forceManual
+        task.start()
     }
 
     override fun onDestroy() {
@@ -1688,44 +1759,73 @@ class MainActivity : AppCompatActivity() {
         renderTool(animate = true)
     }
 
-    private fun renderTool(animate: Boolean = true) {
+    private fun renderTool(animate: Boolean = true): Boolean {
+        mainPageRenderBlockReason(requireToolbar = true)?.let { reason ->
+            logMainPageRenderRejected("render_tool", reason)
+            return false
+        }
+        val page = toolPage?.view
+        if (page == null) {
+            logMainPageRenderRejected("render_tool", MainPageRenderBlockReason.TOOL_PAGE_UNAVAILABLE)
+            return false
+        }
+        if (!setPage(page, selectedDestination(), animate)) return false
         if (animate) toolbar.setTitleAnimated(toolTitle) else toolbar.title = toolTitle
         updateNavigationSelection()
-        setPage(toolPage?.view ?: return, selectedDestination(), animate)
+        return true
     }
 
-    fun openInstallFromSplit(uri: Uri, name: String) {
-        val next = AdbInstallPage(this, allowQuickCarInstall = isPhoneQuickInstallEligible(), initialApk = uri, initialName = name)
-        toolPage?.dispose()
-        toolPage = next
-        currentToolId = "adb-install"
-        showingAbout = false
-        toolTitle = "安装 APK"
-        logAction("navigation", "tool", "从修改APK跳转到安装页", DiagnosticResult.SUCCESS)
-        renderTool(animate = true)
-    }
-
-    fun openInstallFromUpdate(apkFile: File, versionName: String): Result<Unit> = runCatching {
-        if (!apkFile.isFile || apkFile.length() == 0L) {
-            throw IllegalStateException("更新安装包不存在或为空")
+    fun openInstallFromSplit(uri: Uri, name: String): Result<Unit> {
+        mainPageRenderBlockReason(requireToolbar = true)?.let { reason ->
+            logMainPageRenderRejected("split_install_handoff", reason)
+            return Result.failure(IllegalStateException(splitInstallHandoffMessage(reason)))
         }
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
-        val next = AdbInstallPage(
-            activity = this,
-            allowQuickCarInstall = isPhoneQuickInstallEligible(),
-            initialApk = uri,
-            initialName = apkFile.name,
-            initialSourceLabel = "来自应用更新（v$versionName）"
-        )
-        toolPage?.dispose()
-        toolPage = next
-        currentToolId = "adb-install"
-        showingAbout = false
-        toolTitle = "安装 APK"
-        logAction("update", "open_builtin_page", "从更新弹窗载入内置安装页；目标=v$versionName", DiagnosticResult.SUCCESS)
-        renderTool(animate = true)
-    }.onFailure { error ->
-        ToolboxDiagnostics.eventChain("update", "open_builtin_page", "从更新弹窗打开内置安装页失败", error)
+        return runCatching {
+            val next = AdbInstallPage(this, allowQuickCarInstall = isPhoneQuickInstallEligible(), initialApk = uri, initialName = name)
+            toolPage?.dispose()
+            toolPage = next
+            currentToolId = "adb-install"
+            showingAbout = false
+            toolTitle = "安装 APK"
+            check(renderTool(animate = true)) { "安装页面暂不可用，请返回工具箱后重试。" }
+            logAction("navigation", "tool", "从修改APK跳转到安装页", DiagnosticResult.SUCCESS)
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain("navigation", "split_install_handoff", "从修改APK跳转到安装页失败", error)
+        }
+    }
+
+    fun openInstallFromUpdate(apkFile: File, versionName: String): Result<Unit> {
+        mainPageRenderBlockReason(requireToolbar = true)?.let { reason ->
+            logMainPageRenderRejected("update_install_handoff", reason)
+            val message = if (reason == MainPageRenderBlockReason.COMPANION_MODE) {
+                "手机端请使用系统安装界面安装更新；如仍失败，请前往 GitHub 下载安装包手动安装。"
+            } else {
+                "内置安装页暂不可用；$UPDATE_INSTALL_HANDOFF_GUIDANCE"
+            }
+            return Result.failure(IllegalStateException(message))
+        }
+        return runCatching {
+            if (!apkFile.isFile || apkFile.length() == 0L) {
+                throw IllegalStateException("更新安装包不存在或为空")
+            }
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val next = AdbInstallPage(
+                activity = this,
+                allowQuickCarInstall = isPhoneQuickInstallEligible(),
+                initialApk = uri,
+                initialName = apkFile.name,
+                initialSourceLabel = "来自应用更新（v$versionName）"
+            )
+            toolPage?.dispose()
+            toolPage = next
+            currentToolId = "adb-install"
+            showingAbout = false
+            toolTitle = "安装 APK"
+            check(renderTool(animate = true)) { "内置安装页暂不可用；$UPDATE_INSTALL_HANDOFF_GUIDANCE" }
+            logAction("update", "open_builtin_page", "从更新弹窗载入内置安装页", DiagnosticResult.SUCCESS)
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain("update", "open_builtin_page", "从更新弹窗打开内置安装页失败", error)
+        }
     }
 
     private fun showAbout() {
@@ -1740,7 +1840,34 @@ class MainActivity : AppCompatActivity() {
         renderTool(animate = true)
     }
 
-    private fun setPage(page: View, destination: Int, animate: Boolean = true) {
+    private fun mainPageRenderBlockReason(requireToolbar: Boolean): MainPageRenderBlockReason? = when {
+        companionMode -> MainPageRenderBlockReason.COMPANION_MODE
+        requireToolbar && !::toolbar.isInitialized -> MainPageRenderBlockReason.TOOLBAR_UNINITIALIZED
+        !::content.isInitialized -> MainPageRenderBlockReason.CONTENT_UNINITIALIZED
+        else -> null
+    }
+
+    private fun splitInstallHandoffMessage(reason: MainPageRenderBlockReason): String =
+        if (reason == MainPageRenderBlockReason.COMPANION_MODE) {
+            "手机伴侣不支持从修改 APK 页跳转；请在手机伴侣「安装」页选择 APK。"
+        } else {
+            "安装页面暂不可用，请返回工具箱后重试。"
+        }
+
+    private fun logMainPageRenderRejected(stage: String, reason: MainPageRenderBlockReason) {
+        ToolboxDiagnostics.event(
+            "navigation",
+            "render_rejected",
+            DiagnosticResult.FAILURE,
+            "stage=$stage reason=${reason.name.lowercase(Locale.ROOT)}"
+        )
+    }
+
+    private fun setPage(page: View, destination: Int, animate: Boolean = true): Boolean {
+        mainPageRenderBlockReason(requireToolbar = false)?.let { reason ->
+            logMainPageRenderRejected("set_page", reason)
+            return false
+        }
         val direction = MotionPolicy.resolvePageDirection(activeDestination, destination, HOME_DESTINATION)
         activeDestination = destination
         content.transitionPage(page, direction, animate)
@@ -1749,6 +1876,7 @@ class MainActivity : AppCompatActivity() {
             val liftDp = if (destination == HOME_DESTINATION) 10f else 8f
             page.staggerRevealPageContent(startDelayMs = startDelay, liftDp = liftDp)
         }
+        return true
     }
 
     fun showError(message: String) {

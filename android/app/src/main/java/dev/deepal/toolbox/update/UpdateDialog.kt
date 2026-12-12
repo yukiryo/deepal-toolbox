@@ -23,6 +23,7 @@ import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.UPDATE_INSTALL_HANDOFF_GUIDANCE
 import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
@@ -233,8 +234,8 @@ object UpdateDialog {
             if (cachedFile != null && main != null) {
                 dialog?.dismiss()
                 val handoff = main.openInstallFromUpdate(cachedFile, release.versionName)
-                handoff.onFailure { err ->
-                    main.showMessage("打开内置安装页失败：${err.message ?: "未知错误"}")
+                handoff.onFailure {
+                    main.showMessage(UPDATE_INSTALL_HANDOFF_GUIDANCE)
                 }
             }
         }.apply {
@@ -487,7 +488,7 @@ object UpdateDialog {
                             if (handoff.isSuccess) {
                                 main.showMessage("系统安装界面不可用，已将更新包载入「安装 APK」页")
                             } else {
-                                main.showMessage("无法打开安装界面：${error.message ?: "未知错误"}")
+                                main.showMessage(UPDATE_INSTALL_HANDOFF_GUIDANCE)
                             }
                             return@fold
                         }

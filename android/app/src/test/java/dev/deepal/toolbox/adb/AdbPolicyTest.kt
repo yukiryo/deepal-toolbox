@@ -1122,31 +1122,218 @@ class AdbPolicyTest {
     @Test
     fun everyAdbInstallPageCreationRequiresDetectedDeviceRole() {
         val sources = File("src/main/java").walkTopDown().filter { it.extension == "kt" }
-        var creations = 0
-        sources.forEach { file ->
-            val source = file.readText()
-            Regex("\\bAdbInstallPage\\s*\\(").findAll(source).forEach creation@ { call ->
-                if (source.take(call.range.first).trimEnd().endsWith("class")) return@creation
-                creations++
-                val arguments = source.substring(call.range.last + 1).substringBefore(')')
-                assertTrue("${file.name} 的安装页必须显式传入真实设备身份",
-                    Regex("allowQuickCarInstall\\s*=\\s*(?:\\w+\\.)?isPhoneQuickInstallEligible\\(").containsMatchIn(arguments))
-            }
-        }
-        assertTrue("必须找到安装页创建点", creations > 0)
-        val page = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
-        assertTrue("设备身份不得有默认值", page.contains("private val allowQuickCarInstall: Boolean,"))
+        val source = sources.joinToString("\n") { it.readText() }
+        assertTrue("所有安装页创建点必须直接使用真实设备身份，且构造参数必须保持必填", isAdbInstallSourceSafe(source))
     }
 
     @Test
     fun quickCarInstallRejectsVehicleBeforeStartingAndHidesItsEntry() {
         val page = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
-        val entry = page.substringAfter("private fun startQuickCarInstall(source: QuickInstallSource) {")
-            .substringBefore("if (disposed")
-        assertTrue(entry.contains("if (!allowQuickCarInstall)"))
-        assertTrue(entry.contains("\"device_role\""))
-        assertTrue(entry.contains("return"))
+        assertTrue("快捷安装必须在函数体第一条语句处按设备身份拒绝，且拒绝路径要记诊断并立即返回",
+            quickInstallGuardIsFirstAndComplete(page))
         assertTrue(page.contains("if (allowQuickCarInstall && !localDestination && !quickMode)"))
+    }
+
+    @Test
+    fun quickCarInstallSourceGateRejectsKnownBypasses() {
+        val guardedConstructor = """
+            class AdbInstallPage(private val allowQuickCarInstall: Boolean, val activity: Any)
+            fun create() = AdbInstallPage(factory(this, nested()), allowQuickCarInstall = isPhoneQuickInstallEligible())
+        """.trimIndent()
+        val commentFake = """
+            class AdbInstallPage(private val allowQuickCarInstall: Boolean, val activity: Any)
+            // AdbInstallPage(this, allowQuickCarInstall = isPhoneQuickInstallEligible())
+        """.trimIndent()
+        val stringFake = """
+            class AdbInstallPage(private val allowQuickCarInstall: Boolean, val activity: Any)
+            val sample = "AdbInstallPage(this, allowQuickCarInstall = isPhoneQuickInstallEligible())"
+        """.trimIndent()
+        val shortCircuit = """
+            class AdbInstallPage(private val allowQuickCarInstall: Boolean, val activity: Any)
+            fun create() = AdbInstallPage(this, allowQuickCarInstall = isPhoneQuickInstallEligible() || true)
+        """.trimIndent()
+        val variableBypass = """
+            class AdbInstallPage(private val allowQuickCarInstall: Boolean, val activity: Any)
+            fun create() {
+                val allow = true
+                AdbInstallPage(this, allowQuickCarInstall = allow)
+            }
+        """.trimIndent()
+        val defaultedMarker = """
+            class AdbInstallPage(private val allowQuickCarInstall: Boolean = true, val activity: Any)
+            fun create() = AdbInstallPage(this, allowQuickCarInstall = isPhoneQuickInstallEligible())
+        """.trimIndent()
+
+        assertTrue("合法的直接检测调用应通过", isAdbInstallSourceSafe(guardedConstructor))
+        assertFalse("注释中的假构造调用不得满足创建点门禁", isAdbInstallSourceSafe(commentFake))
+        assertFalse("字符串中的假构造调用不得满足创建点门禁", isAdbInstallSourceSafe(stringFake))
+        assertFalse("真实检测后再用 || true 必须被拒绝", isAdbInstallSourceSafe(shortCircuit))
+        assertFalse("通过局部变量转交必须被拒绝", isAdbInstallSourceSafe(variableBypass))
+        assertFalse("设备身份构造参数必须保持无默认值", isAdbInstallSourceSafe(defaultedMarker))
+        assertFalse("注释伪造的快捷安装防护必须被拒绝", quickInstallGuardIsFirstAndComplete(
+            """
+                private fun startQuickCarInstall(source: QuickInstallSource) {
+                    // if (!allowQuickCarInstall) { ToolboxDiagnostics.event("quick_car_install", "device_role", DiagnosticResult.FAILURE, "allowed=false"); return }
+                    if (disposed) return
+                }
+            """.trimIndent() + "\n".repeat(120)
+        ))
+        assertFalse("防护前有副作用必须被拒绝", quickInstallGuardIsFirstAndComplete(
+            """
+                private fun startQuickCarInstall(source: QuickInstallSource) {
+                    publishStatus()
+                    if (!allowQuickCarInstall) {
+                        ToolboxDiagnostics.event("quick_car_install", "device_role", DiagnosticResult.FAILURE, "allowed=false")
+                        return
+                    }
+                    if (disposed) return
+                }
+            """.trimIndent()
+        ))
+    }
+
+    private fun isAdbInstallSourceSafe(source: String): Boolean {
+        val code = maskKotlinCommentsAndStrings(source)
+        val creations = mutableListOf<String>()
+        val creationPattern = Regex("\\bAdbInstallPage\\s*\\(")
+        for (call in creationPattern.findAll(code)) {
+            if (Regex("\\bclass\\s+$").containsMatchIn(code.substring(0, call.range.first))) continue
+            val opening = call.range.last
+            val end = balancedEnd(code, opening, '(', ')') ?: return false
+            creations += code.substring(opening + 1, end - 1)
+        }
+        if (creations.isEmpty() || creations.any { !hasDirectDeviceRoleArgument(it) }) return false
+
+        val classMatch = Regex("\\bclass\\s+AdbInstallPage\\b").find(code) ?: return false
+        val opening = code.indexOf('(', classMatch.range.last + 1)
+        if (opening < 0) return false
+        val end = balancedEnd(code, opening, '(', ')') ?: return false
+        return splitTopLevelArguments(code.substring(opening + 1, end - 1)).any {
+            Regex("""^\s*private\s+val\s+allowQuickCarInstall\s*:\s*Boolean\s*$""").matches(it)
+        }
+    }
+
+    private fun hasDirectDeviceRoleArgument(arguments: String): Boolean {
+        val named = splitTopLevelArguments(arguments).mapNotNull { argument ->
+            Regex("""^\s*allowQuickCarInstall\s*=\s*(.*)$""", RegexOption.DOT_MATCHES_ALL)
+                .matchEntire(argument)?.groupValues?.get(1)?.trim()
+        }
+        if (named.size != 1) return false
+        return Regex("""^(?:it\s*\.\s*)?isPhoneQuickInstallEligible\s*\(\s*\)$""")
+            .matches(named.single())
+    }
+
+    private fun quickInstallGuardIsFirstAndComplete(source: String): Boolean {
+        val code = maskKotlinCommentsAndStrings(source)
+        val signature = Regex("""private\s+fun\s+startQuickCarInstall\s*\(\s*source\s*:\s*QuickInstallSource\s*\)\s*\{""")
+            .find(code) ?: return false
+        val bodyStart = signature.range.last
+        val bodyEnd = balancedEnd(code, bodyStart, '{', '}') ?: return false
+        val bodyCode = code.substring(bodyStart + 1, bodyEnd - 1)
+        val bodySource = source.substring(bodyStart + 1, bodyEnd - 1)
+        if (bodyCode.length !in 100..12_000) return false
+        val guard = Regex("""^\s*if\s*\(\s*!\s*allowQuickCarInstall\s*\)\s*\{""")
+            .find(bodyCode) ?: return false
+        val guardEnd = balancedEnd(bodyCode, guard.range.last, '{', '}') ?: return false
+        val guardSource = bodySource.substring(guard.range.first, guardEnd)
+        return bodyCode.substring(0, guard.range.first).isBlank() &&
+            guardSource.contains("ToolboxDiagnostics.event") &&
+            guardSource.contains("\"device_role\"") &&
+            Regex("\\breturn\\b").containsMatchIn(guard.value + guardSource)
+    }
+
+    private fun splitTopLevelArguments(source: String): List<String> {
+        val arguments = mutableListOf<String>()
+        var parentheses = 0
+        var brackets = 0
+        var braces = 0
+        var start = 0
+        source.forEachIndexed { index, char ->
+            when (char) {
+                '(' -> parentheses++
+                ')' -> parentheses--
+                '[' -> brackets++
+                ']' -> brackets--
+                '{' -> braces++
+                '}' -> braces--
+                ',' -> if (parentheses == 0 && brackets == 0 && braces == 0) {
+                    arguments += source.substring(start, index)
+                    start = index + 1
+                }
+            }
+            if (parentheses < 0 || brackets < 0 || braces < 0) return emptyList()
+        }
+        if (parentheses != 0 || brackets != 0 || braces != 0) return emptyList()
+        arguments += source.substring(start)
+        return arguments
+    }
+
+    private fun balancedEnd(source: String, opening: Int, open: Char, close: Char): Int? {
+        if (opening !in source.indices || source[opening] != open) return null
+        var depth = 0
+        for (index in opening until source.length) {
+            when (source[index]) {
+                open -> depth++
+                close -> {
+                    depth--
+                    if (depth == 0) return index + 1
+                    if (depth < 0) return null
+                }
+            }
+        }
+        return null
+    }
+
+    private fun maskKotlinCommentsAndStrings(source: String): String {
+        val masked = source.toCharArray()
+        fun blank(start: Int, end: Int) {
+            for (index in start until end) if (masked[index] != '\n' && masked[index] != '\r') masked[index] = ' '
+        }
+
+        var index = 0
+        while (index < source.length) {
+            when {
+                source.startsWith("//", index) -> {
+                    val end = source.indexOf('\n', index).let { if (it < 0) source.length else it }
+                    blank(index, end)
+                    index = end
+                }
+                source.startsWith("/*", index) -> {
+                    val start = index
+                    var depth = 1
+                    index += 2
+                    while (index < source.length && depth > 0) {
+                        when {
+                            source.startsWith("/*", index) -> { depth++; index += 2 }
+                            source.startsWith("*/", index) -> { depth--; index += 2 }
+                            else -> index++
+                        }
+                    }
+                    blank(start, index)
+                }
+                source.startsWith("\"\"\"", index) -> {
+                    val start = index
+                    index += 3
+                    val end = source.indexOf("\"\"\"", index)
+                    index = if (end < 0) source.length else end + 3
+                    blank(start, index)
+                }
+                source[index] == '"' || source[index] == '\'' -> {
+                    val start = index
+                    val quote = source[index++]
+                    while (index < source.length) {
+                        when {
+                            source[index] == '\\' -> index = (index + 2).coerceAtMost(source.length)
+                            source[index] == quote -> { index++; break }
+                            else -> index++
+                        }
+                    }
+                    blank(start, index)
+                }
+                else -> index++
+            }
+        }
+        return String(masked)
     }
 
     private fun network(id: Long, current: Boolean, address: String = "192.0.2.3/24"): AdbLanNetwork {

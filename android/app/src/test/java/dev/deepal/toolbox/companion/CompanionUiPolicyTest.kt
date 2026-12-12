@@ -269,14 +269,22 @@ class CompanionUiPolicyTest {
     }
 
     @Test fun companionManualUpdateUsesSharedDialogAndVisibleResults() {
-        val source = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
-        assertTrue(source.contains(".setNegativeButton(\"检查更新\")"))
-        assertTrue(source.contains("UpdateManager.checkUpdate(activity, forceManual = true)"))
-        assertTrue(source.contains("UpdateDialog.show(activity, result.release, activity.uiContext)"))
-        val check = blockAfter(source, "private fun checkUpdate() {")
-        assertTrue(check.contains("is UpdateCheckResult.NoUpdate ->"))
-        assertTrue(check.contains("activity.showMessage(\"已是最新版本"))
-        assertTrue(check.contains("activity.showError(result.message)"))
+        val companion = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
+        val activity = File("src/main/java/dev/deepal/toolbox/MainActivity.kt").readText()
+        assertTrue(companion.contains(".setNegativeButton(\"检查更新\")"))
+        assertTrue(companion.contains("activity.checkManualUpdate()"))
+        assertFalse("伴侣页不得保留独立更新检查任务", companion.contains("UpdateManager.checkUpdate"))
+        val coordinator = blockAfter(activity, "private fun requestUpdateCheck(forceManual: Boolean) {")
+        val waitForOld = coordinator.indexOf("previous.cancelAndJoin()")
+        val startCheck = coordinator.indexOf("UpdateManager.checkUpdate(this@MainActivity, forceManual = forceManual)")
+        assertTrue("手动检查必须先等旧任务结束", waitForOld >= 0 && waitForOld < startCheck)
+        assertTrue("手动检查须保留强制联网标记", coordinator.contains("forceManual = forceManual"))
+        assertTrue("结果发布前按任务身份校验", coordinator.contains("updateCheckJob !== currentTask"))
+        assertTrue("清除任务引用前按任务身份校验", coordinator.contains("if (updateCheckJob === currentTask)"))
+        assertTrue(coordinator.contains("is UpdateCheckResult.NoUpdate ->"))
+        assertTrue(coordinator.contains("showMessage(\"已是最新版本"))
+        assertTrue(coordinator.contains("showError(result.message)"))
+        assertTrue(coordinator.contains("UpdateDialog.show(this@MainActivity, result.release, uiContext)"))
     }
 
     @Test fun restoringCompanionDoesNotSilentlyReconnect() {

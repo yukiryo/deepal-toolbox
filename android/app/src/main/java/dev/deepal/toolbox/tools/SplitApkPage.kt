@@ -240,7 +240,10 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
             val result = ensureResult(source)
             statusText = "修改后的 APK 已准备好。请在安装页确认安装目标。"
             val outputName = inputName.removeSuffix(".apk").removeSuffix(".APK") + "-修改.apk"
-            activity.openInstallFromSplit(result, outputName)
+            // 安装包此时已改好，跳转失败不应让整个操作失败；给出可见提示即可。
+            activity.openInstallFromSplit(result, outputName).onFailure { error ->
+                activity.showMessage(error.message ?: "无法打开安装页，请在「安装 APK」页手动选择安装包。")
+            }
             result
         }
     }

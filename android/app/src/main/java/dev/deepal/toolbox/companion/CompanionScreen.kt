@@ -1,8 +1,16 @@
 package dev.deepal.toolbox.companion
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextUtils
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
@@ -33,9 +41,6 @@ import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.*
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
-import dev.deepal.toolbox.update.UpdateCheckResult
-import dev.deepal.toolbox.update.UpdateDialog
-import dev.deepal.toolbox.update.UpdateManager
 import dev.deepal.toolbox.ui.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -45,7 +50,6 @@ class CompanionScreen(private val activity: MainActivity) {
     private val model by lazy { ViewModelProvider(activity)[CompanionViewModel::class.java] }
     private var context: Context = activity
     private var collector: Job? = null
-    private var updateCheck: Job? = null
     private var mounted = false
     private var destination = CompanionDestination.CONNECTION
     private var managingApps = false
@@ -338,9 +342,36 @@ class CompanionScreen(private val activity: MainActivity) {
     }
 
     private fun showAbout() {
+        val aboutText = SpannableStringBuilder(
+            "深蓝L06工具箱 ${BuildConfig.VERSION_NAME}\n作者：雪凌Yukiryo\ngithub.com/yukiryo\n\n仅供个人使用，未经授权禁止传播。\n遇到问题时，可导出诊断日志。日志不包含密码、设备地址及文件内容。"
+        )
+        val link = "github.com/yukiryo"
+        val linkStart = aboutText.indexOf(link)
+        aboutText.setSpan(object : ClickableSpan() {
+            override fun onClick(widget: View) {
+                ToolboxDiagnostics.event("companion_ui", "author_link", DiagnosticResult.START, "点击作者主页")
+                runCatching {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/yukiryo")))
+                }.onFailure { error ->
+                    ToolboxDiagnostics.eventChain("companion_ui", "author_link", "打开作者主页失败", error)
+                    activity.showMessage("此设备未检测到浏览器，可前往 github.com/yukiryo")
+                }
+            }
+
+            override fun updateDrawState(ds: TextPaint) {
+                ds.color = context.colorOf(R.color.deepal_primary)
+                ds.isUnderlineText = true
+            }
+        }, linkStart, linkStart + link.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        val message = context.text("", TextStyles.BodyMedium).apply {
+            text = aboutText
+            movementMethod = LinkMovementMethod.getInstance()
+            highlightColor = Color.TRANSPARENT
+            setPadding(context.dp(24f), context.dp(16f), context.dp(24f), context.dp(8f))
+        }
         val dialog = MaterialAlertDialogBuilder(context)
             .setTitle("关于手机伴侣")
-            .setMessage("深蓝L06工具箱 ${BuildConfig.VERSION_NAME}\n作者：雪凌Yukiryo\ngithub.com/yukiryo\n\n仅供个人使用，未经授权禁止传播。\n遇到问题时，可导出诊断日志。日志不包含密码、设备地址及文件内容。")
+            .setView(message)
             .setNeutralButton("导出诊断日志") { _, _ -> activity.exportDiagnostics() }
             .setNegativeButton("检查更新") { _, _ -> checkUpdate() }
             .setPositiveButton("知道了", null).show()
@@ -348,27 +379,7 @@ class CompanionScreen(private val activity: MainActivity) {
     }
 
     private fun checkUpdate() {
-        if (updateCheck?.isActive == true) { activity.showMessage("正在检查更新…"); return }
-        activity.showMessage("正在检查更新…")
-        updateCheck = activity.lifecycleScope.launch {
-            ToolboxDiagnostics.event("companion_ui", "check_update", DiagnosticResult.START, "source=about")
-            val result = UpdateManager.checkUpdate(activity, forceManual = true)
-            if (activity.isFinishing || activity.isDestroyed) return@launch
-            when (result) {
-                is UpdateCheckResult.HasUpdate -> {
-                    ToolboxDiagnostics.event("companion_ui", "check_update", DiagnosticResult.SUCCESS, "update_available=true")
-                    UpdateDialog.show(activity, result.release, activity.uiContext)
-                }
-                is UpdateCheckResult.NoUpdate -> {
-                    ToolboxDiagnostics.event("companion_ui", "check_update", DiagnosticResult.SUCCESS, "update_available=false")
-                    activity.showMessage("已是最新版本（v${BuildConfig.VERSION_NAME}）")
-                }
-                is UpdateCheckResult.Error -> {
-                    ToolboxDiagnostics.event("companion_ui", "check_update", DiagnosticResult.FAILURE, "source=about", result.throwable)
-                    activity.showError(result.message)
-                }
-            }
-        }
+        activity.checkManualUpdate()
     }
 
     private fun requireCarOperation(): Boolean = canOperate(model.state.value).also { allowed ->
