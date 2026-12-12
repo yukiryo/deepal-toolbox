@@ -46,6 +46,8 @@ object DiagnosticRedactor {
     private val uriValue = Regex("(?i)\\b[a-z][a-z0-9+.-]*://[^\\s,;]+")
     private val serial = Regex("(?i)(serial|imei|deviceid|android_id)\\s*[=:]\\s*\\S+")
     private val packageFile = Regex("(?i)\\S+\\.(apk|zip|jar|dex|p12|jks|keystore|key|pem)\\b")
+    // 应用包名属于设备上的使用痕迹：只在「包= / 来源= / 跳转目标=」这类字段后脱敏，避免误伤 err=java.lang.XxxException 等诊断信息。
+    private val packageName = Regex("(?i)(包|来源[^=\\s]*|跳转目标)=([a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]+)+)")
 
     fun redact(value: String): String = value
         .let { credential.replace(it, "$1=[已隐藏]") }
@@ -57,6 +59,7 @@ object DiagnosticRedactor {
         .let { uriValue.replace(it, "[地址]") }
         .let { verificationValue.replace(it, "$1=[已隐藏]") }
         .let { packageFile.replace(it, "[文件名]") }
+        .let { packageName.replace(it, "$1=[应用]") }
         .lineSequence()
         .map { if (it.length > 512) it.take(512) + "…" else it }
         .joinToString("\n")

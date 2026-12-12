@@ -100,6 +100,22 @@ class DiagnosticsTest {
     }
 
     @Test
+    fun redactsAppPackageNamesWithoutMaskingExceptionClasses() {
+        val output = DiagnosticRedactor.redact(
+            "包=com.tinnove.qqmusic 5/5 写入成功 来源=com.egogame.egolauncher 跳转目标=com.kuwo.kwmusic",
+        )
+
+        assertFalse(output.contains("com.tinnove.qqmusic"))
+        assertFalse(output.contains("com.egogame.egolauncher"))
+        assertFalse(output.contains("com.kuwo.kwmusic"))
+        assertTrue(output.contains("包=[应用]"))
+
+        val withException = DiagnosticRedactor.redact("err=java.lang.IllegalStateException 通道=adb")
+        assertTrue(withException.contains("java.lang.IllegalStateException"))
+        assertTrue(withException.contains("adb"))
+    }
+
+    @Test
     fun formatsReportHeaderAndMatchesLegacyOrNewReportNames() {
         val header = ToolboxDiagnostics.formatReportHeader(
             versionName = "0.9.0",
