@@ -1,11 +1,13 @@
 package dev.deepal.toolbox.ui
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.os.PowerManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
@@ -108,14 +110,10 @@ object OnboardingDialog {
             gravity = Gravity.CENTER_VERTICAL
         }
         headerRow.addView(
-            context.iconPlate(
-                iconRes = R.drawable.ic_toolbox,
-                boxSizeDp = 36f,
-                iconSizeDp = 20f,
-                cornerDp = 18f,
-                backgroundColor = R.color.deepal_primary,
-                iconTint = R.color.deepal_on_primary
-            ),
+            ImageView(context).apply {
+                setImageResource(R.drawable.ic_toolbox)
+                imageTintList = ColorStateList.valueOf(context.colorOf(R.color.deepal_primary))
+            },
             LinearLayout.LayoutParams(context.dp(36f), context.dp(36f)).apply {
                 marginEnd = context.dp(12f)
             }

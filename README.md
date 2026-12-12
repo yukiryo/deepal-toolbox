@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/logo.png" alt="深蓝L06工具箱" width="120">
+
 # 深蓝L06工具箱
 
 **为深蓝 L06 车机打造的原生 Android 实用工具箱**
@@ -7,7 +9,7 @@
 应用自动缩放 · 强制锁定横屏 · 媒体增强（HUD 歌词 / 主页媒体卡片 / 氛围灯律动 / 桌面灵动岛）· APK 适配与安装
 
 [![稳定版](https://img.shields.io/badge/稳定版-v1.4.0-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
-[![开发中](https://img.shields.io/badge/开发中-2.0.0--alpha.3-f0a030?style=flat-square)](CHANGELOG.md)
+[![预发布](https://img.shields.io/badge/预发布-2.0.0--alpha.4-f0a030?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.4)
 [![Stars](https://img.shields.io/github/stars/yukiryo/deepal-toolbox?style=flat-square&label=Stars)](https://github.com/yukiryo/deepal-toolbox/stargazers)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.x-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](android/app/src/main/java)
@@ -67,13 +69,13 @@
 
 </div>
 
-> 截图为 MuMu 模拟器按车机规格（2560×1440 / 1280dpi）拍摄的 **2.0.0-alpha.3 开发界面**，用于展示界面布局；HUD、主页媒体卡片与氛围灯效果需在实车验证。首页「媒体增强 · 已开启」表示四个子功能中至少有一个已开启，媒体增强页的「运行状态 · 已关闭」则只针对其中的 HUD 歌词同步。
+> 截图为 MuMu 模拟器按车机规格（2560×1440 / 1280dpi）拍摄的 **2.0.0-alpha.4 深色界面**，用于展示界面布局；HUD、主页媒体卡片与氛围灯效果需在实车验证。
 
 ---
 
 ## 功能一览
 
-表中「稳定版」「2.0」两列标出能力可用的通道：**稳定版**为 [v1.4.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) 已发布能力；**2.0** 为 2.0 系列能力，其中 `2.0.0-alpha.2` 已作为预发布公开、`2.0.0-alpha.3` 仍在开发中（见 [CHANGELOG](CHANGELOG.md)）。
+表中「稳定版」「2.0」两列标出能力可用的通道：**稳定版**为 [v1.4.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) 已发布能力；**2.0** 为 2.0 系列预发布能力，目前最新为 [2.0.0-alpha.4](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.4)（见 [CHANGELOG](CHANGELOG.md)）。
 
 | 模块 | 能做什么 | 稳定版 | 2.0 | 前提 |
 | --- | --- | :---: | :---: | :---: |
@@ -91,7 +93,7 @@
 | **界面与引导** | 首次安装 3 步引导、夜间模式圆形波纹切换、一体化侧边栏、100%～200% 界面大小调节 | ✅ | ✅ | — |
 
 - **稳定版前提**：v1.4.0 中自动缩放与强制锁定横屏依赖 Shizuku；本机 ADB 在稳定版只用于「安装 APK」与「应用内更新」。
-- **2.0 前提**：`2.0.0-alpha.2`（已作为预发布公开）起把本机 ADB 扩展为与 Shizuku 并列的全局执行方式；`2.0.0-alpha.3` 仍在开发中，**尚未发布**，手机一键装到车机随 alpha.3 提供。
+- **2.0 前提**：`2.0.0-alpha.2` 起把本机 ADB 扩展为与 Shizuku 并列的全局执行方式；手机一键装到车机自 `2.0.0-alpha.3` 起提供，最新预发布为 `2.0.0-alpha.4`。
 
 ---
 
@@ -102,8 +104,7 @@
 | 通道 | 版本 | 说明 |
 | --- | --- | --- |
 | **稳定版** | [v1.4.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」默认读取此通道 |
-| **预发布** | [2.0.0-alpha.2](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.2) | 标记为 Pre-release，需手动从 Releases 下载 |
-| **开发中** | `2.0.0-alpha.3` | 代码已在仓库中，**尚未发布 Release**；发布后本页与 [试用指南](PRERELEASE.md) 会同步更新 |
+| **预发布** | [2.0.0-alpha.4](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.4) | 标记为 Pre-release，需手动从 Releases 下载；使用说明见 [试用指南](PRERELEASE.md) |
 
 ### 安装步骤
 
@@ -138,12 +139,25 @@
 | 指标 | 数值 |
 | --- | --- |
 | 当前稳定版 | `1.4.0`（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
-| 开发中版本 | `2.0.0-alpha.3` / versionCode 80（未发布） |
-| 已发布版本 | 38 个 Release（含 Pre-release） |
-| 代码规模 | 141 个 Kotlin 源文件，约 4.3 万行非空代码 |
-| 单元测试 | 57 个测试文件、600 项 `@Test` |
+| 最新预发布 | `2.0.0-alpha.4` / versionCode 81（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.4)） |
+| 已发布版本 | 40 个 Release（含 Pre-release） |
+| 代码规模 | 144 个 Kotlin 源文件，约 4.4 万行非空代码 |
+| 单元测试 | 60 个测试文件、671 项 `@Test` |
 | 支持系统 | Android 8.0（API 26）及以上，targetSdk 36 |
 | 开源协议 | GNU GPL-3.0 |
+
+<div align="center">
+
+<a href="https://github.com/yukiryo/deepal-toolbox">
+  <img src="https://github-readme-stats.vercel.app/api/pin/?username=yukiryo&repo=deepal-toolbox&theme=transparent&hide_border=true&locale=cn&description_lines_count=3" alt="GitHub 仓库概况" height="150">
+</a>
+<a href="https://github.com/yukiryo/deepal-toolbox">
+  <img src="https://github-readme-stats.vercel.app/api/top-langs/?username=yukiryo&layout=compact&theme=transparent&hide_border=true&locale=cn&langs_count=6" alt="主要语言构成" height="150">
+</a>
+
+</div>
+
+> 上方卡片由 [github-readme-stats](https://github.com/anuraghazra/github-readme-stats) 实时生成，数据来自 GitHub 账户。
 
 ---
 

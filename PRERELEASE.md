@@ -1,12 +1,12 @@
-# 2.0 系列试用指南（2.0.0-alpha.3 开发中）
+# 2.0 系列试用指南（最新 2.0.0-alpha.4）
 
 [← 返回项目主页](README.md)
 
-本指南适用于 2.0 系列。当前最新稳定版为 [v1.4.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v1.4.0)，线上最新的预发布版本为 [2.0.0-alpha.2](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.2)（全局双执行方式等能力自 alpha.2 起已公开），稳定版操作可参考[既有使用说明](outputs/深蓝L06工具箱-使用说明.md)。
+本指南适用于 2.0 系列。当前最新稳定版为 [v1.4.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v1.4.0)，线上最新的预发布版本为 [2.0.0-alpha.4](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.4)（全局双执行方式自 alpha.2 起已公开），稳定版操作可参考[既有使用说明](outputs/深蓝L06工具箱-使用说明.md)。
 
-**alpha.3 目前仍在开发中，尚未发布 Release**：代码已进入仓库，安装包与发布说明会在正式发布时一并提供；发布后本页的版本号与下载说明会同步更新。现在可下载体验的是 `2.0.0-alpha.2`。
+**2.0.0-alpha.4 已发布**（`versionCode 81`），可从 [Releases](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0-alpha.4) 手动下载。
 
-**alpha.3 重点**（`2.0.0-alpha.3 / versionCode 80`，开发中）：手机端一键把工具箱装到车机；优化手机竖屏一键安装首屏布局；修复本机执行方式状态面板与一键安装提示问题。全局执行方式在「关于」页直接单选自 alpha.2 起提供。
+**alpha.4 重点**：手机端伴侣三页界面正式接入（连接 / 安装 / 更多），手机竖屏打开即进入伴侣形态，横屏、宽屏与车机形态仍保持原有六个工具界面；手机一键把工具箱装到车机；应用全局图标统一为全新矢量标识。全局执行方式在「关于」页直接单选自 alpha.2 起提供。
 
 | 目录 | |
 | --- | --- |

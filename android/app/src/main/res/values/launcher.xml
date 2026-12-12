@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <!-- The blue plate is a circle in the foreground, independent of launcher masks. -->
-  <color name="ic_launcher_background">#00000000</color>
+  <!-- 自适应图标背景：与源矢量图 #000517 深空底色一致，掩模由启动器决定。 -->
+  <color name="ic_launcher_background">#000517</color>
   <item name="ic_launcher" type="mipmap">@mipmap/ic_launcher</item>
   <item name="ic_launcher_round" type="mipmap">@mipmap/ic_launcher_round</item>
 </resources>

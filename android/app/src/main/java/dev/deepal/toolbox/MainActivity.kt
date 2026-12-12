@@ -756,14 +756,12 @@ class MainActivity : AppCompatActivity() {
         }
         val badgeIcon = ImageView(uiContext).apply {
             setImageResource(R.drawable.ic_toolbox)
+            imageTintList = ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_primary))
         }
         val badgeSize = uiContext.dp(40f)
-        val badgeIconSize = uiContext.dp(22f)
+        val badgeIconSize = uiContext.dp(32f)
+        // 品牌图标直接展示，不再加圆形底板。
         val badgeContainer = FrameLayout(uiContext).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(uiContext.colorOf(R.color.deepal_primary))
-            }
             addView(badgeIcon, FrameLayout.LayoutParams(badgeIconSize, badgeIconSize, Gravity.CENTER))
         }
         row.addView(
@@ -836,9 +834,8 @@ class MainActivity : AppCompatActivity() {
         val pillBg = if (selected) uiContext.colorOf(R.color.deepal_secondary_container) else Color.TRANSPARENT
         item.container.background = uiContext.roundedRipple(pillBg, cornerDp = 999f)
         if (item.badgeContainer != null) {
-            val badgeBg = uiContext.colorOf(if (selected) R.color.deepal_primary else R.color.deepal_primary_container)
-            val badgeFg = uiContext.colorOf(if (selected) R.color.deepal_on_primary else R.color.deepal_on_primary_container)
-            (item.badgeContainer.background as? GradientDrawable)?.setColor(badgeBg)
+            // 品牌图标无底板，仅按选中态调整图标颜色。
+            val badgeFg = uiContext.colorOf(if (selected) R.color.deepal_primary else R.color.deepal_on_surface)
             item.badgeIcon?.imageTintList = ColorStateList.valueOf(badgeFg)
             item.titleView.setTextColor(
                 uiContext.colorOf(if (selected) R.color.deepal_on_secondary_container else R.color.deepal_on_surface)

@@ -2,6 +2,7 @@ package dev.deepal.toolbox.tools
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Outline
 import android.net.Uri
@@ -44,6 +45,7 @@ import dev.deepal.toolbox.ui.addSupportingSection
 import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.cardColumn
+import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.iconPlate
 import dev.deepal.toolbox.ui.logAction
@@ -315,14 +317,10 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val brandIcon = context.iconPlate(
-            iconRes = R.drawable.ic_toolbox,
-            boxSizeDp = 52f,
-            iconSizeDp = 28f,
-            cornerDp = 26f,
-            backgroundColor = R.color.deepal_primary,
-            iconTint = R.color.deepal_on_primary
-        )
+        val brandIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_toolbox)
+            imageTintList = ColorStateList.valueOf(context.colorOf(R.color.deepal_primary))
+        }
         heroRow.addView(
             brandIcon,
             LinearLayout.LayoutParams(context.dp(52f), context.dp(52f)).apply {
