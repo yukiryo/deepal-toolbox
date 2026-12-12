@@ -121,6 +121,7 @@ import java.io.FileOutputStream
  */
 class AdbInstallPage(
     private val activity: MainActivity,
+    private val allowQuickCarInstall: Boolean,
     initialApk: Uri? = null,
     initialName: String? = null,
     initialSourceLabel: String = "来自APK修改",
@@ -656,6 +657,10 @@ class AdbInstallPage(
     private fun selfApkLabel(): String = "本机深蓝L06工具箱（v${BuildConfig.VERSION_NAME}，离线自取）"
 
     private fun startQuickCarInstall(source: QuickInstallSource) {
+        if (!allowQuickCarInstall) {
+            ToolboxDiagnostics.event("quick_car_install", "device_role", DiagnosticResult.FAILURE, "allowed=false reason=vehicle")
+            return
+        }
         if (disposed || isBusy || localAdbProbing || quickCancelling) return
         if (quickCoordinator != null || quickInstaller != null) {
             cancelQuickCarInstall { startQuickCarInstall(source) }
@@ -1857,7 +1862,7 @@ class AdbInstallPage(
         setControlTreeEnabled(connectionModeGroup, !quickCancelling && (!quickMode || !isBusy))
         hostInput?.isEnabled = !quickMode
         connectionPortInput?.isEnabled = !quickMode
-        quickInstallButton?.visibility = if (!localDestination && !quickMode) View.VISIBLE else View.GONE
+        quickInstallButton?.visibility = if (allowQuickCarInstall && !localDestination && !quickMode) View.VISIBLE else View.GONE
         quickInstallButton?.isEnabled = !isBusy && !localAdbProbing
 
         val connectedEndpoint = adbInstaller.currentEndpoint()

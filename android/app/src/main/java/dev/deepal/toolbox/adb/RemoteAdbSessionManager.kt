@@ -92,6 +92,7 @@ class RemoteAdbSessionManager(
         }
     }
 
+    /** 保留底层恢复能力；伴侣进程重建后由用户点击最近设备重连，避免静默恢复远程控制，因此界面不调用。 */
     fun autoReconnectIfEligible(now: Long = System.currentTimeMillis()): Boolean {
         if (current.operationBusy || closed || disconnecting) return false
         return runCatching {

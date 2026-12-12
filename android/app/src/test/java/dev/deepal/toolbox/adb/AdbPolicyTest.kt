@@ -1119,6 +1119,36 @@ class AdbPolicyTest {
         assertTrue(verificationSection.contains("\"verification_dialog\""))
     }
 
+    @Test
+    fun everyAdbInstallPageCreationRequiresDetectedDeviceRole() {
+        val sources = File("src/main/java").walkTopDown().filter { it.extension == "kt" }
+        var creations = 0
+        sources.forEach { file ->
+            val source = file.readText()
+            Regex("\\bAdbInstallPage\\s*\\(").findAll(source).forEach creation@ { call ->
+                if (source.take(call.range.first).trimEnd().endsWith("class")) return@creation
+                creations++
+                val arguments = source.substring(call.range.last + 1).substringBefore(')')
+                assertTrue("${file.name} 的安装页必须显式传入真实设备身份",
+                    Regex("allowQuickCarInstall\\s*=\\s*(?:\\w+\\.)?isPhoneQuickInstallEligible\\(").containsMatchIn(arguments))
+            }
+        }
+        assertTrue("必须找到安装页创建点", creations > 0)
+        val page = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
+        assertTrue("设备身份不得有默认值", page.contains("private val allowQuickCarInstall: Boolean,"))
+    }
+
+    @Test
+    fun quickCarInstallRejectsVehicleBeforeStartingAndHidesItsEntry() {
+        val page = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
+        val entry = page.substringAfter("private fun startQuickCarInstall(source: QuickInstallSource) {")
+            .substringBefore("if (disposed")
+        assertTrue(entry.contains("if (!allowQuickCarInstall)"))
+        assertTrue(entry.contains("\"device_role\""))
+        assertTrue(entry.contains("return"))
+        assertTrue(page.contains("if (allowQuickCarInstall && !localDestination && !quickMode)"))
+    }
+
     private fun network(id: Long, current: Boolean, address: String = "192.0.2.3/24"): AdbLanNetwork {
         val pieces = address.split('/')
         val interfaceIndex = pieces[0].substringAfter('%', "").toIntOrNull() ?: 1

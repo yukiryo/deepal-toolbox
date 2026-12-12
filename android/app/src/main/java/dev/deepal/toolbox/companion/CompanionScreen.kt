@@ -33,6 +33,9 @@ import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.*
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.update.UpdateCheckResult
+import dev.deepal.toolbox.update.UpdateDialog
+import dev.deepal.toolbox.update.UpdateManager
 import dev.deepal.toolbox.ui.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -42,6 +45,7 @@ class CompanionScreen(private val activity: MainActivity) {
     private val model by lazy { ViewModelProvider(activity)[CompanionViewModel::class.java] }
     private var context: Context = activity
     private var collector: Job? = null
+    private var updateCheck: Job? = null
     private var mounted = false
     private var destination = CompanionDestination.CONNECTION
     private var managingApps = false
@@ -246,10 +250,13 @@ class CompanionScreen(private val activity: MainActivity) {
         addHeaderView(carAppsHeader(), null, false)
         adapter = AppRows(context)
         setOnItemClickListener { _, _, position, _ ->
-            if (!canOperate(model.state.value)) return@setOnItemClickListener
-            carItems.getOrNull(position - headerViewsCount)?.let { app ->
-                confirm("卸载车机应用", "确定从车机卸载 ${app.packageName}？该应用的数据也会删除。") { model.uninstall(app) }
-            }
+            if (!requireCarOperation()) return@setOnItemClickListener
+            carItems.getOrNull(position - headerViewsCount)?.let(model::openApp)
+        }
+        setOnItemLongClickListener { _, _, position, _ ->
+            val app = carItems.getOrNull(position - headerViewsCount) ?: return@setOnItemLongClickListener false
+            if (requireCarOperation()) showCarAppActions(app)
+            true
         }
         carList = this
     }
@@ -257,7 +264,7 @@ class CompanionScreen(private val activity: MainActivity) {
     private fun carAppsHeader(): View = column().apply {
         action("返回更多", ButtonStyle.TEXT, { true }) { managingApps = false; renderPage() }
         heading("车机应用管理")
-        body("显示车机用户应用，点击应用可卸载。卸载会删除该应用的数据。")
+        body("显示车机用户应用，点击启动，长按可强行停止或卸载。卸载会删除该应用的数据。")
         action("刷新车机应用", ButtonStyle.TONAL, ::canOperate) { model.loadCarApps() }
         field("搜索车机应用包名", carQuery) { carQuery = it; updateCarList(model.state.value) }
         listSummary = context.text("", TextStyles.BodySmall).also { addView(it, fillWrap()) }
@@ -325,7 +332,7 @@ class CompanionScreen(private val activity: MainActivity) {
         if (apps != carItems) {
             carItems = apps
             (list.adapter as android.widget.HeaderViewListAdapter).wrappedAdapter.let { it as AppRows }
-                .setRows(apps.map { it.packageName to "点击卸载" })
+                .setRows(apps.map { it.packageName to "点击启动 · 长按更多操作" })
         }
         listSummary?.text = if (!state.carAppsLoaded) "尚未读取车机应用" else "${apps.size} 个车机应用"
     }
@@ -335,7 +342,49 @@ class CompanionScreen(private val activity: MainActivity) {
             .setTitle("关于手机伴侣")
             .setMessage("深蓝L06工具箱 ${BuildConfig.VERSION_NAME}\n作者：雪凌Yukiryo\ngithub.com/yukiryo\n\n仅供个人使用，未经授权禁止传播。\n遇到问题时，可导出诊断日志。日志不包含密码、设备地址及文件内容。")
             .setNeutralButton("导出诊断日志") { _, _ -> activity.exportDiagnostics() }
+            .setNegativeButton("检查更新") { _, _ -> checkUpdate() }
             .setPositiveButton("知道了", null).show()
+        activity.fitDialogWindow(dialog)
+    }
+
+    private fun checkUpdate() {
+        if (updateCheck?.isActive == true) { activity.showMessage("正在检查更新…"); return }
+        activity.showMessage("正在检查更新…")
+        updateCheck = activity.lifecycleScope.launch {
+            ToolboxDiagnostics.event("companion_ui", "check_update", DiagnosticResult.START, "source=about")
+            val result = UpdateManager.checkUpdate(activity, forceManual = true)
+            if (activity.isFinishing || activity.isDestroyed) return@launch
+            when (result) {
+                is UpdateCheckResult.HasUpdate -> {
+                    ToolboxDiagnostics.event("companion_ui", "check_update", DiagnosticResult.SUCCESS, "update_available=true")
+                    UpdateDialog.show(activity, result.release, activity.uiContext)
+                }
+                is UpdateCheckResult.NoUpdate -> {
+                    ToolboxDiagnostics.event("companion_ui", "check_update", DiagnosticResult.SUCCESS, "update_available=false")
+                    activity.showMessage("已是最新版本（v${BuildConfig.VERSION_NAME}）")
+                }
+                is UpdateCheckResult.Error -> {
+                    ToolboxDiagnostics.event("companion_ui", "check_update", DiagnosticResult.FAILURE, "source=about", result.throwable)
+                    activity.showError(result.message)
+                }
+            }
+        }
+    }
+
+    private fun requireCarOperation(): Boolean = canOperate(model.state.value).also { allowed ->
+        if (!allowed) activity.showMessage("请先在「连接」页连接车机，等待当前操作结束。")
+    }
+
+    private fun showCarAppActions(app: CarInstalledApp) {
+        val dialog = MaterialAlertDialogBuilder(context).setTitle(app.packageName)
+            .setItems(arrayOf("强行停止", "卸载")) { _, index ->
+                if (!requireCarOperation()) return@setItems
+                if (index == 0) {
+                    confirm("强行停止车机应用", "确定停止 ${app.packageName}？未保存的内容可能丢失。") { model.forceStop(app) }
+                } else {
+                    confirm("卸载车机应用", "确定从车机卸载 ${app.packageName}？该应用的数据也会删除。") { model.uninstall(app) }
+                }
+            }.setNegativeButton("取消", null).show()
         activity.fitDialogWindow(dialog)
     }
 

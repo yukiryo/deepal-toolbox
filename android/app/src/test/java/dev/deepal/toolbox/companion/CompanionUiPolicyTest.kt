@@ -9,6 +9,7 @@ import dev.deepal.toolbox.adb.RemoteSessionPhase
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -244,6 +245,46 @@ class CompanionUiPolicyTest {
         assertFalse(CompanionUiPolicy.connection(RemoteAdbSessionSnapshot(RemoteSessionPhase.DISCONNECTED)).canDisconnect)
     }
 
+    @Test fun disconnectedSessionExplainsManualReconnectAfterReopening() {
+        val ui = CompanionUiPolicy.connection(RemoteAdbSessionSnapshot(RemoteSessionPhase.DISCONNECTED))
+        assertTrue(ui.message.contains("应用重开后需要重新连接车机"))
+        assertTrue(ui.message.contains("最近设备"))
+        assertTrue(ui.canConnect)
+        assertFalse(ui.canOperate)
+    }
+
+    @Test fun phoneAndCarShareStartupAndPeriodicUpdateChecks() {
+        val source = File("src/main/java/dev/deepal/toolbox/MainActivity.kt").readText()
+        val onCreate = source.substringAfter("override fun onCreate(savedInstanceState: Bundle?)")
+            .substringBefore("onBackPressedDispatcher.addCallback")
+        val carOnly = blockAfter(onCreate, "if (!companionMode) {")
+        assertTrue(carOnly.contains("showOnboarding(manual = false)"))
+        assertFalse("启动检查不得仍被车机门控包住", carOnly.contains("checkSilentUpdate()"))
+        assertTrue(onCreate.contains("if (!startupUpdateHandled && UpdatePreferences.isCheckOnStartup(this))"))
+        val onResume = source.substringAfter("override fun onResume() {").substringBefore("fun showOnboarding(")
+        val phoneOnly = blockAfter(onResume, "if (companionMode) {")
+        assertTrue(phoneOnly.contains("companionScreen.resume()"))
+        assertFalse("手机不得在周期检查前返回", phoneOnly.contains("return"))
+        assertTrue(onResume.contains("UpdatePreferences.isCheckPeriodic(this) && UpdateManager.shouldCheckPeriodic(now, last)"))
+    }
+
+    @Test fun companionManualUpdateUsesSharedDialogAndVisibleResults() {
+        val source = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
+        assertTrue(source.contains(".setNegativeButton(\"检查更新\")"))
+        assertTrue(source.contains("UpdateManager.checkUpdate(activity, forceManual = true)"))
+        assertTrue(source.contains("UpdateDialog.show(activity, result.release, activity.uiContext)"))
+        val check = blockAfter(source, "private fun checkUpdate() {")
+        assertTrue(check.contains("is UpdateCheckResult.NoUpdate ->"))
+        assertTrue(check.contains("activity.showMessage(\"已是最新版本"))
+        assertTrue(check.contains("activity.showError(result.message)"))
+    }
+
+    @Test fun restoringCompanionDoesNotSilentlyReconnect() {
+        val source = File("src/main/java/dev/deepal/toolbox/companion/CompanionViewModel.kt").readText()
+        assertFalse(source.contains("autoReconnectIfEligible("))
+        assertTrue(blockAfter(source, "init {").contains("refreshRecent()"))
+    }
+
     @Test fun localAppsSortByNameThenPackageAndRemoveDuplicates() {
         val apps = listOf(app("Zebra", "org.z"), app("Alpha", "org.b"), app("alpha", "org.a"), app("Alpha", "org.b"))
         assertEquals(listOf("org.a", "org.b", "org.z"), CompanionUiPolicy.localApps(apps, "", false).map { it.packageName })
@@ -290,6 +331,16 @@ class CompanionUiPolicyTest {
         assertEquals(50, CompanionUiPolicy.progress(4_000_000_000, 8_000_000_000))
         assertEquals(100, CompanionUiPolicy.progress(Long.MAX_VALUE, 1))
         assertEquals(0, CompanionUiPolicy.progress(-1, 100))
+    }
+
+    private fun blockAfter(source: String, marker: String): String {
+        val start = source.indexOf(marker).also { assertTrue("未找到 $marker", it >= 0) } + marker.length
+        var depth = 1
+        for (index in start until source.length) {
+            if (source[index] == '{') depth++
+            if (source[index] == '}' && --depth == 0) return source.substring(start, index)
+        }
+        error("代码块未闭合：$marker")
     }
 
     private fun app(name: String, pkg: String, system: Boolean = false) =

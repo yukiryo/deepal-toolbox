@@ -36,7 +36,7 @@ object CompanionUiPolicy {
         }
         val message = snapshot.message.ifBlank {
             when (snapshot.phase) {
-                RemoteSessionPhase.DISCONNECTED -> "将手机与车机连接到同一网络，然后搜索或输入车机地址。"
+                RemoteSessionPhase.DISCONNECTED -> "将手机与车机连接到同一网络，然后搜索或输入车机地址。应用重开后需要重新连接车机，可点击最近设备。"
                 RemoteSessionPhase.CONNECTING -> "正在连接车机，请在车机上确认调试授权。"
                 RemoteSessionPhase.CONNECTED -> "可以安装应用、传送文件和管理车机。"
                 RemoteSessionPhase.RECONNECTING -> "正在重新连接最近使用的车机。"

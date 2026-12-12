@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.update
 import java.io.File
 import java.util.UUID
 
-enum class CompanionAction { CONNECT, DISCONNECT, SCAN, RECENT, LOCAL_APPS, INSTALL, PUSH_FILE, SCREENSHOT, SAVE_SCREENSHOT, CAR_APPS, UNINSTALL, SHIZUKU, TRANSPORT }
+enum class CompanionAction { CONNECT, DISCONNECT, SCAN, RECENT, LOCAL_APPS, INSTALL, PUSH_FILE, SCREENSHOT, SAVE_SCREENSHOT, CAR_APPS, OPEN_APP, FORCE_STOP, UNINSTALL, SHIZUKU, TRANSPORT }
 
 data class CompanionState(
     val session: RemoteAdbSessionSnapshot = RemoteAdbSessionSnapshot(RemoteSessionPhase.DISCONNECTED),
@@ -53,7 +53,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         mutableState.update { it.copy(session = snapshot) }
     }
 
-    init { refreshRecent() }
+    // 进程重建后只展示最近设备，由用户手动选择重连，不静默恢复远程控制会话。
+    init {
+        ToolboxDiagnostics.event("companion_ui", "session_restore", DiagnosticResult.SUCCESS, "policy=manual_reconnect phase=disconnected")
+        refreshRecent()
+    }
 
     fun refreshRecent() {
         recentOperations.launch(replace = true) {
@@ -192,6 +196,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun openApp(app: CarInstalledApp) = runAction(CompanionAction.OPEN_APP, "正在启动车机应用…", "已发送车机应用启动指令") {
+        check(capabilities.openApp(app.packageName))
+    }
+
+    fun forceStop(app: CarInstalledApp) = runAction(CompanionAction.FORCE_STOP, "正在停止车机应用…", "车机应用已停止") {
+        check(capabilities.forceStop(app.packageName))
+    }
+
     fun uninstall(app: CarInstalledApp) = runAction(CompanionAction.UNINSTALL, "正在卸载车机应用…", "车机应用已卸载") {
         check(capabilities.uninstall(app.packageName))
         val apps = capabilities.listApps()
@@ -264,6 +276,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         CompanionAction.SHIZUKU -> "激活失败，请先在车机安装 Shizuku，并确认调试授权。"
         CompanionAction.SCAN -> "搜索失败，请检查手机网络，或手动输入车机地址。"
         CompanionAction.UNINSTALL -> "卸载失败，请确认应用可卸载、车机已授权后刷新列表。"
+        CompanionAction.OPEN_APP -> "启动失败，请确认该应用有启动入口、车机连接正常且已授权。"
+        CompanionAction.FORCE_STOP -> "停止失败，请检查车机连接和调试授权后重试。"
         else -> "操作失败，请检查车机连接、调试授权和存储空间后重试。"
     }
 

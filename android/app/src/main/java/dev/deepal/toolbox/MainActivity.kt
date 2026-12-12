@@ -143,7 +143,7 @@ private val TOOLS = listOf(
     ToolDefinition("auto-scale", "应用自动缩放", "按应用设置缩放比例，打开时自动生效", R.drawable.ic_text_size, ::AutoScalePage),
     ToolDefinition("force-landscape", "强制锁定横屏", "通过本机 ADB 为指定应用启用系统级横屏兼容，零后台常驻", R.drawable.ic_landscape, ::ForceLandscapePage),
     ToolDefinition("hud-lyrics", "媒体增强", "同步歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics, ::HudLyricsPage),
-    ToolDefinition("adb-install", "安装 APK", "支持本机 ADB、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it) },
+    ToolDefinition("adb-install", "安装 APK", "支持本机 ADB、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install) { AdbInstallPage(it, allowQuickCarInstall = it.isPhoneQuickInstallEligible()) },
     ToolDefinition("background-boot", "后台与开机", "保持后台运行，开机或唤醒后自动恢复功能", R.drawable.ic_background, ::BackgroundBootPage)
 )
 
@@ -290,11 +290,12 @@ class MainActivity : AppCompatActivity() {
                         showOnboarding(manual = false)
                     }
                 }
-            } else if (UpdatePreferences.isCheckOnStartup(this)) {
-                startupUpdateHandled = true
-                lifecycleScope.launch {
-                    checkSilentUpdate()
-                }
+            }
+        }
+        if (!startupUpdateHandled && UpdatePreferences.isCheckOnStartup(this)) {
+            startupUpdateHandled = true
+            lifecycleScope.launch {
+                checkSilentUpdate()
             }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -338,21 +339,24 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (companionMode) { companionScreen.resume(); return }
-        BackgroundProtectionService.reconcileTaskVisibility(this)
-        if (ToolboxPreferences.hudLyrics(this).getBoolean("enabled", false)) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { HudGateway.ensure(applicationContext) }
-            }
-        }
-        if (toolPage == null && !showingAbout) {
-            if (skipInitialHomeResumeRefresh) {
-                skipInitialHomeResumeRefresh = false
-            } else {
-                renderHome(animate = false)
-            }
+        if (companionMode) {
+            companionScreen.resume()
         } else {
-            skipInitialHomeResumeRefresh = false
+            BackgroundProtectionService.reconcileTaskVisibility(this)
+            if (ToolboxPreferences.hudLyrics(this).getBoolean("enabled", false)) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    runCatching { HudGateway.ensure(applicationContext) }
+                }
+            }
+            if (toolPage == null && !showingAbout) {
+                if (skipInitialHomeResumeRefresh) {
+                    skipInitialHomeResumeRefresh = false
+                } else {
+                    renderHome(animate = false)
+                }
+            } else {
+                skipInitialHomeResumeRefresh = false
+            }
         }
         if (startupUpdateHandled) {
             startupUpdateHandled = false
@@ -1647,11 +1651,11 @@ class MainActivity : AppCompatActivity() {
             else -> null
         }
 
-    private fun isPhoneQuickInstallEligible(): Boolean = DeviceRoleDetector.detect(this) == DeviceRole.PHONE_OR_OTHER
+    internal fun isPhoneQuickInstallEligible(): Boolean = DeviceRoleDetector.detect(this) == DeviceRole.PHONE_OR_OTHER
 
     fun openQuickInstallToCar(source: QuickInstallSource) {
         if (!canLeaveTool()) return
-        val next = AdbInstallPage(this, quickCarInstallSource = source)
+        val next = AdbInstallPage(this, allowQuickCarInstall = isPhoneQuickInstallEligible(), quickCarInstallSource = source)
         toolPage?.dispose()
         toolPage = next
         currentToolId = "adb-install"
@@ -1691,7 +1695,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun openInstallFromSplit(uri: Uri, name: String) {
-        val next = AdbInstallPage(this, uri, name)
+        val next = AdbInstallPage(this, allowQuickCarInstall = isPhoneQuickInstallEligible(), initialApk = uri, initialName = name)
         toolPage?.dispose()
         toolPage = next
         currentToolId = "adb-install"
@@ -1708,6 +1712,7 @@ class MainActivity : AppCompatActivity() {
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
         val next = AdbInstallPage(
             activity = this,
+            allowQuickCarInstall = isPhoneQuickInstallEligible(),
             initialApk = uri,
             initialName = apkFile.name,
             initialSourceLabel = "来自应用更新（v$versionName）"
