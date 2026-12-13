@@ -57,13 +57,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         val switched = identity != boundCarEndpoint
         boundCarEndpoint = identity
         mutableState.update { current ->
+            val displayedSnapshot = CompanionUiPolicy.sessionAfterUpdate(current.session, snapshot)
             if (!switched) {
-                current.copy(session = snapshot)
+                current.copy(session = displayedSnapshot)
             } else {
                 // 换了车机或断开后，上一台车机的应用列表与截图必须失效，
                 // 否则可能在新的车机上照旧列表里的包名执行启动、强停或卸载。
                 current.copy(
-                    session = snapshot,
+                    session = displayedSnapshot,
                     carApps = emptyList(),
                     carAppsLoaded = false,
                     screenshot = null
@@ -89,11 +90,19 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun connect(host: String, port: String) = runAction(CompanionAction.CONNECT, "正在连接车机…", "车机已连接") {
+    fun connect(host: String, port: String) = runAction(
+        CompanionAction.CONNECT, CompanionUiPolicy.CONNECTION_PENDING, CompanionUiPolicy.CONNECTION_SUCCESS
+    ) {
         val address = host.trim().removeSurrounding("[", "]")
-        val number = port.trim().toIntOrNull() ?: throw IllegalArgumentException()
+        val number = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+            ?: throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.INVALID_PORT)
         // 在工作线程校验网络与输入，不在主线程解析地址。
-        val endpoint = installer.selectManual(address, number, AdbServiceKind.LEGACY, allConnectedNetworks = false)
+        AdbNetworkPolicy.numericAddress(address)
+        val endpoint = try {
+            installer.selectManual(address, number, AdbServiceKind.LEGACY, allConnectedNetworks = false)
+        } catch (error: IllegalArgumentException) {
+            throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, error)
+        }
         session.connect(endpoint, AdbMode.L06_COMPATIBLE)
         refreshRecent()
     }
@@ -101,12 +110,38 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     fun connect(device: RecentAdbDevice) = connectEndpoint(AdbEndpoint(device.host, device.port,
         kind = if (device.mode == AdbMode.L06_COMPATIBLE) AdbServiceKind.LEGACY else AdbServiceKind.TLS_CONNECT), device.mode)
 
-    fun connect(endpoint: AdbEndpoint) = connectEndpoint(endpoint, AdbMode.L06_COMPATIBLE)
+    fun connect(endpoint: AdbEndpoint) = connectEndpoint(endpoint, AdbMode.L06_COMPATIBLE, scannedCandidate = true)
 
-    private fun connectEndpoint(endpoint: AdbEndpoint, mode: AdbMode) =
-        runAction(CompanionAction.CONNECT, "正在连接车机…", "车机已连接") {
-            val selected = installer.selectManual(endpoint.host, endpoint.port, endpoint.kind, allConnectedNetworks = false)
-            session.connect(selected, mode)
+    private fun connectEndpoint(endpoint: AdbEndpoint, mode: AdbMode, scannedCandidate: Boolean = false) =
+        runAction(CompanionAction.CONNECT, CompanionUiPolicy.CONNECTION_PENDING, CompanionUiPolicy.CONNECTION_SUCCESS) {
+            if (endpoint.port !in 1..65535) {
+                throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.INVALID_PORT)
+            }
+            val selected = if (scannedCandidate) {
+                try {
+                    installer.selectManualCandidate(endpoint, allConnectedNetworks = false)
+                } catch (error: IllegalArgumentException) {
+                    throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, error)
+                }
+                endpoint
+            } else {
+                AdbNetworkPolicy.numericAddress(endpoint.host, endpoint.interfaceIndex)
+                try {
+                    installer.selectManual(endpoint.host, endpoint.port, endpoint.kind, allConnectedNetworks = false)
+                } catch (error: IllegalArgumentException) {
+                    throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, error)
+                }
+            }
+            try {
+                session.connect(selected, mode)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (scannedCandidate && !installer.endpointBelongsToSelectedNetwork(endpoint, allConnectedNetworks = false)) {
+                    throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, error)
+                }
+                throw error
+            }
             refreshRecent()
         }
 
@@ -121,38 +156,33 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun scan() = runAction(CompanionAction.SCAN, CompanionUiPolicy.SCAN_PENDING, SCAN_SUCCESS) {
-        var acceptingProgress = true
-        var nextProgressAt = 0L
-        var progressUpdates = 0
-        val devices = try {
-            interruptible {
-                installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE,
-                    onProgress = AdbDiscoveryListener { update, _ ->
-                        publish {
-                            val now = SystemClock.elapsedRealtime()
-                            if (acceptingProgress && now >= nextProgressAt) {
-                                val message = CompanionUiPolicy.scanProgressMessage(update.scannedHosts, update.totalHosts, update.foundCount)
-                                if (mutableState.value.message != message) {
-                                    nextProgressAt = now + SCAN_PROGRESS_INTERVAL_MS
-                                    mutableState.update { it.copy(message = message) }
-                                    progressUpdates++
+    fun scan() {
+        var foundCount: Int? = null
+        runAction(CompanionAction.SCAN, CompanionUiPolicy.SCAN_PENDING, CompanionUiPolicy.SCAN_SUCCESS,
+            successCount = { foundCount }) {
+            var acceptingProgress = true
+            var nextProgressAt = 0L
+            val devices = try {
+                interruptible {
+                    installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE,
+                        onProgress = AdbDiscoveryListener { update, _ ->
+                            publish {
+                                val now = SystemClock.elapsedRealtime()
+                                if (acceptingProgress && now >= nextProgressAt) {
+                                    val message = CompanionUiPolicy.scanProgressMessage(update.scannedHosts, update.totalHosts, update.foundCount)
+                                    if (mutableState.value.message != message) {
+                                        nextProgressAt = now + SCAN_PROGRESS_INTERVAL_MS
+                                        mutableState.update { it.copy(message = message) }
+                                    }
                                 }
                             }
-                        }
-                    })
+                        })
+                }
+            } finally {
+                publish { acceptingProgress = false }
             }
-        } finally {
-            publish { acceptingProgress = false }
-        }
-        publish {
-            mutableState.update { it.copy(
-                candidates = devices,
-                message = if (devices.isEmpty()) "没有发现车机。" else SCAN_SUCCESS,
-                connectionHint = if (devices.isEmpty()) SCAN_HELP else ""
-            ) }
-            ToolboxDiagnostics.event("companion_ui", "scan_results", DiagnosticResult.SUCCESS,
-                "scope=current count=${devices.size} progress_updates=$progressUpdates")
+            foundCount = devices.size
+            publish { mutableState.update { CompanionUiPolicy.completeScan(it, devices) } }
         }
     }
 
@@ -268,11 +298,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun runAction(action: CompanionAction, pending: String, success: String, force: Boolean = false,
+        successCount: () -> Int? = { null },
         block: suspend CompanionOperations.Operation.(Job?) -> Unit) {
         if (!force && mutableState.value.session.operationBusy) return
         operations.launch(replace = force, prepare = {
-            mutableState.update { it.copy(action = action, message = pending, progress = null, connectionHint = "",
-                candidates = if (action == CompanionAction.SCAN) emptyList() else it.candidates) }
+            mutableState.update { current ->
+                if (action == CompanionAction.SCAN) CompanionUiPolicy.beginScan(current)
+                else current.copy(action = action, message = pending, progress = null, connectionHint = "")
+            }
             record(action, DiagnosticResult.START)
         }) { previous ->
             try {
@@ -280,19 +313,24 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 block(previous)
                 publish {
                     mutableState.update { it.copy(message = if (it.message == pending) success else it.message) }
-                    record(action, DiagnosticResult.SUCCESS)
+                    record(action, DiagnosticResult.SUCCESS, count = successCount())
                 }
             } catch (cancelled: CancellationException) {
                 record(action, DiagnosticResult.FAILURE, error = cancelled)
                 throw cancelled
             } catch (error: Exception) {
-                record(action, DiagnosticResult.FAILURE, error = error)
+                val connectionFailure = if (action == CompanionAction.CONNECT) CompanionUiPolicy.connectionFailure(error) else null
+                record(action, DiagnosticResult.FAILURE, failure = connectionFailure, error = error)
                 val hint = when (action) {
-                    CompanionAction.CONNECT -> "$CONNECTION_HELP 若车机弹出调试授权，请点允许。"
-                    CompanionAction.SCAN -> SCAN_HELP
+                    CompanionAction.CONNECT -> if (connectionFailure == CompanionUiPolicy.ConnectionFailure.INVALID_PORT) ""
+                        else "${CompanionUiPolicy.CONNECTION_HELP} 若车机弹出调试授权，请点允许。"
+                    CompanionAction.SCAN -> CompanionUiPolicy.SCAN_HELP
                     else -> ""
                 }
-                publish { mutableState.update { it.copy(message = failureMessage(action), connectionHint = hint) } }
+                publish { mutableState.update {
+                    if (connectionFailure != null) CompanionUiPolicy.connectionFailed(it, connectionFailure, hint)
+                    else it.copy(message = failureMessage(action), connectionHint = hint)
+                } }
             } finally {
                 publish { mutableState.update { it.copy(action = null, progress = null) } }
             }
@@ -347,13 +385,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     companion object {
         private const val SCAN_PROGRESS_INTERVAL_MS = 300L
-        private const val SCAN_SUCCESS = "搜索完成，点击设备连接"
-        private const val CONNECTION_HELP = "在车机开发者选项打开「无线调试」，确认手机与车机连同一 Wi-Fi，路由器未开启 AP 隔离（客户端隔离）。"
-        private const val SCAN_HELP = "$CONNECTION_HELP 也可手动输入车机 IP 直连。"
-
-        private fun record(action: CompanionAction, result: DiagnosticResult, count: Int = 0, error: Throwable? = null) {
+        private fun record(action: CompanionAction, result: DiagnosticResult, count: Int? = null,
+            failure: CompanionUiPolicy.ConnectionFailure? = null, error: Throwable? = null) {
             ToolboxDiagnostics.event("companion_ui", action.name.lowercase(), result,
-                "action=${action.name} count=${count.coerceAtLeast(0)}", error)
+                CompanionUiPolicy.diagnosticDetail(action, failure, count), error)
         }
     }
 }

@@ -1,15 +1,28 @@
 package dev.deepal.toolbox.companion
 
+import dev.deepal.toolbox.adb.AdbDiagnosticSink
+import dev.deepal.toolbox.adb.AdbDiscoveryPort
+import dev.deepal.toolbox.adb.AdbEndpoint
+import dev.deepal.toolbox.adb.AdbInstaller
+import dev.deepal.toolbox.adb.AdbLanNetwork
+import dev.deepal.toolbox.adb.AdbLocalAddress
 import dev.deepal.toolbox.adb.AdbMode
+import dev.deepal.toolbox.adb.AdbNetworkPolicy
+import dev.deepal.toolbox.adb.AdbServiceKind
+import dev.deepal.toolbox.adb.AdbSubnetSource
 import dev.deepal.toolbox.adb.CarInstalledApp
 import dev.deepal.toolbox.adb.LocalInstalledApp
 import dev.deepal.toolbox.adb.RecentAdbDevice
 import dev.deepal.toolbox.adb.RemoteAdbSessionSnapshot
 import dev.deepal.toolbox.adb.RemoteSessionPhase
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -212,7 +225,9 @@ class CompanionUiPolicyTest {
     @Test fun everyPhaseHasReadableStateAndFallback() {
         val titles = listOf("未连接", "正在连接", "已连接", "正在重连", "连接异常")
         RemoteSessionPhase.entries.forEachIndexed { index, phase ->
-            val ui = CompanionUiPolicy.connection(RemoteAdbSessionSnapshot(phase))
+            val ui = CompanionUiPolicy.connection(RemoteAdbSessionSnapshot(
+                phase, message = if (phase == RemoteSessionPhase.ERROR) "本次连接失败。" else ""
+            ))
             assertEquals(titles[index], ui.title)
             assertTrue(ui.message.isNotBlank())
             assertEquals(phase == RemoteSessionPhase.CONNECTED, ui.canOperate)
@@ -243,6 +258,189 @@ class CompanionUiPolicyTest {
     @Test fun disconnectedAndErrorCanRetry() {
         assertTrue(CompanionUiPolicy.connection(RemoteAdbSessionSnapshot(RemoteSessionPhase.ERROR)).canConnect)
         assertFalse(CompanionUiPolicy.connection(RemoteAdbSessionSnapshot(RemoteSessionPhase.DISCONNECTED)).canDisconnect)
+    }
+
+    @Test fun failedConnectionRescanAndRetryClearOnlyTheOldDisplayMessage() {
+        val previousEndpoint = AdbEndpoint("192.0.2.8", 5555, AdbServiceKind.LEGACY, networkId = 1)
+        val previousSession = RemoteAdbSessionSnapshot(
+            RemoteSessionPhase.ERROR, previousEndpoint, AdbMode.L06_COMPATIBLE, "上轮连接失败。"
+        )
+        val previous = CompanionState(
+            session = previousSession,
+            candidates = listOf(previousEndpoint),
+            message = "上轮连接失败。",
+            connectionHint = "上轮连接建议"
+        )
+
+        val scanning = CompanionUiPolicy.beginScan(previous)
+        assertEquals(RemoteSessionPhase.ERROR, scanning.session.phase)
+        assertEquals(previousEndpoint, scanning.session.endpoint)
+        assertEquals("", scanning.session.message)
+        assertEquals("正在搜索当前网络…", scanning.message)
+        assertTrue(scanning.candidates.isEmpty())
+        assertEquals("", scanning.connectionHint)
+        val scanningConnection = CompanionUiPolicy.connection(scanning.session)
+        assertEquals("未连接", scanningConnection.title)
+        assertTrue(scanningConnection.message.contains("重新搜索"))
+        assertFalse(scanningConnection.message.contains("上轮"))
+        assertSame(scanning.session, CompanionUiPolicy.sessionAfterUpdate(scanning.session, previousSession))
+
+        val retryConnecting = RemoteAdbSessionSnapshot(
+            RemoteSessionPhase.CONNECTING, previousEndpoint, AdbMode.L06_COMPATIBLE, "正在连接本次目标。", true
+        )
+        assertSame(retryConnecting, CompanionUiPolicy.sessionAfterUpdate(scanning.session, retryConnecting))
+        val retrySessionFailure = RemoteAdbSessionSnapshot(
+            RemoteSessionPhase.ERROR, previousEndpoint, AdbMode.L06_COMPATIBLE, "本次连接中断。"
+        )
+        assertSame(retrySessionFailure, CompanionUiPolicy.sessionAfterUpdate(retryConnecting, retrySessionFailure))
+        assertEquals("本次连接中断。", CompanionUiPolicy.connection(retrySessionFailure).message)
+
+        val result = CompanionUiPolicy.completeScan(scanning, listOf(previousEndpoint))
+        assertSame(previousEndpoint, result.candidates.single())
+        assertEquals(1L, result.candidates.single().networkId)
+        assertEquals(CompanionUiPolicy.SCAN_SUCCESS, result.message)
+        assertEquals("", result.connectionHint)
+        assertEquals(RemoteSessionPhase.ERROR, result.session.phase)
+
+        val retryFailure = CompanionUiPolicy.connectionFailed(
+            result, CompanionUiPolicy.ConnectionFailure.INTERRUPTED, ""
+        )
+        assertEquals(CompanionUiPolicy.ConnectionFailure.INTERRUPTED.message, retryFailure.message)
+        assertEquals(RemoteSessionPhase.ERROR, retryFailure.session.phase)
+        assertEquals("上轮连接失败。", previous.session.message)
+
+        val connectedSession = RemoteAdbSessionSnapshot(
+            RemoteSessionPhase.CONNECTED, previousEndpoint, AdbMode.L06_COMPATIBLE, "车机已连接", true
+        )
+        val connectedScan = CompanionUiPolicy.beginScan(CompanionState(session = connectedSession))
+        assertSame(connectedSession, connectedScan.session)
+        assertEquals("已连接", CompanionUiPolicy.connection(connectedScan.session).title)
+        assertSame(connectedSession, CompanionUiPolicy.sessionAfterUpdate(connectedSession, connectedSession))
+    }
+
+    @Test fun connectionFailureClassificationUsesTypesAndFixedReasons() {
+        assertEquals(CompanionUiPolicy.ConnectionFailure.INVALID_PORT,
+            CompanionUiPolicy.connectionFailure(CompanionUiPolicy.ConnectionFailureException(
+                CompanionUiPolicy.ConnectionFailure.INVALID_PORT
+            )))
+        assertEquals(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH,
+            CompanionUiPolicy.connectionFailure(CompanionUiPolicy.ConnectionFailureException(
+                CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, IllegalArgumentException("arbitrary detail")
+            )))
+        assertEquals(CompanionUiPolicy.ConnectionFailure.INTERRUPTED,
+            CompanionUiPolicy.connectionFailure(EOFException("arbitrary detail")))
+        assertEquals(CompanionUiPolicy.ConnectionFailure.INTERRUPTED,
+            CompanionUiPolicy.connectionFailure(IOException("arbitrary detail")))
+        assertEquals(CompanionUiPolicy.ConnectionFailure.UNKNOWN,
+            CompanionUiPolicy.connectionFailure(IllegalArgumentException("network mismatch")))
+    }
+
+    @Test fun scannedEndpointSelectionPreservesNetworkAndRejectsNetworkChanges() {
+        val originalNetwork = network(1, 12, "wlan0", "192.0.2.4", 24)
+        val currentNetworks = AtomicReference(listOf(originalNetwork))
+        val endpoint = AdbEndpoint("192.0.2.8", 5555, AdbServiceKind.LEGACY, interfaceIndex = 12, networkId = 1)
+        val installer = installer { currentNetworks.get() }
+        try {
+            installer.selectManualCandidate(endpoint, allConnectedNetworks = false)
+            assertSame(endpoint, installer.selectedEndpoint())
+            assertTrue(installer.endpointBelongsToSelectedNetwork(endpoint, allConnectedNetworks = false))
+
+            currentNetworks.set(listOf(network(2, 13, "wlan1", "198.51.100.4", 24)))
+            assertFalse(installer.endpointBelongsToSelectedNetwork(endpoint, allConnectedNetworks = false))
+            try {
+                installer.selectManualCandidate(endpoint, allConnectedNetworks = false)
+                fail("切网后必须拒绝旧搜索候选")
+            } catch (_: IllegalArgumentException) { }
+
+            val overlappingNetworks = listOf(
+                originalNetwork,
+                network(2, 13, "wlan1", "192.0.2.5", 24)
+            )
+            currentNetworks.set(overlappingNetworks)
+            val ambiguous = endpoint.copy(networkId = 0, interfaceIndex = 0)
+            assertFalse(installer.endpointBelongsToSelectedNetwork(ambiguous, allConnectedNetworks = true))
+            try {
+                installer.selectManualCandidate(ambiguous, allConnectedNetworks = true)
+                fail("网络归属不唯一时必须要求重新搜索")
+            } catch (_: IllegalArgumentException) { }
+        } finally {
+            installer.close()
+        }
+    }
+
+    @Test fun manualIpv6SelectionStillRequiresExistingNetworkAndScopeValidation() {
+        val globalNetwork = network(4, 14, "wlan4", "2001:db8:4::2", 64)
+        val installer = installer { listOf(globalNetwork) }
+        try {
+            val endpoint = installer.selectManual("2001:db8:4::8", 5555, AdbServiceKind.LEGACY, false)
+            assertEquals(4L, endpoint.networkId)
+            assertEquals(14, endpoint.interfaceIndex)
+            try {
+                installer.selectManual("2001:db8:5::8", 5555, AdbServiceKind.LEGACY, false)
+                fail("不属于当前网络的手输 IPv6 应继续拒绝")
+            } catch (_: IllegalArgumentException) { }
+        } finally {
+            installer.close()
+        }
+
+        val linkLocalInstaller = installer {
+            listOf(network(5, 15, "wlan5", "fe80::2%15", 64))
+        }
+        try {
+            val endpoint = linkLocalInstaller.selectManual("fe80::8%15", 5555, AdbServiceKind.LEGACY, false)
+            assertEquals(15, endpoint.interfaceIndex)
+            try {
+                AdbNetworkPolicy.numericAddress("fe80::8")
+                fail("无 scope 的 link-local IPv6 应继续拒绝")
+            } catch (_: IllegalArgumentException) { }
+        } finally {
+            linkLocalInstaller.close()
+        }
+
+        val source = File("src/main/java/dev/deepal/toolbox/companion/CompanionViewModel.kt").readText()
+        val manualConnect = blockAfter(source, "fun connect(host: String, port: String)")
+        assertTrue(manualConnect.indexOf("AdbNetworkPolicy.numericAddress(address)") <
+            manualConnect.indexOf("installer.selectManual(address"))
+    }
+
+    @Test fun companionExportContainsFixedReasonsAndFoundCountWithoutInputDetails() {
+        val directory = Files.createTempDirectory("companion-diagnostic-export").toFile()
+        try {
+            val privateValues = "192.0.2.88 fe80::8%17 password=do-not-log D:\\private\\car.apk com.private.car"
+            val connectionEvent = ToolboxDiagnostics.formatEventLine(
+                "companion_ui", "connect", DiagnosticResult.FAILURE,
+                CompanionUiPolicy.diagnosticDetail(
+                    CompanionAction.CONNECT, CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH
+                ),
+                IllegalArgumentException(privateValues)
+            )!!
+            val scanEvent = ToolboxDiagnostics.formatEventLine(
+                "companion_ui", "scan", DiagnosticResult.SUCCESS,
+                CompanionUiPolicy.diagnosticDetail(CompanionAction.SCAN, count = 1), null
+            )!!
+            File(directory, "events.current.txt").writeText(connectionEvent + scanEvent)
+
+            val report = ToolboxDiagnostics.readReportContent(directory, "header\n")
+            assertTrue(report.contains("reason=network_mismatch"))
+            assertTrue(report.contains("count=1"))
+            assertFalse(report.contains("count=0"))
+            listOf("192.0.2.88", "fe80::8%17", "do-not-log", "D:\\private", "com.private.car").forEach {
+                assertFalse("診斷導出不得包含 $it", report.contains(it))
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun completedSearchLogsOnlyOneSuccessWithItsRealCandidateCount() {
+        val source = File("src/main/java/dev/deepal/toolbox/companion/CompanionViewModel.kt").readText()
+        val scan = source.substringAfter("fun scan() {").substringBefore("\n    fun loadLocalApps()")
+        val runAction = source.substringAfter("private fun runAction(")
+            .substringBefore("\n    private fun CompanionOperations.Operation.updateProgress")
+        assertTrue(scan.contains("successCount = { foundCount }"))
+        assertTrue(scan.contains("CompanionUiPolicy.completeScan"))
+        assertFalse(scan.contains("ToolboxDiagnostics.event"))
+        assertTrue(runAction.contains("record(action, DiagnosticResult.SUCCESS, count = successCount())"))
     }
 
     @Test fun disconnectedSessionExplainsManualReconnectAfterReopening() {
@@ -370,6 +568,20 @@ class CompanionUiPolicyTest {
         LocalInstalledApp(name, pkg, "/private/base.apk", emptyList(), 100, false, system)
 
     private fun recent(host: String, time: Long) = RecentAdbDevice(host, 5555, AdbMode.L06_COMPATIBLE, lastConnectedAt = time)
+
+    private fun network(id: Long, interfaceIndex: Int, name: String, host: String, prefixLength: Int) =
+        AdbLanNetwork(id, interfaceIndex, name, listOf(AdbLocalAddress(host, prefixLength)), true, isSystemNetwork = false)
+
+    private fun installer(networks: () -> List<AdbLanNetwork>) = AdbInstaller(
+        keyDirectory = File(System.getProperty("java.io.tmpdir") ?: "."),
+        discovery = AdbDiscoveryPort { _, _ -> emptyList() },
+        subnetSource = object : AdbSubnetSource {
+            override fun connectedNetworks() = networks()
+        },
+        initialMode = AdbMode.L06_COMPATIBLE,
+        diagnostic = AdbDiagnosticSink { },
+        l06ClientFactory = { _, _, _, _ -> error("宿主策略测试不得创建 ADB 会话") }
+    )
 
     private fun await(latch: CountDownLatch) { check(latch.await(5, TimeUnit.SECONDS)) { "受控任务未在 5 秒内到达检查点" } }
 }
