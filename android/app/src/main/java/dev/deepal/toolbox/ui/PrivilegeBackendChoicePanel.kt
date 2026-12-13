@@ -51,7 +51,6 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
     private var switching = false
     private var probeJob: Job? = null
     private var refreshJob: Job? = null
-    private var lastSwitchResult: String? = null
     private var rendering = false
     private var actionKey: Pair<PrivilegeBackendAction, Boolean>? = null
     private var recoveryKey: Triple<PrivilegeBackend?, PrivilegeBackendAction, Boolean>? = null
@@ -67,7 +66,6 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
                     result.text = "正在切换到 ${optionsStateLabel(selected)}…"
                 } else if (status != null) {
                     val message = PrivilegeBackendChoicePolicy.resultMessage(selected, status)
-                    lastSwitchResult = message
                     result.setTextAnimated(message)
                     ToolboxDiagnostics.event(
                         "privilege_ui",
@@ -158,7 +156,6 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
                 probed[backend]?.availability ?: PrivilegeRuntime.cachedState(activity.applicationContext, backend).availability
             }
             if (!switching) displayBackend = currentSelected
-            if (lastSwitchResult == null) detail.setTextAnimated(latestState?.message.orEmpty())
             render()
         }
     }

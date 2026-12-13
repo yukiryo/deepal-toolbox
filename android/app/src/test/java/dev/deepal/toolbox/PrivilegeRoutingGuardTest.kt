@@ -43,6 +43,13 @@ class PrivilegeRoutingGuardTest {
         assertFalse(onboarding.contains("ShizukuGateway.requestPermission"))
     }
 
+    @Test fun privilegeStatusUsesOneStableRenderingPath() {
+        val panel = File(source, "ui/PrivilegeBackendChoicePanel.kt").readText()
+        val render = panel.substringAfter("private fun render()").substringBefore("private fun addAvailabilityAction(")
+        assertTrue("完整状态详情由 render 写入", render.contains("detail.text = \"当前选择："))
+        assertFalse("状态详情不能在周期刷新中重复淡出", panel.contains("detail.setTextAnimated("))
+    }
+
     @Test fun localInstallPageRoutesProbesAndCancellationThroughTheSharedRuntime() {
         val page = File(source, "tools/AdbInstallPage.kt").readText()
         assertTrue(page.contains("PrivilegeRuntime.state("))
