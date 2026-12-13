@@ -33,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
@@ -57,6 +58,8 @@ import dev.deepal.toolbox.adb.DeviceRoleDetector
 import dev.deepal.toolbox.adb.QuickCarInstallDiagnostics
 import dev.deepal.toolbox.adb.QuickInstallSource
 import dev.deepal.toolbox.background.BackgroundProtectionService
+import dev.deepal.toolbox.companion.CarPreviewScreen
+import dev.deepal.toolbox.companion.CompanionPreviewPolicy
 import dev.deepal.toolbox.companion.CompanionScreen
 import dev.deepal.toolbox.companion.CompanionUiPolicy
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
@@ -203,6 +206,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingRecordAudioCallback: ((Boolean) -> Unit)? = null
     private var pendingPostNotificationsCallback: ((Boolean) -> Unit)? = null
     private lateinit var companionScreen: CompanionScreen
+    private val companionPreview by viewModels<CompanionPreviewPolicy>()
+    private var previewScreen: CarPreviewScreen? = null
     private var companionMode = false
     private var updateCheckJob: Job? = null
     private var updateCheckIsManual = false
@@ -280,12 +285,19 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         ToolboxDiagnostics.initialize(applicationContext)
         ToolboxDiagnostics.event("app", "activity", DiagnosticResult.SUCCESS, "主界面创建")
-        companionScreen = CompanionScreen(this)
+        companionScreen = CompanionScreen(this) {
+            if (companionMode && !companionPreview.active) {
+                companionPreview.enter()
+                rebuildShell()
+            }
+        }
         companionMode = usePhoneCompanion()
         if (!companionMode) MainActivity.ensureBackgroundProtection(this)
-        requestedScale = ToolboxPreferences.getDisplayScalePercent(this)
-        requestedNightMode = ToolboxPreferences.getNightMode(this)
-        AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(requestedNightMode))
+        if (!companionPreview.active) {
+            requestedScale = ToolboxPreferences.getDisplayScalePercent(this)
+            requestedNightMode = ToolboxPreferences.getNightMode(this)
+            AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(requestedNightMode))
+        }
         skipInitialHomeResumeRefresh = true
         rebuildShell()
         if (!companionMode) {
@@ -307,6 +319,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        if (companionPreview.active) startupUpdateHandled = true
         if (!startupUpdateHandled && UpdatePreferences.isCheckOnStartup(this)) {
             startupUpdateHandled = true
             lifecycleScope.launch {
@@ -315,6 +328,7 @@ class MainActivity : AppCompatActivity() {
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                previewScreen?.let { it.back(); return }
                 if (companionMode) {
                     if (!companionScreen.handleBack()) finish()
                     return
@@ -354,6 +368,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (companionPreview.active) return
         if (companionMode) {
             companionScreen.resume()
         } else {
@@ -467,7 +482,7 @@ class MainActivity : AppCompatActivity() {
                     "source=${if (forceManual) "manual" else "automatic"}"
                 )
                 val result = UpdateManager.checkUpdate(this@MainActivity, forceManual = forceManual)
-                if (updateCheckJob !== currentTask || isFinishing || isDestroyed) return@launch
+                if (updateCheckJob !== currentTask || isFinishing || isDestroyed || companionPreview.active) return@launch
                 when (result) {
                     is UpdateCheckResult.HasUpdate -> UpdateDialog.show(this@MainActivity, result.release, uiContext)
                     is UpdateCheckResult.NoUpdate -> if (forceManual) {
@@ -528,10 +543,22 @@ class MainActivity : AppCompatActivity() {
             drawer = null
             showingAbout = false
             uiContext = this
-            snackbarHost = companionScreen.createView(uiContext)
+            if (companionPreview.active) {
+                companionScreen.detach()
+                val screen = CarPreviewScreen(uiContext, companionPreview) {
+                    companionPreview.exit()
+                    companionScreen.returnToMore()
+                    rebuildShell()
+                }
+                previewScreen = screen
+                snackbarHost = screen.createView()
+            } else {
+                previewScreen = null
+                snackbarHost = companionScreen.createView(uiContext)
+                ToolboxDiagnostics.event("companion_ui", "environment", DiagnosticResult.SUCCESS, "form=PHONE")
+            }
             setContentView(snackbarHost)
             updateSystemBars(window, snackbarHost)
-            ToolboxDiagnostics.event("companion_ui", "environment", DiagnosticResult.SUCCESS, "form=PHONE_PORTRAIT")
             return
         }
         companionScreen.detach()
@@ -718,6 +745,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun usePhoneCompanion(): Boolean {
+        if (companionPreview.active) return true
         val config = resources.configuration
         val deviceSize = if (Build.VERSION.SDK_INT >= 30) {
             windowManager.maximumWindowMetrics.bounds.let { it.width() to it.height() }
@@ -725,9 +753,10 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             android.graphics.Point().also { windowManager.defaultDisplay.getRealSize(it) }.let { it.x to it.y }
         }
-        return CompanionUiPolicy.useCompanion(config.screenWidthDp, config.screenHeightDp,
+        val normalPhone = CompanionUiPolicy.useCompanion(config.screenWidthDp, config.screenHeightDp,
             CompanionUiPolicy.deviceShortSideDp(deviceSize.first, deviceSize.second, config.densityDpi),
             config.densityDpi, DeviceRoleDetector.detect(this) == DeviceRole.L06_CAR)
+        return companionPreview.useCompanion(normalPhone)
     }
 
     private fun createNavigationPanel(): LinearLayout = LinearLayout(uiContext).apply {
