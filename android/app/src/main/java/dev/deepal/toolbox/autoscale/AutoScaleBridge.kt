@@ -856,8 +856,9 @@ object AutoScaleBridge {
                 " enabled=" + json.optBoolean("enabled", false) +
                 " active=" + json.optBoolean("active", false) +
                 " pending_restore=" + json.optBoolean("pendingRestore", true) +
-                " status=" + json.optString("status") +
-                " error=" + json.optString("error")
+                // status / error 是服务侧的自由文本（含应用名），只记长度避免把应用名带进诊断。
+                " status_len=" + json.optString("status").length +
+                " error_len=" + json.optString("error").length
         )
         lastError = ""
     }

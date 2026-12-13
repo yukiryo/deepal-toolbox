@@ -48,6 +48,20 @@ class UpdateManagerTest {
     }
 
     @Test
+    fun testPrereleaseOrderingMatchesSemver() {
+        // 正式版高于同号预发布：否则 alpha 用户永远收不到转为正式版的升级提示。
+        assertTrue(UpdateManager.isNewerVersion("2.0.0", "2.0.0-alpha.4"))
+        assertTrue(UpdateManager.isNewerVersion("2.0.0", "2.0.0-beta.2"))
+        // 预发布之间逐段比较，数字标识按数值而非字典序。
+        assertTrue(UpdateManager.isNewerVersion("2.0.0-alpha.10", "2.0.0-alpha.9"))
+        assertTrue(UpdateManager.isNewerVersion("2.0.0-beta", "2.0.0-alpha.9"))
+        assertFalse(UpdateManager.isNewerVersion("2.0.0-alpha.9", "2.0.0-alpha.10"))
+        // 不提示更低版本，也不提示同号的更低预发布。
+        assertFalse(UpdateManager.isNewerVersion("2.0.0-alpha.4", "2.0.0"))
+        assertFalse(UpdateManager.isNewerVersion("1.9.0", "2.0.0"))
+    }
+
+    @Test
     fun testPeriodicCheckInterval() {
         val now = 1700000000000L
 

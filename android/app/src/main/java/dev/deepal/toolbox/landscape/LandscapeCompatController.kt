@@ -9,6 +9,7 @@ import dev.deepal.toolbox.privilege.PrivilegeUnavailableException
 import dev.deepal.toolbox.adb.LocalAdbUnavailableException
 import dev.deepal.toolbox.privilege.PrivilegeShellSession
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import kotlinx.coroutines.Dispatchers
@@ -683,16 +684,18 @@ object LandscapeCompatController {
                 return false to 0
             }
         var succeeded = 0
-        for (argv in commands) {
+        for ((ruleIndex, argv) in commands.withIndex()) {
             val res = runLocalCommand(session, argv, dumpTargets = emptySet())
             if (res.exitCode == 0 && !res.timedOut) {
                 succeeded++
             } else {
+                // 只保留可定位的固定字段：包名摘要、规则序号、退出码、超时与已完成数。
+                // 命令参数与 stderr 会带出真实包名和本机路径，不再写进诊断。
                 ToolboxDiagnostics.event(
                     MODULE,
                     "apply_pkg",
                     DiagnosticResult.FAILURE,
-                    "包=${app.packageName} 命令=${argv.drop(2).joinToString(" ")} 失败；exit=${res.exitCode}；timeout=${res.timedOut}；err=${res.stderr.take(120)}"
+                    "app=${DiagnosticRedactor.digest(app.packageName)} rule=${ruleIndex + 1}/${commands.size} exit=${res.exitCode} timeout=${res.timedOut} applied=$succeeded"
                 )
             }
         }
@@ -700,7 +703,7 @@ object LandscapeCompatController {
         ledgerMap.clear()
         ledgerMap.putAll(updated)
         if (succeeded == LandscapeCompatRules.RULES.size) {
-            ToolboxDiagnostics.event(MODULE, "apply_pkg", DiagnosticResult.SUCCESS, "包=${app.packageName} 5/5 写入成功")
+            ToolboxDiagnostics.event(MODULE, "apply_pkg", DiagnosticResult.SUCCESS, "app=${DiagnosticRedactor.digest(app.packageName)} rules=5/5")
         }
         return (succeeded == LandscapeCompatRules.RULES.size) to succeeded
     }
@@ -717,16 +720,17 @@ object LandscapeCompatController {
                 return false to 0
             }
         var succeeded = 0
-        for (argv in commands) {
+        for ((ruleIndex, argv) in commands.withIndex()) {
             val res = runLocalCommand(session, argv, dumpTargets = emptySet())
             if (res.exitCode == 0 && !res.timedOut) {
                 succeeded++
             } else {
+                // 同上：只留包名摘要、规则序号、退出码与超时，不记录命令与 stderr。
                 ToolboxDiagnostics.event(
                     MODULE,
                     "reset_pkg",
                     DiagnosticResult.FAILURE,
-                    "包=${entry.packageName} 还原=${argv.drop(2).joinToString(" ")} 失败；exit=${res.exitCode}；timeout=${res.timedOut}；err=${res.stderr.take(120)}"
+                    "app=${DiagnosticRedactor.digest(entry.packageName)} rule=${ruleIndex + 1}/${commands.size} exit=${res.exitCode} timeout=${res.timedOut} reset=$succeeded"
                 )
             }
         }
@@ -740,7 +744,7 @@ object LandscapeCompatController {
                 MODULE,
                 "reset_pkg",
                 DiagnosticResult.SUCCESS,
-                "包=${entry.packageName} 精准还原成功=$succeeded/5；仍在机=$installed"
+                "app=${DiagnosticRedactor.digest(entry.packageName)} reset=$succeeded/${LandscapeCompatRules.RULES.size} still_installed=$installed"
             )
         }
         return ok to succeeded
@@ -752,7 +756,7 @@ object LandscapeCompatController {
     ): LandscapeReadbackResult {
         val res = runLocalCommand(session, LandscapeCompatRules.DUMP_COMMAND, dumpTargets = targets)
         if (res.exitCode != 0 || res.timedOut) {
-            val detail = "dumpsys platform_compat 失败；exit=${res.exitCode}；timeout=${res.timedOut}；err=${res.stderr.take(160)}"
+            val detail = "dumpsys platform_compat 失败；exit=${res.exitCode}；timeout=${res.timedOut}"
             ToolboxDiagnostics.event(MODULE, "readback", DiagnosticResult.FAILURE, detail)
             return LandscapeReadbackResult(false, emptyMap(), "回读系统状态失败（exit=${res.exitCode}）。")
         }
@@ -760,10 +764,9 @@ object LandscapeCompatController {
             ToolboxDiagnostics.eventChain(MODULE, "readback", "回读系统流解析异常", res.readerError)
             return LandscapeReadbackResult(false, emptyMap(), "回读系统状态解析异常：${res.readerError.javaClass.simpleName}")
         }
-        val summary = res.readbacks.entries.joinToString("；") { (pkg, rb) ->
-            "$pkg=${rb.matchedExpectedCount}/5(总=${rb.totalOverrideCount})"
-        }
-        ToolboxDiagnostics.event(MODULE, "readback", DiagnosticResult.SUCCESS, summary.ifBlank { "无目标包" })
+        val matchedAll = res.readbacks.count { (_, rb) -> rb.matchedExpectedCount >= LandscapeCompatRules.RULES.size }
+        val summary = "targets=${res.readbacks.size} all_matched=$matchedAll"
+        ToolboxDiagnostics.event(MODULE, "readback", DiagnosticResult.SUCCESS, summary)
         return LandscapeReadbackResult(true, res.readbacks, "系统回读完成。")
     }
 

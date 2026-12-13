@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -64,8 +65,14 @@ object DiagnosticRedactor {
         .map { if (it.length > 512) it.take(512) + "…" else it }
         .joinToString("\n")
         .take(4096)
-}
 
+    /** 把包名等标识折叠成稳定短摘要：既能在诊断里关联同一条目，又不暴露原值。 */
+    fun digest(value: String): String {
+        if (value.isEmpty()) return "-"
+        val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return bytes.take(4).joinToString("") { "%02x".format(it) }
+    }
+}
 object ToolboxDiagnostics {
     internal const val REPORT_TITLE = "深蓝L06工具箱诊断日志"
     internal const val REPORT_FILE_PREFIX = "深蓝L06工具箱-诊断-"

@@ -231,22 +231,55 @@ object UpdateManager {
     fun buildDownloadUrl(targetUrl: String, node: ProxyNode): String =
         if (node.isRaw) targetUrl else "${node.prefix}$targetUrl"
 
-    fun isNewerVersion(remoteVersion: String, currentVersion: String): Boolean {
-        val remoteClean = remoteVersion.trim().removePrefix("v").removePrefix("V")
-        val currentClean = currentVersion.trim().removePrefix("v").removePrefix("V")
-        if (remoteClean == currentClean) return false
+    fun isNewerVersion(remoteVersion: String, currentVersion: String): Boolean =
+        compareVersions(remoteVersion, currentVersion) > 0
 
-        val remoteParts = remoteClean.split('-', '_')[0].split('.').mapNotNull { it.toIntOrNull() }
-        val currentParts = currentClean.split('-', '_')[0].split('.').mapNotNull { it.toIntOrNull() }
-
-        val maxLen = maxOf(remoteParts.size, currentParts.size)
-        for (i in 0 until maxLen) {
-            val r = remoteParts.getOrElse(i) { 0 }
-            val c = currentParts.getOrElse(i) { 0 }
-            if (r > c) return true
-            if (r < c) return false
+    /**
+     * 按语义化版本优先级比较两个版本串：同主版本号时，预发布版优先级低于正式版
+     * （2.0.0 > 2.0.0-alpha.4），预发布之间逐段比较且数字标识低于字母标识
+     * （alpha.10 > alpha.9，beta > alpha）。
+     */
+    fun compareVersions(left: String, right: String): Int {
+        val l = parseVersion(left)
+        val r = parseVersion(right)
+        val coreLen = maxOf(l.core.size, r.core.size)
+        for (i in 0 until coreLen) {
+            val a = l.core.getOrElse(i) { 0 }
+            val b = r.core.getOrElse(i) { 0 }
+            if (a != b) return if (a > b) 1 else -1
         }
-        return false
+        if (l.pre.isEmpty() && r.pre.isEmpty()) return 0
+        if (l.pre.isEmpty()) return 1
+        if (r.pre.isEmpty()) return -1
+        val preLen = minOf(l.pre.size, r.pre.size)
+        for (i in 0 until preLen) {
+            val a = l.pre[i]
+            val b = r.pre[i]
+            val aNumber = a.toIntOrNull()
+            val bNumber = b.toIntOrNull()
+            when {
+                aNumber != null && bNumber != null -> if (aNumber != bNumber) return if (aNumber > bNumber) 1 else -1
+                aNumber != null -> return -1
+                bNumber != null -> return 1
+                a != b -> return if (a > b) 1 else -1
+            }
+        }
+        return when {
+            l.pre.size == r.pre.size -> 0
+            l.pre.size > r.pre.size -> 1
+            else -> -1
+        }
+    }
+
+    private data class ParsedVersion(val core: List<Int>, val pre: List<String>)
+
+    private fun parseVersion(raw: String): ParsedVersion {
+        val clean = raw.trim().removePrefix("v").removePrefix("V")
+        val main = clean.substringBefore('-').substringBefore('_')
+        val preText = clean.substringAfter('-', "").substringBefore('_')
+        val core = main.split('.').map { it.toIntOrNull() ?: 0 }
+        val pre = if (preText.isBlank()) emptyList() else preText.split('.')
+        return ParsedVersion(core, pre)
     }
 
     suspend fun checkUpdate(context: Context, forceManual: Boolean = false): UpdateCheckResult =

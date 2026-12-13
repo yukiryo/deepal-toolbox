@@ -49,8 +49,25 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     private val operations = CompanionOperations(viewModelScope)
     private val localOperations = CompanionOperations(viewModelScope)
     private val recentOperations = CompanionOperations(viewModelScope)
+    private var boundCarEndpoint: String? = null
     private val listener = session.addListener { snapshot ->
-        mutableState.update { it.copy(session = snapshot) }
+        val identity = snapshot.endpoint?.let { "${it.host}:${it.port}" }
+        val switched = identity != boundCarEndpoint
+        boundCarEndpoint = identity
+        mutableState.update { current ->
+            if (!switched) {
+                current.copy(session = snapshot)
+            } else {
+                // 换了车机或断开后，上一台车机的应用列表与截图必须失效，
+                // 否则可能在新的车机上照旧列表里的包名执行启动、强停或卸载。
+                current.copy(
+                    session = snapshot,
+                    carApps = emptyList(),
+                    carAppsLoaded = false,
+                    screenshot = null
+                )
+            }
+        }
     }
 
     // 进程重建后只展示最近设备，由用户手动选择重连，不静默恢复远程控制会话。
@@ -197,14 +214,17 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openApp(app: CarInstalledApp) = runAction(CompanionAction.OPEN_APP, "正在启动车机应用…", "已发送车机应用启动指令") {
+        check(mutableState.value.session.connected) { "车机未连接，请先连接车机。" }
         check(capabilities.openApp(app.packageName))
     }
 
     fun forceStop(app: CarInstalledApp) = runAction(CompanionAction.FORCE_STOP, "正在停止车机应用…", "车机应用已停止") {
+        check(mutableState.value.session.connected) { "车机未连接，请先连接车机。" }
         check(capabilities.forceStop(app.packageName))
     }
 
     fun uninstall(app: CarInstalledApp) = runAction(CompanionAction.UNINSTALL, "正在卸载车机应用…", "车机应用已卸载") {
+        check(mutableState.value.session.connected) { "车机未连接，请先连接车机。" }
         check(capabilities.uninstall(app.packageName))
         val apps = capabilities.listApps()
         publish { mutableState.update { it.copy(carApps = apps, carAppsLoaded = true) } }

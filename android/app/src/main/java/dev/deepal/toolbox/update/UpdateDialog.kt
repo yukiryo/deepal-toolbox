@@ -495,11 +495,27 @@ object UpdateDialog {
                         restoreRetryState("安装未完成：${error.message ?: "未知错误"}")
                     }
                 )
-            } catch (_: CancellationException) {
+            } catch (cancelled: CancellationException) {
                 val wasInstalling = installing
                 installing = false
                 if (wasInstalling) {
                     (activity as? MainActivity)?.showMessage("已取消等待；若安装已提交，系统可能仍在后台完成")
+                }
+                throw cancelled
+            } catch (error: Throwable) {
+                // 预检（ApkInstaller.state）与安装调用可能抛出未经 Result 包装的异常，
+                // 例如执行方式初始化失败、恢复记录不可读、无线 ADB 探测失败。
+                // 这里必须兜住，否则会变成未捕获协程异常直接把应用崩掉。
+                installing = false
+                ToolboxDiagnostics.event(
+                    "update",
+                    "install",
+                    DiagnosticResult.FAILURE,
+                    "stage=uncaught source=runInstall",
+                    error
+                )
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    restoreRetryState("安装未完成。可重试，或前往 GitHub 下载安装包手动安装。")
                 }
             }
         }

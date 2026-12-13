@@ -145,23 +145,31 @@ object ApkInstaller {
     }
 
     private fun launchSystemInstaller(context: Context, apkFile: File) {
-        val authority = "${context.packageName}.fileprovider"
-        val contentUri = runCatching {
-            FileProvider.getUriForFile(context, authority, apkFile)
-        }.getOrElse {
-            val cache = File(context.cacheDir, "installer")
-            if (!cache.exists() && !cache.mkdirs()) throw IllegalStateException("无法创建安装缓存")
-            pruneOldCache(cache)
-            val staged = File(cache, "install-${System.currentTimeMillis()}.apk")
-            apkFile.inputStream().use { input -> staged.outputStream().use { output -> input.copyTo(output) } }
-            FileProvider.getUriForFile(context, authority, staged)
+        try {
+            val authority = "${context.packageName}.fileprovider"
+            val contentUri = runCatching {
+                FileProvider.getUriForFile(context, authority, apkFile)
+            }.getOrElse {
+                val cache = File(context.cacheDir, "installer")
+                if (!cache.exists() && !cache.mkdirs()) throw IllegalStateException("无法创建安装缓存")
+                pruneOldCache(cache)
+                val staged = File(cache, "install-${System.currentTimeMillis()}.apk")
+                apkFile.inputStream().use { input -> staged.outputStream().use { output -> input.copyTo(output) } }
+                FileProvider.getUriForFile(context, authority, staged)
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            // 统一成可识别类型，让更新弹窗能把「系统安装界面打不开」承接回内置安装页；
+            // 否则 ActivityNotFoundException 之类的原文会直接显示给用户，承接分支永远走不到。
+            throw SystemInstallerUnavailableException("无法打开系统安装界面", error)
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(contentUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
     }
 
     private fun pruneOldCache(cache: File) {
