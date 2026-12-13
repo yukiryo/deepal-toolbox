@@ -131,6 +131,11 @@ object GitHubProxyManager {
             sorted
         }
 
+    internal fun autoCandidates(sorted: List<ProxySpeedResult>): List<ProxyNode> {
+        val available = sorted.filter { it.isAvailable }.map { it.node }
+        return if (available.any { it.isRaw }) available else available + ProxyNode.RAW
+    }
+
     suspend fun getCandidateNodesToTry(context: Context): List<ProxyNode> = withContext(Dispatchers.IO) {
         when (UpdatePreferences.getProxyMode(context)) {
             UpdatePreferences.PROXY_MODE_RAW -> listOf(ProxyNode.RAW)
@@ -143,12 +148,7 @@ object GitHubProxyManager {
                 val node = findNodeById(context, id)
                 if (node != null) listOf(node, ProxyNode.RAW) else listOf(ProxyNode.RAW)
             }
-            else -> {
-                // PROXY_MODE_AUTO: order by speed test
-                val tested = testAllProxies(context, force = false)
-                val availableProxies = tested.filter { it.isAvailable && !it.node.isRaw }.map { it.node }
-                availableProxies + ProxyNode.RAW
-            }
+            else -> autoCandidates(testAllProxies(context, force = false))
         }
     }
 

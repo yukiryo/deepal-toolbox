@@ -1,6 +1,7 @@
 package dev.deepal.toolbox
 
 import android.text.InputType
+import dev.deepal.toolbox.adb.LocalAdbInstaller
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.installer.InstallChannel
 import dev.deepal.toolbox.installer.InstallOutcome
@@ -28,6 +29,17 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 class UpdateManagerTest {
+    @Test
+    fun submittedInstallSeparatesDisconnectFromUnknownResult() {
+        val disconnected = "安装命令已提交到本机 ADB，但等待结果时连接中断，请检查应用列表后再决定是否重试"
+        for (cause in listOf(SocketException(), EOFException(), SocketTimeoutException(),
+            java.nio.channels.ClosedChannelException(), IOException("设备关闭了调试通道。"))) {
+            assertEquals(disconnected, LocalAdbInstaller.submittedInstallHint(IllegalStateException(cause)))
+        }
+        assertEquals("安装命令已提交到本机 ADB，但安装结果未确认，请先核对应用版本再决定是否重试",
+            LocalAdbInstaller.submittedInstallHint(IllegalStateException("所选设备未返回 Success 安装标记。")))
+    }
+
     @Test
     fun testVersionComparison() {
         assertTrue(UpdateManager.isNewerVersion("0.5.6", "0.5.5"))

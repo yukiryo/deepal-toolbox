@@ -4,12 +4,18 @@ import dev.deepal.toolbox.tools.ProxySelectionPolicy
 import dev.deepal.toolbox.update.GitHubProxyManager
 import dev.deepal.toolbox.update.ProxyNode
 import dev.deepal.toolbox.update.ProxySpeedResult
+import dev.deepal.toolbox.update.ReleaseInfo
 import dev.deepal.toolbox.update.UpdateManager
 import dev.deepal.toolbox.update.UpdatePreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import kotlinx.coroutines.runBlocking
+import java.net.HttpURLConnection
+import java.net.URL
 
 class GitHubProxyTest {
     @Test
@@ -26,14 +32,69 @@ class GitHubProxyTest {
         assertEquals(0, ProxySelectionPolicy.selectedIndex("unknown", oldId))
     }
 
+    @get:Rule val cache = TemporaryFolder()
+    private val proxy = ProxyNode("proxy", "proxy", "https://proxy.example/")
+    private val rawUrl = "https://asset.s3.amazonaws.com/file.apk"
+    private val release = ReleaseInfo("v1", "1", "", "", "", 1, "toolbox.apk", 3,
+        "https://github.com/example/releases/download/v1/toolbox.apk")
+
     @Test
-    fun testProxyNodeUrlGeneration() {
-        val targetUrl = "https://github-production-release-asset.s3.amazonaws.com/123/file.apk?token=xyz"
+    fun autoKeepsRawInSpeedOrderOrAppendsItOnce() {
+        val direct = ProxySpeedResult(ProxyNode.RAW, 119, true)
+        val other = ProxySpeedResult(proxy, 200, true)
+        val sorted = GitHubProxyManager.sortSpeedResults(listOf(other, direct))
+        assertEquals(listOf(ProxyNode.RAW, proxy), GitHubProxyManager.autoCandidates(sorted))
+        assertEquals(listOf(proxy, ProxyNode.RAW), GitHubProxyManager.autoCandidates(listOf(other, direct.copy(isAvailable = false))))
+        assertEquals(listOf(ProxyNode.RAW), GitHubProxyManager.autoCandidates(emptyList()))
+    }
 
-        assertEquals(targetUrl, UpdateManager.buildDownloadUrl(targetUrl, ProxyNode.RAW))
+    private fun response(bytes: ByteArray, type: String = "application/octet-stream") =
+        object : HttpURLConnection(URL(rawUrl)) {
+            override fun connect() {}
+            override fun disconnect() {}
+            override fun usingProxy() = false
+            override fun getResponseCode() = 200
+            override fun getContentType() = type
+            override fun getInputStream() = bytes.inputStream()
+        }
 
-        val proxyNode = ProxyNode("ghproxy_net", "ghproxy.net", "https://ghproxy.net/")
-        assertEquals("https://ghproxy.net/$targetUrl", UpdateManager.buildDownloadUrl(targetUrl, proxyNode))
+    @Test
+    fun htmlAndShortResponsesFallBackToDirectWithCleanCache() = runBlocking {
+        val complete = ByteArray(4096)
+        for (bad in listOf(response(complete, "Text/HTML; charset=utf-8"), response(ByteArray(2476)))) {
+            val folder = cache.newFolder()
+            val requests = mutableListOf<String>()
+            val progress = mutableListOf<Long>()
+            val result = UpdateManager.downloadFromNodes(release.copy(assetSize = 4096), listOf(proxy, ProxyNode.RAW), folder,
+                onProgress = { bytes, _, _ -> progress.add(bytes) },
+                resolveRaw = {
+                    check(requests.size == 1 && folder.list()!!.isEmpty())
+                    rawUrl
+                }, isSelfPackage = { true }, openConnection = { url ->
+                    requests.add(url)
+                    if (url == rawUrl) response(complete) else bad
+                })
+            assertEquals(4096L, result.getOrThrow().length())
+            assertEquals(listOf(proxy.prefix + release.browserDownloadUrl, rawUrl), requests)
+            assertEquals(listOf(4096L), progress)
+        }
+    }
+
+    @Test
+    fun digestAndPackageMustBothMatch() = runBlocking {
+        val hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+        assertEquals(null, UpdateManager.parseSha256("sha256:abc"))
+        assertEquals(hash, UpdateManager.parseSha256("sha256:$hash"))
+        suspend fun accepted(bytes: String, self: Boolean): Boolean {
+            val folder = cache.newFolder()
+            val result = UpdateManager.downloadFromNodes(release.copy(assetSha256 = hash), listOf(proxy), folder,
+                { _, _, _ -> }, { error("unexpected direct request") }, { self }, { response(bytes.toByteArray()) })
+            if (result.isFailure) assertTrue(folder.list()!!.isEmpty())
+            return result.isSuccess
+        }
+        assertFalse(accepted("abd", true))
+        assertFalse(accepted("abc", false))
+        assertTrue(accepted("abc", true))
     }
 
     @Test

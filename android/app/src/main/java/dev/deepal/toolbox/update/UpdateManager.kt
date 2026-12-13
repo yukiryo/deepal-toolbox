@@ -4,6 +4,7 @@ import android.content.Context
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
+import dev.deepal.toolbox.adb.isSelfPackageApk
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
@@ -29,6 +30,7 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
@@ -42,7 +44,8 @@ data class ReleaseInfo(
     val assetId: Long,
     val assetName: String,
     val assetSize: Long,
-    val browserDownloadUrl: String
+    val browserDownloadUrl: String,
+    val assetSha256: String? = null
 )
 
 sealed class UpdateCheckResult {
@@ -229,8 +232,8 @@ object UpdateManager {
         return normalizedIgnored.equals(normalizedRemote, ignoreCase = true)
     }
 
-    fun buildDownloadUrl(targetUrl: String, node: ProxyNode): String =
-        if (node.isRaw) targetUrl else "${node.prefix}$targetUrl"
+    internal fun parseSha256(digest: String): String? =
+        Regex("sha256:([0-9a-f]{64})", RegexOption.IGNORE_CASE).matchEntire(digest.trim())?.groupValues?.get(1)
 
     fun isNewerVersion(remoteVersion: String, currentVersion: String): Boolean =
         compareVersions(remoteVersion, currentVersion) > 0
@@ -531,6 +534,7 @@ object UpdateManager {
         var chosenAssetId = 0L
         var chosenAssetName = ""
         var chosenAssetSize = 0L
+        var chosenSha256: String? = null
         var chosenAssetUrl = ""
 
         if (assetsArray != null) {
@@ -546,6 +550,7 @@ object UpdateManager {
                         chosenAssetId = id
                         chosenAssetName = assetName
                         chosenAssetSize = size
+                        chosenSha256 = parseSha256(asset.optString("digest", ""))
                         chosenAssetUrl = url
                         if (preferred) break
                     }
@@ -570,6 +575,7 @@ object UpdateManager {
             assetId = chosenAssetId,
             assetName = chosenAssetName,
             assetSize = chosenAssetSize,
+            assetSha256 = chosenSha256,
             browserDownloadUrl = chosenAssetUrl
         )
 
@@ -615,10 +621,19 @@ object UpdateManager {
         onProgress: (bytesRead: Long, totalBytes: Long, speedBps: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         ToolboxDiagnostics.event("update", "download", DiagnosticResult.START, "开始下载新版本: v${release.versionName}")
-        val baseTargetUrl = resolveDownloadUrl(context, release)
-        val candidateNodes = GitHubProxyManager.getCandidateNodesToTry(context)
+        downloadFromNodes(release, GitHubProxyManager.getCandidateNodesToTry(context),
+            File(context.cacheDir, "updates").apply { mkdirs() }, onProgress,
+            resolveRaw = { resolveDownloadUrl(context, release) },
+            isSelfPackage = context::isSelfPackageApk)
+    }
 
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+    internal suspend fun downloadFromNodes(
+        release: ReleaseInfo, candidateNodes: List<ProxyNode>, updatesDir: File,
+        onProgress: (Long, Long, Long) -> Unit,
+        resolveRaw: suspend () -> String,
+        isSelfPackage: (File) -> Boolean,
+        openConnection: (String) -> HttpURLConnection = { URL(it).openConnection() as HttpURLConnection }
+    ): Result<File> {
         updatesDir.listFiles()?.forEach { file ->
             if (isManagedUpdateCacheFile(file.name)) {
                 file.delete()
@@ -626,17 +641,19 @@ object UpdateManager {
         }
 
         val targetFile = File(updatesDir, "深蓝L06工具箱-v${release.versionName}.apk")
-        val tempFile = File(updatesDir, "深蓝L06工具箱-v${release.versionName}.apk.tmp")
+        val tempFile = File(updatesDir, "深蓝L06工具箱-v${release.versionName}.tmp.apk")
 
         for (node in candidateNodes) {
             currentCoroutineContext().ensureActive()
-            val downloadUrl = buildDownloadUrl(baseTargetUrl, node)
             ToolboxDiagnostics.event("update", "download_try", DiagnosticResult.START, "尝试通过节点 [${node.name}] 下载")
             var conn: HttpURLConnection? = null
             var fos: FileOutputStream? = null
+            var hashStatus = if (release.assetSha256 == null) "缺失" else "未校验"
+            var stage = "建立连接"
             try {
                 if (tempFile.exists()) tempFile.delete()
-                conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+                val downloadUrl = if (node.isRaw) resolveRaw() else node.prefix + release.browserDownloadUrl
+                conn = openConnection(downloadUrl).apply {
                     requestMethod = "GET"
                     connectTimeout = 15000
                     readTimeout = 30000
@@ -645,10 +662,15 @@ object UpdateManager {
                 }
                 val code = conn.responseCode
                 if (code !in 200..299) {
-                    throw IOException("HTTP $code from ${node.name}")
+                    stage = "HTTP $code"
+                    throw IOException(stage)
                 }
-
-                val contentLength = conn.contentLengthLong.let { if (it > 0) it else release.assetSize }
+                if (conn.contentType?.substringBefore(';')?.trim().equals("text/html", ignoreCase = true)) {
+                    stage = "返回 HTML 网页"
+                    throw IOException(stage)
+                }
+                stage = "下载文件"
+                val contentLength = release.assetSize.takeIf { it > 0 } ?: conn.contentLengthLong
                 val input = conn.inputStream
                 fos = FileOutputStream(tempFile)
 
@@ -672,40 +694,51 @@ object UpdateManager {
                         currentSpeed = (bytesDelta * 1000L) / elapsed
                         lastTime = now
                         lastBytes = bytesReadTotal
-                        onProgress(bytesReadTotal, contentLength, currentSpeed)
+                        if (contentLength <= 0 || bytesReadTotal < contentLength) onProgress(bytesReadTotal, contentLength, currentSpeed)
                     }
                 }
-                fos.flush()
-                onProgress(bytesReadTotal, bytesReadTotal, currentSpeed)
-
-                if (tempFile.length() > 0) {
-                    if (targetFile.exists()) targetFile.delete()
-                    if (tempFile.renameTo(targetFile)) {
-                        pruneOldUpdates(updatesDir, targetFile)
-                        ToolboxDiagnostics.event(
-                            "update", "download", DiagnosticResult.SUCCESS,
-                            "节点 [${node.name}] 下载完成: ${targetFile.length()} 字节"
-                        )
-                        return@withContext Result.success(targetFile)
+                fos.close()
+                fos = null
+                stage = "文件长度异常"
+                val size = tempFile.length()
+                if (size <= 0 || (release.assetSize > 0 && size != release.assetSize)) throw IOException(stage)
+                release.assetSha256?.let { expected ->
+                    stage = "SHA256 校验失败"
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    tempFile.forEachBlock(buffer.size) { block, count -> digest.update(block, 0, count) }
+                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actual.equals(expected, ignoreCase = true)) {
+                        hashStatus = "不匹配"
+                        throw IOException(stage)
                     }
+                    hashStatus = "通过"
                 }
-                throw IOException("下载文件写入失败")
+                stage = "无法解析为工具箱安装包"
+                if (!isSelfPackage(tempFile)) throw IOException(stage)
+                currentCoroutineContext().ensureActive()
+                stage = "保存文件失败"
+                if (!tempFile.renameTo(targetFile)) throw IOException(stage)
+                pruneOldUpdates(updatesDir, targetFile)
+                onProgress(size, size, currentSpeed)
+                ToolboxDiagnostics.event("update", "download", DiagnosticResult.SUCCESS,
+                    "节点 [${node.name}] 下载完成: $size 字节，SHA256=$hashStatus，包名通过")
+                return Result.success(targetFile)
             } catch (e: CancellationException) {
-                try { tempFile.delete() } catch (_: Throwable) {}
                 ToolboxDiagnostics.event("update", "download", DiagnosticResult.FAILURE, "用户取消下载")
                 throw e
             } catch (e: Throwable) {
-                ToolboxDiagnostics.eventChain("update", "download_try", "节点 [${node.name}] 下载失败，准备切换", e)
-                try { tempFile.delete() } catch (_: Throwable) {}
+                ToolboxDiagnostics.eventChain("update", "download_try",
+                    "节点 [${node.name}] $stage，长度=${tempFile.length()}/${release.assetSize}，SHA256=$hashStatus", e)
             } finally {
                 try { fos?.close() } catch (_: Throwable) {}
+                try { tempFile.delete() } catch (_: Throwable) {}
                 try { conn?.disconnect() } catch (_: Throwable) {}
             }
         }
 
         val finalErr = IOException("所有可用下载节点均失败，请检查网络或代理设置")
         ToolboxDiagnostics.eventChain("update", "download", "所有下载节点均失败", finalErr)
-        Result.failure(finalErr)
+        return Result.failure(finalErr)
     }
 
     suspend fun installApk(

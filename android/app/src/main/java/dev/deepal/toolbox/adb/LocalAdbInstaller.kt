@@ -6,9 +6,13 @@ import android.os.Build
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import kotlinx.coroutines.CancellationException
+import java.io.EOFException
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.nio.channels.ClosedChannelException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -29,6 +33,20 @@ data class LocalAdbInstallResult(
     val relaunchScheduled: Boolean,
     val message: String
 )
+
+internal fun Context.isSelfPackageApk(apkFile: File): Boolean {
+    if (!apkFile.isFile || apkFile.length() <= 0L) return false
+    return runCatching {
+        val pm = packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        }
+        info?.packageName == packageName
+    }.getOrDefault(false)
+}
 
 object LocalAdbInstaller {
     private const val MODULE = "local_adb"
@@ -59,19 +77,20 @@ object LocalAdbInstaller {
 
     fun isBusy(): Boolean = inFlight.get()
 
-    fun isSelfPackageApk(context: Context, apkFile: File): Boolean {
-        if (!apkFile.isFile || apkFile.length() <= 0L) return false
-        return runCatching {
-            val pm = context.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
-            }
-            info?.packageName == context.packageName
-        }.getOrDefault(false)
+    internal fun submittedInstallHint(error: Throwable): String {
+        val disconnected = generateSequence(error) { it.cause }.take(10).any {
+            it is SocketException || it is SocketTimeoutException || it is EOFException || it is ClosedChannelException ||
+                it.message == "设备关闭了调试通道。" || it.message == "设备关闭了 ADB 连接。" ||
+                it.message?.contains("连接中断") == true
+        }
+        return if (disconnected) {
+            "安装命令已提交到本机 ADB，但等待结果时连接中断，请检查应用列表后再决定是否重试"
+        } else {
+            "安装命令已提交到本机 ADB，但安装结果未确认，请先核对应用版本再决定是否重试"
+        }
     }
+
+    fun isSelfPackageApk(context: Context, apkFile: File) = context.isSelfPackageApk(apkFile)
 
     fun probe(
         context: Context,
@@ -310,12 +329,7 @@ object LocalAdbInstaller {
                             throw CancellationException("已取消本机 ADB 安装")
                         }
                         if (installCommandSent) {
-                            val hint = if (relaunchComponent != null) {
-                                "安装命令已提交到本机 ADB，正在完成更新并重新打开工具箱"
-                            } else {
-                                "安装命令已提交到本机 ADB，但等待结果时连接中断，请检查应用列表后再决定是否重试"
-                            }
-                            throw IllegalStateException(hint, error)
+                            throw IllegalStateException(submittedInstallHint(error), error)
                         }
                         val reason = error.message?.takeIf { it.isNotBlank() } ?: "本机 ADB 安装通道异常"
                         val unavailable = LocalAdbUnavailableException(reason, error)

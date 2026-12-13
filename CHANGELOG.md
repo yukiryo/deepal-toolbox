@@ -18,6 +18,14 @@
 
 ### 安全
 
+## [2.0.5] - 2026-12-14
+
+### 修复
+
+- 修复自动测速明明「直连」最快却仍优先走代理节点，以及代理节点误拼接临时直链导致下载异常文件的问题；现在直连按测速顺序参与优选，且临时直链只供直连节点使用。
+- 新增更新包下载完整性校验：下载时拒绝网页响应，下载完成后依次核对文件大小、GitHub 官方 SHA256 摘要与工具箱自身包名，任一校验失败自动清理临时文件并切换下一节点重试。
+- 区分本机 ADB 安装未确认原因：仅真实网络断连才提示“连接中断”，其余情况明确提示“安装结果未确认，请先核对应用版本再决定是否重试”。
+
 ## [2.0.4] - 2026-12-13
 
 ### 变更
@@ -558,7 +566,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.4...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.5...Kotlin
+[2.0.5]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.4...v2.0.5
 [2.0.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.1...v2.0.2
