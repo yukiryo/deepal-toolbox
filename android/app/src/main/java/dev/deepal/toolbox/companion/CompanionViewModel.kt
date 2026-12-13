@@ -40,10 +40,8 @@ data class CompanionState(
 class CompanionViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application.applicationContext
     private val recentDevices = RecentAdbDeviceStore.from(app)
-    private val installer = AdbInstaller(app, initialMode = AdbMode.L06_COMPATIBLE,
-        diagnostic = AdbDiagnosticSink { record ->
-            record(CompanionAction.TRANSPORT, if (record.result == "success") DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE, record.count)
-        })
+    private val record = CompanionDiagnostics()
+    private val installer = AdbInstaller(app, initialMode = AdbMode.L06_COMPATIBLE, diagnostic = record)
     private val session = RemoteAdbSessionManager(installer, recentDevices)
     private val capabilities = RemoteCarCapabilities(session, app)
     private val mutableState = MutableStateFlow(CompanionState())
@@ -90,22 +88,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun connect(host: String, port: String) = runAction(
-        CompanionAction.CONNECT, CompanionUiPolicy.CONNECTION_PENDING, CompanionUiPolicy.CONNECTION_SUCCESS
-    ) {
-        val address = host.trim().removeSurrounding("[", "]")
-        val number = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
-            ?: throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.INVALID_PORT)
-        // 在工作线程校验网络与输入，不在主线程解析地址。
-        AdbNetworkPolicy.numericAddress(address)
-        val endpoint = try {
-            installer.selectManual(address, number, AdbServiceKind.LEGACY, allConnectedNetworks = false)
-        } catch (error: IllegalArgumentException) {
-            throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, error)
-        }
-        session.connect(endpoint, AdbMode.L06_COMPATIBLE)
-        refreshRecent()
-    }
+    fun connect(host: String, port: String) = connectEndpoint(CompanionUiPolicy.manualTarget(host, port), AdbMode.L06_COMPATIBLE)
 
     fun connect(device: RecentAdbDevice) = connectEndpoint(AdbEndpoint(device.host, device.port,
         kind = if (device.mode == AdbMode.L06_COMPATIBLE) AdbServiceKind.LEGACY else AdbServiceKind.TLS_CONNECT), device.mode)
@@ -113,35 +96,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     fun connect(endpoint: AdbEndpoint) = connectEndpoint(endpoint, AdbMode.L06_COMPATIBLE, scannedCandidate = true)
 
     private fun connectEndpoint(endpoint: AdbEndpoint, mode: AdbMode, scannedCandidate: Boolean = false) =
-        runAction(CompanionAction.CONNECT, CompanionUiPolicy.CONNECTION_PENDING, CompanionUiPolicy.CONNECTION_SUCCESS) {
-            if (endpoint.port !in 1..65535) {
-                throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.INVALID_PORT)
-            }
-            val selected = if (scannedCandidate) {
-                try {
-                    installer.selectManualCandidate(endpoint, allConnectedNetworks = false)
-                } catch (error: IllegalArgumentException) {
-                    throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, error)
-                }
-                endpoint
-            } else {
-                AdbNetworkPolicy.numericAddress(endpoint.host, endpoint.interfaceIndex)
-                try {
-                    installer.selectManual(endpoint.host, endpoint.port, endpoint.kind, allConnectedNetworks = false)
-                } catch (error: IllegalArgumentException) {
-                    throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, error)
-                }
-            }
-            try {
-                session.connect(selected, mode)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (scannedCandidate && !installer.endpointBelongsToSelectedNetwork(endpoint, allConnectedNetworks = false)) {
-                    throw CompanionUiPolicy.ConnectionFailureException(CompanionUiPolicy.ConnectionFailure.NETWORK_MISMATCH, error)
-                }
-                throw error
-            }
+        runAction(CompanionAction.CONNECT, "正在连接车机…", "车机已连接") {
+            CompanionUiPolicy.connect(installer, endpoint, scannedCandidate) { session.connect(it, mode) }
             refreshRecent()
         }
 
@@ -156,34 +112,29 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun scan() {
-        var foundCount: Int? = null
-        runAction(CompanionAction.SCAN, CompanionUiPolicy.SCAN_PENDING, CompanionUiPolicy.SCAN_SUCCESS,
-            successCount = { foundCount }) {
-            var acceptingProgress = true
-            var nextProgressAt = 0L
-            val devices = try {
-                interruptible {
-                    installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE,
-                        onProgress = AdbDiscoveryListener { update, _ ->
-                            publish {
-                                val now = SystemClock.elapsedRealtime()
-                                if (acceptingProgress && now >= nextProgressAt) {
-                                    val message = CompanionUiPolicy.scanProgressMessage(update.scannedHosts, update.totalHosts, update.foundCount)
-                                    if (mutableState.value.message != message) {
-                                        nextProgressAt = now + SCAN_PROGRESS_INTERVAL_MS
-                                        mutableState.update { it.copy(message = message) }
-                                    }
+    fun scan() = runAction(CompanionAction.SCAN, CompanionUiPolicy.SCAN_PENDING, SCAN_SUCCESS) {
+        var acceptingProgress = true
+        var nextProgressAt = 0L
+        val devices = try {
+            interruptible {
+                installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE,
+                    onProgress = AdbDiscoveryListener { update, _ ->
+                        publish {
+                            val now = SystemClock.elapsedRealtime()
+                            if (acceptingProgress && now >= nextProgressAt) {
+                                val message = CompanionUiPolicy.scanProgressMessage(update.scannedHosts, update.totalHosts, update.foundCount)
+                                if (mutableState.value.message != message) {
+                                    nextProgressAt = now + SCAN_PROGRESS_INTERVAL_MS
+                                    mutableState.update { it.copy(message = message) }
                                 }
                             }
-                        })
-                }
-            } finally {
-                publish { acceptingProgress = false }
+                        }
+                    })
             }
-            foundCount = devices.size
-            publish { mutableState.update { CompanionUiPolicy.completeScan(it, devices) } }
+        } finally {
+            publish { acceptingProgress = false }
         }
+        publish { mutableState.update { completeScan(it, devices) } }
     }
 
     fun loadLocalApps() {
@@ -298,14 +249,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun runAction(action: CompanionAction, pending: String, success: String, force: Boolean = false,
-        successCount: () -> Int? = { null },
         block: suspend CompanionOperations.Operation.(Job?) -> Unit) {
         if (!force && mutableState.value.session.operationBusy) return
         operations.launch(replace = force, prepare = {
-            mutableState.update { current ->
-                if (action == CompanionAction.SCAN) CompanionUiPolicy.beginScan(current)
-                else current.copy(action = action, message = pending, progress = null, connectionHint = "")
-            }
+            mutableState.update { it.begin(action, pending) }
             record(action, DiagnosticResult.START)
         }) { previous ->
             try {
@@ -313,24 +260,21 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 block(previous)
                 publish {
                     mutableState.update { it.copy(message = if (it.message == pending) success else it.message) }
-                    record(action, DiagnosticResult.SUCCESS, count = successCount())
+                    record.success(action, mutableState.value)
                 }
             } catch (cancelled: CancellationException) {
                 record(action, DiagnosticResult.FAILURE, error = cancelled)
                 throw cancelled
             } catch (error: Exception) {
-                val connectionFailure = if (action == CompanionAction.CONNECT) CompanionUiPolicy.connectionFailure(error) else null
-                record(action, DiagnosticResult.FAILURE, failure = connectionFailure, error = error)
+                val connectionFailure = record(action, DiagnosticResult.FAILURE, error = error)
                 val hint = when (action) {
                     CompanionAction.CONNECT -> if (connectionFailure == CompanionUiPolicy.ConnectionFailure.INVALID_PORT) ""
-                        else "${CompanionUiPolicy.CONNECTION_HELP} 若车机弹出调试授权，请点允许。"
-                    CompanionAction.SCAN -> CompanionUiPolicy.SCAN_HELP
+                        else "$CONNECTION_HELP 若车机弹出调试授权，请点允许。"
+                    CompanionAction.SCAN -> SCAN_HELP
                     else -> ""
                 }
-                publish { mutableState.update {
-                    if (connectionFailure != null) CompanionUiPolicy.connectionFailed(it, connectionFailure, hint)
-                    else it.copy(message = failureMessage(action), connectionHint = hint)
-                } }
+                val message = connectionFailure?.message ?: failureMessage(action)
+                publish { mutableState.update { it.copy(message = message, connectionHint = hint) } }
             } finally {
                 publish { mutableState.update { it.copy(action = null, progress = null) } }
             }
@@ -385,11 +329,38 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     companion object {
         private const val SCAN_PROGRESS_INTERVAL_MS = 300L
-        private fun record(action: CompanionAction, result: DiagnosticResult, count: Int? = null,
-            failure: CompanionUiPolicy.ConnectionFailure? = null, error: Throwable? = null) {
-            ToolboxDiagnostics.event("companion_ui", action.name.lowercase(), result,
-                CompanionUiPolicy.diagnosticDetail(action, failure, count), error)
-        }
+        private const val SCAN_SUCCESS = "搜索完成，点击设备连接"
+        private const val CONNECTION_HELP = "在车机开发者选项打开「无线调试」，确认手机与车机连同一 Wi-Fi，路由器未开启 AP 隔离（客户端隔离）。"
+        private const val SCAN_HELP = "$CONNECTION_HELP 也可手动输入车机 IP 直连。"
+
+        internal fun completeScan(state: CompanionState, devices: List<AdbEndpoint>) = state.copy(
+            candidates = devices, message = if (devices.isEmpty()) "没有发现车机。" else SCAN_SUCCESS,
+            connectionHint = if (devices.isEmpty()) SCAN_HELP else "")
+    }
+}
+
+internal fun CompanionState.begin(action: CompanionAction, pending: String) = copy(
+    action = action, message = pending, progress = null, connectionHint = "",
+    candidates = if (action == CompanionAction.SCAN) emptyList() else candidates,
+    session = if (action == CompanionAction.SCAN && session.phase == RemoteSessionPhase.ERROR) session.copy(message = "") else session)
+
+internal class CompanionDiagnostics(
+    private val emit: (String, String, DiagnosticResult, String, Throwable?) -> Unit = ToolboxDiagnostics::event
+) : AdbDiagnosticSink {
+    override fun record(record: AdbDiagnosticRecord) {
+        if (record.stage != "discovery") invoke(CompanionAction.TRANSPORT,
+            if (record.result == "success") DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE, record.count)
+    }
+
+    fun success(action: CompanionAction, state: CompanionState) =
+        invoke(action, DiagnosticResult.SUCCESS, state.candidates.size.takeIf { action == CompanionAction.SCAN })
+
+    operator fun invoke(action: CompanionAction, result: DiagnosticResult, count: Int? = null, error: Throwable? = null): CompanionUiPolicy.ConnectionFailure? {
+        val failure = if (action == CompanionAction.CONNECT && error != null && error !is CancellationException)
+            CompanionUiPolicy.connectionFailure(error) else null
+        val suffix = failure?.let { " reason=${it.reason}" } ?: count?.let { " count=${it.coerceAtLeast(0)}" }.orEmpty()
+        emit("companion_ui", action.name.lowercase(), result, "action=${action.name}$suffix", error)
+        return failure
     }
 }
 
