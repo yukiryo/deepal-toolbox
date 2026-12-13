@@ -8,7 +8,7 @@
 
 应用自动缩放 · 强制锁定横屏 · 媒体增强（HUD 歌词 / 主页媒体卡片 / 氛围灯律动 / 桌面灵动岛）· APK 适配与安装
 
-[![稳定版](https://img.shields.io/badge/稳定版-v2.0.1-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
+[![稳定版](https://img.shields.io/badge/稳定版-v2.0.2-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
 [![预发布](https://img.shields.io/badge/预发布-暂无-f0a030?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases)
 [![Stars](https://img.shields.io/github/stars/yukiryo/deepal-toolbox?style=flat-square&label=Stars)](https://github.com/yukiryo/deepal-toolbox/stargazers)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
@@ -75,7 +75,7 @@
 
 ## 功能一览
 
-表中「可用」列为 **2.0.1 正式版**已发布的能力；仍在使用 1.4.0 的用户标有「2.0 新增」的模块需先升级（见 [CHANGELOG](CHANGELOG.md)）。
+表中「可用」列为 **2.0.2 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
 
 | 模块 | 能做什么 | 可用 | 前提 |
 | --- | --- | :---: | :---: |
@@ -89,7 +89,7 @@
 | **安装 APK** | 本机 ADB / Shizuku 安装、系统安装器、远端 ADB（IPv4/IPv6）搜索安装、应用内检测更新与多节点加速下载 | ✅ | 本机安装与自更新需所选执行方式就绪；系统安装器与远端 ADB 独立 |
 | **全局执行方式**（2.0 新增） | 在「关于」页统一选择本机 ADB 或 Shizuku，缩放、横屏、安装、更新与开机恢复共同跟随；不再逐页切换、不静默回退 | ✅ | — |
 | **手机一键装到车机**（2.0 新增） | 手机与车机同一 Wi-Fi 或热点时，手机离线取用自身安装包，自动发现车机、处理调试授权，一键推送并自动打开 | ✅ | 车机 ADB 可连接并允许调试，无需预装工具箱 |
-| **手机端伴侣**（2.0 新增） | 手机竖屏自动进入伴侣形态：连接 / 安装 / 更多三页，可搜索或输入地址连接车机、推送本机应用与 APK 到车机、传文件、截取车机屏幕、管理车机应用、远程激活 Shizuku | ✅ | 手机与车机同一 Wi-Fi 或热点；车机已开启调试授权 |
+| **手机端伴侣**（2.0 新增） | 手机竖屏自动进入伴侣形态，可查看搜索进度和失败提示、输入地址连接车机、推送本机应用与 APK 到车机、传文件、截取车机屏幕、管理车机应用、远程激活 Shizuku | ✅ | 手机与车机同一 Wi-Fi 或热点，车机已开启调试授权 |
 | **后台与开机** | 前台常驻服务减少被系统清理；开机后等待执行方式就绪，自动恢复缩放、横屏与媒体增强 | ✅ | 通知显示权限；建议加入电池优化白名单 |
 | **界面与引导** | 首次安装 3 步引导、夜间模式圆形波纹切换、一体化侧边栏、100%～200% 界面大小调节 | ✅ | — |
 
@@ -115,7 +115,7 @@
 
 | 页签 | 能做什么 |
 | --- | --- |
-| **连接** | 输入车机地址（IPv4 / IPv6）与端口直连；搜索当前网络中的车机；实时显示连接状态与提示；点最近设备一键重连；断开连接 |
+| **连接** | 搜索当前网络中的车机，查看扫描进度、已发现的设备数和失败提示。也可以输入车机地址（IPv4 / IPv6）与端口直连，点最近设备重连，或断开连接 |
 | **安装** | 列出本机已装应用，可按名称或包名筛选、可显示系统应用；也可直接选择 APK 文件（分片应用可一次多选，连同全部分片一起安装），推送到车机安装 |
 | **更多** | 传送文件到车机（存到车机 `Download`，同名文件保留两份）；截取车机屏幕并保存到手机；查看与卸载车机应用；远程激活车机 Shizuku；导出脱敏诊断报告 |
 
@@ -135,8 +135,8 @@
 
 | 通道 | 版本 | 说明 |
 | --- | --- | --- |
-| **正式版** | [v2.0.1](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
-| **上一正式版** | [v2.0.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0) | 保留供参考；versionCode 更低，无法直接覆盖降级 |
+| **正式版** | [v2.0.2](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
+| **上一正式版** | [v2.0.1](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.1) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
 
 ### 安装步骤
 
@@ -160,7 +160,7 @@
 2. **修缩放与方向**：在「应用自动缩放」「强制锁定横屏」里添加目标应用，设定比例或启用横屏规则。
 3. **把歌词送上 HUD**：在「媒体增强」打开「同步歌词到 HUD」，播放音乐即可看到逐句歌词；也可打开「桌面灵动岛」在顶栏胶囊显示歌名或歌词。
 4. **装应用到车机**：在「安装 APK」页用所选执行方式安装；2.0 起还支持手机与车机连同一 Wi-Fi 后一键推送。
-5. **用手机遥控车机**：手机竖屏打开工具箱即进入伴侣界面，可连接/搜索车机、推送 APK 与文件、截取车机屏幕、管理车机应用。
+5. **用手机遥控车机**：手机竖屏打开工具箱，进入「连接」页搜索车机。查看扫描进度，点选设备进行连接。如果连接失败，按提示检查网络、端口和车机调试授权。连接成功后即可推送 APK 与文件、截屏或管理应用。
 6. **让它活下来**：在「后台与开机」打开保持后台与开机自动恢复，授予通知显示权限，并把工具箱加入电池优化白名单。
 
 完整操作说明见 [使用说明](outputs/深蓝L06工具箱-使用说明.md)。
@@ -171,9 +171,9 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 当前正式版 | `2.0.1` / versionCode 83（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
-| 上一正式版 | `2.0.0` / versionCode 82（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.0)） |
-| 已发布版本 | 42 个 Release（含 Pre-release） |
+| 当前正式版 | `2.0.2` / versionCode 84（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
+| 上一正式版 | `2.0.1` / versionCode 83（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.1)） |
+| 已发布版本 | 43 个 Release（含 Pre-release） |
 | 代码规模 | 144 个 Kotlin 源文件，约 4.4 万行非空代码 |
 | 单元测试 | 60 个测试文件、680 项 `@Test` |
 | 支持系统 | Android 8.0（API 26）及以上，targetSdk 36 |
