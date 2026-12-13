@@ -18,6 +18,17 @@
 
 ### 安全
 
+## [2.0.4] - 2026-12-13
+
+### 变更
+
+- 手机伴侣底部导航栏改为「连接 / 安装 / 工具」三项标准浅浮紧凑胶囊样式：居中悬浮于页面上方，页面滚动区域按胶囊实测高度动态预留底部空间不遮挡末项，轻提示自动上浮在胶囊上方，软键盘弹起与进入二级页时自动收起胶囊。
+- 将手机伴侣「更多」入口从底部导航移至顶栏右上角 `i` 图标，仅在连接 / 安装 / 工具三页显示；点击仍进入完整的独立「更多」整页（含离线车机界面预览、GitHub 访问令牌、下载加速节点测速与诊断日志），进入「更多」或退出离线车机预览后按返回均精准回到进入前的主标签。
+
+### 修复
+
+- 切换至无胶囊页面时自动收起锚定在胶囊上的旧轻提示，避免提示条随锚点隐藏后错位；胶囊最小宽度改按当前窗口可用宽度动态限幅，避免窄分屏下溢出。
+
 ## [2.0.3] - 2026-12-13
 
 ### 新增
@@ -547,7 +558,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.3...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.4...Kotlin
+[2.0.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.0...v2.0.1

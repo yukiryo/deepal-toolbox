@@ -1,9 +1,11 @@
 package dev.deepal.toolbox.companion
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.text.InputType
 import android.view.Gravity
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -13,6 +15,8 @@ import android.widget.ListView
 import android.widget.ScrollView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.coordinatorlayout.widget.CoordinatorLayout
+import androidx.core.content.ContextCompat
+import androidx.core.view.MenuItemCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,9 +27,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationBarView
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.shape.RelativeCornerSize
+import com.google.android.material.shape.ShapeAppearanceModel
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
@@ -54,18 +61,25 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private var context: Context = activity
     private var collector: Job? = null
     private var mounted = false
-    private var destination = CompanionDestination.CONNECTION
+    private var navState = CompanionNavState()
     private val updateSettingsState = UpdateSettingsPanel.State()
     private var moreSection: CompanionMoreSection? = null
     private var wasBusy = false
-    private var managingApps = false
     private var manualExpanded = false
     private var hostText = ""
     private var portText = "5555"
     private var localQuery = ""
     private var carQuery = ""
     private var includeSystem = false
+    private var imeVisible = false
+    private var syncingNavigation = false
+    private var moreMenuItem: MenuItem? = null
+    private var activeScrollContainer: View? = null
+    private var capsuleLayoutListener: View.OnLayoutChangeListener? = null
+    private var rootLayoutListener: View.OnLayoutChangeListener? = null
+    private lateinit var root: CoordinatorLayout
     private lateinit var toolbar: MaterialToolbar
+    private lateinit var navigationCapsule: MaterialCardView
     private lateinit var navigation: BottomNavigationView
     private lateinit var page: FrameLayout
     private lateinit var statusArea: ScrollView
@@ -102,11 +116,24 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     fun createView(uiContext: Context): CoordinatorLayout {
         context = uiContext
         mounted = true
-        val root = CoordinatorLayout(context).apply { setBackgroundColor(context.colorOf(R.color.deepal_surface)) }
+        root = CoordinatorLayout(context).apply { setBackgroundColor(context.colorOf(R.color.deepal_surface)) }
         val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         toolbar = MaterialToolbar(context).apply {
             minimumHeight = context.dp(56f)
             setNavigationOnClickListener { handleBack() }
+            moreMenuItem = menu.add(0, MENU_MORE, 0, "更多").apply {
+                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                icon = ContextCompat.getDrawable(context, R.drawable.ic_info)?.mutate()?.apply {
+                    setTint(context.colorOf(R.color.deepal_on_surface))
+                }
+                MenuItemCompat.setContentDescription(this, "更多")
+            }
+            setOnMenuItemClickListener { item ->
+                if (item.itemId == MENU_MORE) {
+                    openMore()
+                    true
+                } else false
+            }
         }
         column.addView(toolbar, fillWrap())
         statusText = context.text("", TextStyles.BodyMedium).apply {
@@ -119,34 +146,80 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         column.addView(progress, fillWrap())
         page = FrameLayout(context)
         column.addView(page, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(column, CoordinatorLayout.LayoutParams(-1, -1))
+        val tabColors = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(context.colorOf(R.color.deepal_on_primary_container), context.colorOf(R.color.deepal_on_surface_variant))
+        )
         navigation = BottomNavigationView(context).apply {
             labelVisibilityMode = NavigationBarView.LABEL_VISIBILITY_LABELED
+            isItemHorizontalTranslationEnabled = false
+            background = null
+            elevation = 0f
+            setPadding(0, 0, 0, 0)
+            minimumHeight = context.dp(64f)
+            itemPaddingTop = context.dp(8f)
+            itemPaddingBottom = context.dp(8f)
+            itemActiveIndicatorColor = ColorStateList.valueOf(context.colorOf(R.color.deepal_primary_container))
+            itemIconTintList = tabColors
+            itemTextColor = tabColors
+            ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets -> insets }
             CompanionDestination.entries.forEach { tab ->
                 menu.add(0, tab.ordinal + 1, tab.ordinal, tab.title).setIcon(when (tab) {
                     CompanionDestination.CONNECTION -> R.drawable.ic_companion_connection
                     CompanionDestination.INSTALL -> R.drawable.ic_adb_install
                     CompanionDestination.TOOLS -> R.drawable.ic_companion_tools
-                    CompanionDestination.MORE -> R.drawable.ic_companion_more
                 })
             }
-            selectedItemId = destination.ordinal + 1
+            selectedItemId = navState.tab.ordinal + 1
             setOnItemSelectedListener { item ->
+                if (syncingNavigation) return@setOnItemSelectedListener true
                 val selected = CompanionDestination.entries[item.itemId - 1]
-                if (selected == destination && !managingApps) return@setOnItemSelectedListener true
+                if (!navState.showingMore && !navState.managingApps && selected == navState.tab) {
+                    return@setOnItemSelectedListener true
+                }
                 hideKeyboard()
-                destination = selected
-                managingApps = false
-                ToolboxDiagnostics.event("companion_ui", "destination", DiagnosticResult.SUCCESS, "destination=${destination.name}")
+                navState = navState.selectTab(selected)
+                ToolboxDiagnostics.event("companion_ui", "destination", DiagnosticResult.SUCCESS, "destination=${selected.name}")
                 renderPage(PageDirection.LATERAL)
                 true
             }
         }
-        column.addView(navigation, fillWrap())
-        root.addView(column, CoordinatorLayout.LayoutParams(-1, -1))
+        updateCapsuleWidth(context.dp(context.resources.configuration.screenWidthDp.toFloat()))
+        navigationCapsule = MaterialCardView(context).apply {
+            shapeAppearanceModel = ShapeAppearanceModel.builder().setAllCornerSizes(RelativeCornerSize(0.5f)).build()
+            setCardBackgroundColor(context.colorOf(R.color.deepal_surface_container_low))
+            strokeWidth = context.dp(1f)
+            strokeColor = context.colorOf(R.color.deepal_outline_variant)
+            cardElevation = context.dp(6f).toFloat()
+            maxCardElevation = context.dp(6f).toFloat()
+            useCompatPadding = false
+            preventCornerOverlap = false
+            setContentPadding(context.dp(8f), context.dp(2f), context.dp(8f), context.dp(2f))
+            addView(navigation, FrameLayout.LayoutParams(-2, -2))
+        }
+        capsuleLayoutListener = View.OnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) applyCapsuleScrollInset()
+        }
+        navigationCapsule.addOnLayoutChangeListener(capsuleLayoutListener)
+        rootLayoutListener = View.OnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val width = (right - left - view.paddingLeft - view.paddingRight).coerceAtLeast(0)
+            val oldWidth = (oldRight - oldLeft - view.paddingLeft - view.paddingRight).coerceAtLeast(0)
+            if (width > 0 && width != oldWidth) updateCapsuleWidth(width)
+        }
+        root.addOnLayoutChangeListener(rootLayoutListener)
+        root.addView(navigationCapsule, CoordinatorLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            bottomMargin = context.dp(12f)
+            marginStart = context.dp(16f)
+            marginEnd = context.dp(16f)
+        })
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            navigation.visibility = if (insets.isVisible(WindowInsetsCompat.Type.ime())) View.GONE else View.VISIBLE
+            if (view.width > 0) updateCapsuleWidth((view.width - bars.left - bars.right).coerceAtLeast(0))
+            imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            updateCapsuleVisibility(animate = false)
             WindowInsetsCompat.CONSUMED
         }
         renderPage()
@@ -160,6 +233,17 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     fun detach() {
         mounted = false
+        activity.dismissMessage()
+        if (::root.isInitialized) {
+            rootLayoutListener?.let(root::removeOnLayoutChangeListener)
+        }
+        rootLayoutListener = null
+        if (::navigationCapsule.isInitialized) {
+            capsuleLayoutListener?.let(navigationCapsule::removeOnLayoutChangeListener)
+        }
+        capsuleLayoutListener = null
+        activeScrollContainer = null
+        moreMenuItem = null
         releasePage()
         if (::page.isInitialized) page.removeAllViews()
     }
@@ -167,24 +251,95 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     fun resume() { if (mounted) model.refreshRecent() }
 
     fun returnToMore() {
-        destination = CompanionDestination.MORE
-        managingApps = false
+        navState = navState.returnToMore()
     }
+
+    fun snackbarAnchor(): View? =
+        if (mounted && ::navigationCapsule.isInitialized && navigationCapsule.isAttachedToWindow &&
+            navigationCapsule.visibility == View.VISIBLE) navigationCapsule else null
 
     fun handleBack(): Boolean {
-        if (managingApps) { managingApps = false; renderPage(PageDirection.BACKWARD); return true }
-        if (destination != CompanionDestination.CONNECTION) {
-            select(CompanionDestination.CONNECTION)
-            return true
+        val previousMore = navState.showingMore
+        val next = navState.back() ?: return false
+        navState = next
+        if (previousMore) {
+            ToolboxDiagnostics.event("companion_ui", "more", DiagnosticResult.SUCCESS, "open=false to=${next.tab.name}")
+        } else if (!next.managingApps && next.tab == CompanionDestination.CONNECTION) {
+            ToolboxDiagnostics.event("companion_ui", "destination", DiagnosticResult.SUCCESS, "destination=CONNECTION")
         }
-        return false
+        renderPage(PageDirection.BACKWARD)
+        return true
     }
 
-    private fun select(tab: CompanionDestination) { navigation.selectedItemId = tab.ordinal + 1 }
+    private fun openMore() {
+        if (navState.showingMore) return
+        hideKeyboard()
+        val sourceTab = navState.tab
+        navState = navState.openMore()
+        ToolboxDiagnostics.event("companion_ui", "more", DiagnosticResult.SUCCESS, "open=true from=${sourceTab.name}")
+        renderPage(PageDirection.FORWARD)
+    }
+
+    private fun select(tab: CompanionDestination) {
+        if (!navState.showingMore && !navState.managingApps && navState.tab == tab) return
+        hideKeyboard()
+        navState = navState.selectTab(tab)
+        ToolboxDiagnostics.event("companion_ui", "destination", DiagnosticResult.SUCCESS, "destination=${tab.name}")
+        renderPage(PageDirection.LATERAL)
+    }
+
+    private fun syncNavigationSelection() {
+        if (!::navigation.isInitialized) return
+        val targetId = navState.tab.ordinal + 1
+        if (navigation.selectedItemId == targetId) return
+        syncingNavigation = true
+        try {
+            navigation.selectedItemId = targetId
+        } finally {
+            syncingNavigation = false
+        }
+    }
+
+    private fun updateCapsuleWidth(availableWidthPx: Int) {
+        if (!::navigation.isInitialized) return
+        val maxCompact = (availableWidthPx - context.dp(48f)).coerceAtLeast(0)
+        val target = minOf(context.dp(264f), maxCompact)
+        if (navigation.minimumWidth != target) navigation.minimumWidth = target
+    }
+
+    private fun updateCapsuleVisibility(animate: Boolean) {
+        if (!::navigationCapsule.isInitialized) return
+        val showCapsule = CompanionUiPolicy.showsNavigationCapsule(navState.showingMore, navState.managingApps, imeVisible)
+        if (navigationCapsule.visibility == View.VISIBLE && !showCapsule) {
+            activity.dismissMessage()
+        }
+        if (animate && ::root.isInitialized && navigationCapsule.isLaidOut) {
+            navigationCapsule.setVisibilityAnimated(showCapsule, root)
+        } else {
+            val target = if (showCapsule) View.VISIBLE else View.GONE
+            if (navigationCapsule.visibility != target) navigationCapsule.visibility = target
+        }
+        applyCapsuleScrollInset()
+    }
+
+    private fun applyCapsuleScrollInset() {
+        val container = activeScrollContainer ?: return
+        val showCapsule = CompanionUiPolicy.showsNavigationCapsule(navState.showingMore, navState.managingApps, imeVisible)
+        val bottomInset = if (showCapsule) {
+            val height = if (::navigationCapsule.isInitialized && navigationCapsule.height > 0) navigationCapsule.height else context.dp(68f)
+            height + context.dp(12f) + context.dp(16f)
+        } else {
+            0
+        }
+        if (container.paddingBottom != bottomInset) {
+            container.setPadding(container.paddingLeft, container.paddingTop, container.paddingRight, bottomInset)
+        }
+    }
 
     private fun releasePage() {
         moreSection?.dispose()
         moreSection = null
+        activeScrollContainer = null
         wasBusy = false
         bindings.clear()
         connectionScroll = null
@@ -195,30 +350,43 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     private fun renderPage(direction: PageDirection = PageDirection.NONE) {
         releasePage()
-        toolbar.title = when (destination) {
-            CompanionDestination.CONNECTION -> "手机伴侣"
-            CompanionDestination.INSTALL -> "安装到车机"
-            CompanionDestination.TOOLS -> if (managingApps) "车机应用" else "工具"
-            CompanionDestination.MORE -> "更多"
+        moreMenuItem?.isVisible = CompanionUiPolicy.showsMoreAction(navState.showingMore, navState.managingApps)
+        syncNavigationSelection()
+        toolbar.title = when {
+            navState.showingMore -> "更多"
+            navState.managingApps -> "车机应用"
+            navState.tab == CompanionDestination.CONNECTION -> "手机伴侣"
+            navState.tab == CompanionDestination.INSTALL -> "安装到车机"
+            else -> "工具"
         }
         toolbar.navigationIcon = null
         toolbar.navigationContentDescription = null
-        if (managingApps) {
+        if (navState.showingMore || navState.managingApps) {
             toolbar.setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
             toolbar.navigationIcon?.setTint(context.colorOf(R.color.deepal_on_surface))
-            toolbar.navigationContentDescription = "返回工具"
+            toolbar.navigationContentDescription = if (navState.showingMore) "返回${navState.tab.title}" else "返回工具"
         }
-        val content = when (destination) {
-            CompanionDestination.CONNECTION -> connectionPage().also { connectionScroll = it }
-            CompanionDestination.INSTALL -> installPage()
-            CompanionDestination.TOOLS -> if (managingApps) carAppsPage() else toolsPage()
-            CompanionDestination.MORE -> CompanionMoreSection(activity, updateSettingsState) {
-                if (mounted && !model.state.value.busy) enterPreview()
-            }.also { moreSection = it }.view
+        val content = when {
+            navState.showingMore -> {
+                activeScrollContainer = null
+                CompanionMoreSection(activity, updateSettingsState) {
+                    if (mounted && !model.state.value.busy) enterPreview()
+                }.also { moreSection = it }.view
+            }
+            navState.tab == CompanionDestination.CONNECTION -> connectionPage().also {
+                connectionScroll = it
+                activeScrollContainer = it
+            }
+            navState.tab == CompanionDestination.INSTALL -> installPage().also { activeScrollContainer = it }
+            navState.managingApps -> carAppsPage().also { activeScrollContainer = it }
+            else -> toolsPage().also { activeScrollContainer = it }
         }
         page.transitionPage(content, direction, animate = direction != PageDirection.NONE)
+        updateCapsuleVisibility(animate = direction != PageDirection.NONE)
         update(model.state.value)
-        if (destination == CompanionDestination.INSTALL && !model.state.value.localAppsLoaded) model.loadLocalApps()
+        if (!navState.showingMore && navState.tab == CompanionDestination.INSTALL && !model.state.value.localAppsLoaded) {
+            model.loadLocalApps()
+        }
     }
 
     private fun connectionPage(): ScrollView = context.scroll(column().apply {
@@ -286,6 +454,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     private fun installPage(): View = ListView(context).apply {
         divider = null
+        clipToPadding = false
         addHeaderView(installHeader(), null, false)
         adapter = AppRows(context)
         setOnItemClickListener { _, _, position, _ ->
@@ -331,7 +500,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
                 launchPicker { saveScreenshot.launch("深蓝L06-车机截屏.png") }
             }
             toolRow("车机应用管理", "启动、停止或卸载应用", R.drawable.ic_adb_install) {
-                managingApps = true
+                navState = navState.openCarApps()
                 renderPage(PageDirection.FORWARD)
                 model.loadCarApps()
             }
@@ -344,6 +513,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     private fun carAppsPage(): View = ListView(context).apply {
         divider = null
+        clipToPadding = false
         addHeaderView(carAppsHeader(), null, false)
         adapter = AppRows(context)
         setOnItemClickListener { _, _, position, _ ->
@@ -368,7 +538,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     private fun update(state: CompanionState) {
         val status = state.status()
-        val showStatus = CompanionUiPolicy.showsStatusArea(destination, state.busy)
+        val showStatus = CompanionUiPolicy.showsStatusArea(navState.tab, navState.showingMore, state.busy)
         statusArea.visibility = if (showStatus) View.VISIBLE else View.GONE
         if (showStatus) {
             val detail = if (state.message.isNotBlank()) status.message else ""
@@ -378,7 +548,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
                 statusArea.scrollTo(0, 0)
             }
         }
-        CompanionUiPolicy.completedTaskMessage(destination, wasBusy, state)?.let(activity::showMessage)
+        CompanionUiPolicy.completedTaskMessage(navState.showingMore, wasBusy, state)?.let(activity::showMessage)
         wasBusy = state.busy
         moreSection?.bind(state)
         progress.isIndeterminate = state.progress == null
@@ -576,5 +746,9 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
             (row.getChildAt(1) as MaterialTextView).text = rows[position].second
             return row
         }
+    }
+
+    private companion object {
+        const val MENU_MORE = 1
     }
 }

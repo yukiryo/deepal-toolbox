@@ -131,6 +131,17 @@ class CompanionPreviewTest {
         assertTrue(activity.contains("previewScreen?.let { it.back(); return }"))
     }
 
+    @Test fun exitingPreviewViaMorePreservesPriorPrimaryTab() {
+        for (sourceTab in listOf(CompanionDestination.INSTALL, CompanionDestination.TOOLS)) {
+            val inMore = CompanionNavState(tab = sourceTab).openMore()
+            val afterPreview = inMore.returnToMore()
+            assertTrue(afterPreview.showingMore)
+            assertEquals(sourceTab, afterPreview.tab)
+            val afterBack = afterPreview.back()
+            assertEquals(CompanionNavState(tab = sourceTab), afterBack)
+        }
+    }
+
     @Test fun scanAndCompletionUseTheSameSessionProjectionWithoutAnOldFailure() {
         val session = RemoteAdbSessionSnapshot(RemoteSessionPhase.ERROR, message = "上次失败")
         val failed = CompanionState(session = session)

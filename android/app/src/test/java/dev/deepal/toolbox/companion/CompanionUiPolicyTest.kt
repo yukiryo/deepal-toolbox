@@ -358,43 +358,89 @@ class CompanionUiPolicyTest {
     }
 
     @Test fun companionTabsSeparateCarToolsFromLocalSettings() {
-        assertEquals(listOf("连接", "安装", "工具", "更多"), CompanionDestination.entries.map { it.title })
+        assertEquals(listOf("连接", "安装", "工具"), CompanionDestination.entries.map { it.title })
+    }
+
+    @Test fun moreEntryPreservesActiveTabAndReturnsToSourceTab() {
+        for (source in CompanionDestination.entries) {
+            val opened = CompanionNavState(tab = source).openMore()
+            assertEquals(source, opened.tab)
+            assertTrue(opened.showingMore)
+            assertFalse(opened.managingApps)
+            assertFalse(CompanionUiPolicy.showsNavigationCapsule(opened.showingMore, opened.managingApps, imeVisible = false))
+            assertFalse(CompanionUiPolicy.showsMoreAction(opened.showingMore, opened.managingApps))
+
+            val backed = opened.back()
+            assertNotNull(backed)
+            assertEquals(source, backed!!.tab)
+            assertFalse(backed.showingMore)
+            assertTrue(CompanionUiPolicy.showsNavigationCapsule(backed.showingMore, backed.managingApps, imeVisible = false))
+            assertTrue(CompanionUiPolicy.showsMoreAction(backed.showingMore, backed.managingApps))
+        }
+    }
+
+    @Test fun carAppsSubpageAndImeHideNavigationCapsuleWithoutLosingTab() {
+        val carApps = CompanionNavState(tab = CompanionDestination.TOOLS).openCarApps()
+        assertTrue(carApps.managingApps)
+        assertFalse(carApps.showingMore)
+        assertFalse(CompanionUiPolicy.showsNavigationCapsule(carApps.showingMore, carApps.managingApps, imeVisible = false))
+        assertFalse(CompanionUiPolicy.showsMoreAction(carApps.showingMore, carApps.managingApps))
+
+        val backToTools = carApps.back()
+        assertEquals(CompanionNavState(tab = CompanionDestination.TOOLS), backToTools)
+        assertEquals(CompanionNavState(tab = CompanionDestination.CONNECTION), backToTools?.back())
+        assertNull(CompanionNavState(tab = CompanionDestination.CONNECTION).back())
+
+        assertFalse(CompanionUiPolicy.showsNavigationCapsule(showingMore = false, managingApps = false, imeVisible = true))
+        assertTrue(CompanionUiPolicy.showsNavigationCapsule(showingMore = false, managingApps = false, imeVisible = false))
     }
 
     @Test fun statusAreaStaysVisibleForRemoteWorkButNotIdleSettings() {
         for (busy in listOf(false, true)) {
-            assertFalse(CompanionUiPolicy.showsStatusArea(CompanionDestination.CONNECTION, busy))
-            assertTrue(CompanionUiPolicy.showsStatusArea(CompanionDestination.INSTALL, busy))
-            assertTrue(CompanionUiPolicy.showsStatusArea(CompanionDestination.TOOLS, busy))
-            assertEquals(busy, CompanionUiPolicy.showsStatusArea(CompanionDestination.MORE, busy))
+            assertFalse(CompanionUiPolicy.showsStatusArea(CompanionDestination.CONNECTION, showingMore = false, busy = busy))
+            assertTrue(CompanionUiPolicy.showsStatusArea(CompanionDestination.INSTALL, showingMore = false, busy = busy))
+            assertTrue(CompanionUiPolicy.showsStatusArea(CompanionDestination.TOOLS, showingMore = false, busy = busy))
+            assertEquals(busy, CompanionUiPolicy.showsStatusArea(CompanionDestination.CONNECTION, showingMore = true, busy = busy))
+            assertEquals(busy, CompanionUiPolicy.showsStatusArea(CompanionDestination.TOOLS, showingMore = true, busy = busy))
         }
     }
 
     @Test fun moreShowsOnlyOneResultForAnObservedBusyToIdleTransition() {
-        val more = CompanionDestination.MORE
         val done = CompanionState(message = "车机安装完成")
         val active = done.copy(action = CompanionAction.INSTALL, message = "正在安装到车机…")
         val settling = done.copy(session = done.session.copy(operationBusy = true))
         var previousBusy = false
         val results = listOf(done, active, settling, done, done, active, done.copy(message = "   ")).mapNotNull { state ->
-            CompanionUiPolicy.completedTaskMessage(more, previousBusy, state).also { previousBusy = state.busy }
+            CompanionUiPolicy.completedTaskMessage(showingMore = true, previousBusy, state).also { previousBusy = state.busy }
         }
         assertEquals(listOf(done.message), results)
-        assertNull(CompanionUiPolicy.completedTaskMessage(more, false, done))
-        for (tab in CompanionDestination.entries.filterNot { it == more }) {
-            assertNull(CompanionUiPolicy.completedTaskMessage(tab, true, done))
-        }
+        assertNull(CompanionUiPolicy.completedTaskMessage(showingMore = true, wasBusy = false, state = done))
+        assertNull(CompanionUiPolicy.completedTaskMessage(showingMore = false, wasBusy = true, state = done))
     }
 
     @Test fun companionManualUpdateUsesSharedDialogAndVisibleResults() {
         val source = File("src/main/java/dev/deepal/toolbox")
         val companion = source.resolve("companion/CompanionScreen.kt").readText()
-        assertTrue(companion.contains("CompanionDestination.MORE -> CompanionMoreSection("))
+        assertTrue(companion.contains("navState.showingMore ->"))
+        assertTrue(companion.contains("CompanionMoreSection("))
+        assertTrue(companion.contains("R.drawable.ic_info"))
         assertFalse(companion.contains("showAbout("))
         val more = source.resolve("companion/CompanionMoreSection.kt").readText()
         val panel = source.resolve("tools/UpdateSettingsPanel.kt").readText()
         val about = source.resolve("tools/AboutPage.kt").readText()
         val activity = source.resolve("MainActivity.kt").readText()
+        val showMessageBody = blockAfter(activity, "fun showMessage(message: String) {")
+        assertTrue(showMessageBody.contains("companionScreen.snackbarAnchor()"))
+        assertTrue(showMessageBody.contains("bar::setAnchorView"))
+        assertTrue(showMessageBody.contains("activeSnackbar = bar"))
+        assertTrue(showMessageBody.contains("if (activeSnackbar === transientBottomBar) activeSnackbar = null"))
+        val dismissMessageBody = blockAfter(activity, "fun dismissMessage() {")
+        assertTrue(dismissMessageBody.contains("activeSnackbar?.dismiss()"))
+        assertTrue(dismissMessageBody.contains("activeSnackbar = null"))
+        assertTrue(companion.contains("activity.dismissMessage()"))
+        assertTrue(companion.contains("configuration.screenWidthDp"))
+        assertTrue(companion.contains("updateCapsuleWidth("))
+        assertFalse(companion.contains("displayMetrics.widthPixels"))
         for (host in listOf(more, about)) {
             assertTrue(host.contains("UpdateSettingsPanel("))
             assertTrue(host.contains("AboutInfoSections("))

@@ -215,6 +215,7 @@ class MainActivity : AppCompatActivity() {
     private var companionMode = false
     private var updateCheckJob: Job? = null
     private var updateCheckIsManual = false
+    private var activeSnackbar: Snackbar? = null
 
     val isExportingDiagnostics: Boolean get() = exportDiagnosticsBusy.value
     lateinit var uiContext: Context
@@ -1925,13 +1926,27 @@ class MainActivity : AppCompatActivity() {
     fun showMessage(message: String) {
         if (isFinishing || isDestroyed) return
         if (::snackbarHost.isInitialized) {
-            Snackbar.make(uiContext, snackbarHost, message, Snackbar.LENGTH_SHORT)
+            val bar = Snackbar.make(uiContext, snackbarHost, message, Snackbar.LENGTH_SHORT)
                 .setAnimationMode(Snackbar.ANIMATION_MODE_SLIDE)
-                .show()
+            if (companionMode && !companionPreview.active) {
+                companionScreen.snackbarAnchor()?.let(bar::setAnchorView)
+            }
+            activeSnackbar = bar
+            bar.addCallback(object : Snackbar.Callback() {
+                override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+                    if (activeSnackbar === transientBottomBar) activeSnackbar = null
+                }
+            })
+            bar.show()
         } else {
             ToolboxDiagnostics.event("display", "message_fallback", DiagnosticResult.FAILURE, "壳层未就绪，回退系统提示")
             Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun dismissMessage() {
+        activeSnackbar?.dismiss()
+        activeSnackbar = null
     }
 
     fun chooseApk(onResult: (Uri?) -> Unit) {

@@ -6,7 +6,24 @@ import java.net.Inet6Address
 import java.util.Locale
 import java.util.concurrent.*
 
-enum class CompanionDestination(val title: String) { CONNECTION("连接"), INSTALL("安装"), TOOLS("工具"), MORE("更多") }
+enum class CompanionDestination(val title: String) { CONNECTION("连接"), INSTALL("安装"), TOOLS("工具") }
+
+data class CompanionNavState(
+    val tab: CompanionDestination = CompanionDestination.CONNECTION,
+    val showingMore: Boolean = false,
+    val managingApps: Boolean = false
+) {
+    fun selectTab(target: CompanionDestination) = CompanionNavState(tab = target)
+    fun openMore() = copy(showingMore = true, managingApps = false)
+    fun openCarApps() = CompanionNavState(tab = CompanionDestination.TOOLS, showingMore = false, managingApps = true)
+    fun returnToMore() = copy(showingMore = true, managingApps = false)
+    fun back(): CompanionNavState? = when {
+        showingMore -> copy(showingMore = false)
+        managingApps -> copy(managingApps = false)
+        tab != CompanionDestination.CONNECTION -> CompanionNavState(tab = CompanionDestination.CONNECTION)
+        else -> null
+    }
+}
 
 data class CompanionConnectionUi(
     val title: String,
@@ -20,14 +37,20 @@ data class CompanionConnectionUi(
 object CompanionUiPolicy {
     internal const val SCAN_PENDING = "正在搜索当前网络…"
 
-    fun showsStatusArea(destination: CompanionDestination, busy: Boolean): Boolean = when (destination) {
-        CompanionDestination.CONNECTION -> false
-        CompanionDestination.INSTALL, CompanionDestination.TOOLS -> true
-        CompanionDestination.MORE -> busy
+    fun showsStatusArea(destination: CompanionDestination, showingMore: Boolean, busy: Boolean): Boolean = when {
+        showingMore -> busy
+        destination == CompanionDestination.CONNECTION -> false
+        else -> true
     }
 
-    fun completedTaskMessage(destination: CompanionDestination, wasBusy: Boolean, state: CompanionState): String? =
-        state.message.takeIf { destination == CompanionDestination.MORE && wasBusy && !state.busy && it.isNotBlank() }
+    fun completedTaskMessage(showingMore: Boolean, wasBusy: Boolean, state: CompanionState): String? =
+        state.message.takeIf { showingMore && wasBusy && !state.busy && it.isNotBlank() }
+
+    fun showsNavigationCapsule(showingMore: Boolean, managingApps: Boolean, imeVisible: Boolean): Boolean =
+        !showingMore && !managingApps && !imeVisible
+
+    fun showsMoreAction(showingMore: Boolean, managingApps: Boolean): Boolean =
+        !showingMore && !managingApps
 
     internal enum class ConnectionFailure(val reason: String, val message: String) {
         INVALID_PORT("invalid_port", "连接端口无效，请填写 1–65535 的端口。"),
