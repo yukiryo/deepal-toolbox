@@ -18,6 +18,17 @@
 
 ### 安全
 
+## [2.0.2] - 2026-12-13
+
+### 变更
+
+- 手机伴侣搜索车机时会显示扫描进度和已发现的设备数。搜索无结果或连接失败时，会提示检查网络、端口和调试授权。
+- 修顺应用图标和 Logo 上下翼尖的轮廓，让蓝色边缘与白色双翼衔接更自然。
+
+### 修复
+
+- 修复「关于 → 执行方式」卡片中状态文字每秒闪烁的问题。状态不变时文字保持显示，状态变化时仍会更新。
+
 ## [2.0.1] - 2026-12-13
 
 2.0.0 发布后做的独立评审发现问题，本版为对应修复，建议所有 2.0.0 用户升级。
@@ -516,7 +527,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.1...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.2...Kotlin
+[2.0.2]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/yukiryo/deepal-toolbox/compare/v1.4.0...v2.0.0
 [2.0.0-alpha.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.0-alpha.3...v2.0.0-alpha.4
