@@ -124,6 +124,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDateTime
@@ -199,7 +202,8 @@ class MainActivity : AppCompatActivity() {
     private var activeThemePreDrawHost: View? = null
     private var startupUpdateHandled = false
     private var deferredStartupUpdate = false
-    private var onExportBusyChanged: ((Boolean) -> Unit)? = null
+    private val _exportDiagnosticsBusy = MutableStateFlow(false)
+    val exportDiagnosticsBusy: StateFlow<Boolean> = _exportDiagnosticsBusy.asStateFlow()
     private var pendingDiagnosticFile: File? = null
     private var pendingApkSelection: DocumentCallback? = null
     private var pendingApkSave: DocumentCallback? = null
@@ -212,8 +216,7 @@ class MainActivity : AppCompatActivity() {
     private var updateCheckJob: Job? = null
     private var updateCheckIsManual = false
 
-    var isExportingDiagnostics: Boolean = false
-        private set
+    val isExportingDiagnostics: Boolean get() = exportDiagnosticsBusy.value
     lateinit var uiContext: Context
         private set
     var wideLayout: Boolean = false
@@ -1974,33 +1977,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun exportDiagnostics(onBusyChanged: (Boolean) -> Unit = {}) {
-        if (isExportingDiagnostics) return
-        isExportingDiagnostics = true
-        onExportBusyChanged = onBusyChanged
-        onBusyChanged(true)
-        logAction("diagnostics", "export", "用户请求导出诊断日志")
+    fun exportDiagnostics() {
         lifecycleScope.launch {
-            val exported = ToolboxDiagnostics.export(this@MainActivity)
-            exported.fold(
-                onSuccess = { file ->
-                    val fileName = "深蓝L06工具箱-诊断-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT))}.txt"
-                    val intent = ToolboxDiagnostics.createDocumentIntent().apply { putExtra(Intent.EXTRA_TITLE, fileName) }
-                    runCatching {
-                        pendingDiagnosticFile = file
-                        saveDiagnostics.launch(intent)
-                    }.onFailure { error ->
-                        ToolboxDiagnostics.eventChain("diagnostics", "export", "文件保存器不可用", error)
-                        showDiagnosticCopyFallback(file)
-                    }
-                },
-                onFailure = { error ->
-                    ToolboxDiagnostics.eventChain("diagnostics", "export", "生成诊断日志失败", error)
-                    showError("诊断日志未能生成，请重试。")
+            if (!_exportDiagnosticsBusy.compareAndSet(false, true)) return@launch
+            try {
+                logAction("diagnostics", "export", "用户请求导出诊断日志")
+                val file = ToolboxDiagnostics.export(this@MainActivity).getOrThrow()
+                val fileName = "深蓝L06工具箱-诊断-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT))}.txt"
+                val intent = ToolboxDiagnostics.createDocumentIntent().apply { putExtra(Intent.EXTRA_TITLE, fileName) }
+                runCatching {
+                    pendingDiagnosticFile = file
+                    saveDiagnostics.launch(intent)
+                }.onFailure { error ->
+                    pendingDiagnosticFile = null
+                    ToolboxDiagnostics.eventChain("diagnostics", "export", "文件保存器不可用", error)
+                    showDiagnosticCopyFallback(file)
                 }
-            )
-            isExportingDiagnostics = false
-            onExportBusyChanged?.invoke(false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                ToolboxDiagnostics.eventChain("diagnostics", "export", "生成诊断日志失败", error)
+                showError("诊断日志未能生成，请重试。")
+            } finally {
+                _exportDiagnosticsBusy.value = false
+            }
         }
     }
 

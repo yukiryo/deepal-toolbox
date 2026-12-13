@@ -6,7 +6,7 @@ import java.net.Inet6Address
 import java.util.Locale
 import java.util.concurrent.*
 
-enum class CompanionDestination(val title: String) { CONNECTION("连接"), INSTALL("安装"), MORE("更多") }
+enum class CompanionDestination(val title: String) { CONNECTION("连接"), INSTALL("安装"), TOOLS("工具"), MORE("更多") }
 
 data class CompanionConnectionUi(
     val title: String,
@@ -19,6 +19,15 @@ data class CompanionConnectionUi(
 /** 使用系统原始窗口参数，在创建任一界面前决定形态；不受工具箱界面缩放影响。 */
 object CompanionUiPolicy {
     internal const val SCAN_PENDING = "正在搜索当前网络…"
+
+    fun showsStatusArea(destination: CompanionDestination, busy: Boolean): Boolean = when (destination) {
+        CompanionDestination.CONNECTION -> false
+        CompanionDestination.INSTALL, CompanionDestination.TOOLS -> true
+        CompanionDestination.MORE -> busy
+    }
+
+    fun completedTaskMessage(destination: CompanionDestination, wasBusy: Boolean, state: CompanionState): String? =
+        state.message.takeIf { destination == CompanionDestination.MORE && wasBusy && !state.busy && it.isNotBlank() }
 
     internal enum class ConnectionFailure(val reason: String, val message: String) {
         INVALID_PORT("invalid_port", "连接端口无效，请填写 1–65535 的端口。"),

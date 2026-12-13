@@ -60,6 +60,7 @@ data class RetryAttemptSpec(
 )
 
 object UpdateCheckPolicy {
+    private const val TOKEN_SETTINGS = "手机「更多」或车机「关于」页"
     const val DEFAULT_MAX_ATTEMPTS = 3
 
     private val CONNECT_TIMEOUTS_MS = intArrayOf(12_000, 15_000, 20_000)
@@ -143,23 +144,23 @@ object UpdateCheckPolicy {
             if (hasToken) {
                 "GitHub 请求触发限流（HTTP 403），请稍后再试或更换有效的 GitHub 访问令牌 (PAT)"
             } else {
-                "GitHub 请求触发限流（HTTP 403），请前往「关于」页展开填写 GitHub 访问令牌 (PAT) 后重试"
+                "GitHub 请求触发限流（HTTP 403），请前往${TOKEN_SETTINGS}展开填写 GitHub 访问令牌 (PAT) 后重试"
             }
         } else {
-            "GitHub 访问被拒绝（HTTP 403），请检查「关于」页填写的 GitHub 访问令牌 (PAT) 是否有效"
+            "GitHub 访问被拒绝（HTTP 403），请检查${TOKEN_SETTINGS}填写的 GitHub 访问令牌 (PAT) 是否有效"
         }
         429 -> if (hasToken) {
             "GitHub 请求触发限流（HTTP 429），请稍后再试或更换有效的 GitHub 访问令牌 (PAT)"
         } else {
-            "GitHub 请求触发限流（HTTP 429），请前往「关于」页展开填写 GitHub 访问令牌 (PAT) 后重试"
+            "GitHub 请求触发限流（HTTP 429），请前往${TOKEN_SETTINGS}展开填写 GitHub 访问令牌 (PAT) 后重试"
         }
         401 -> if (hasToken) {
-            "GitHub 访问令牌 (PAT) 无效或已过期（HTTP 401），请前往「关于」页检查或清空后重试"
+            "GitHub 访问令牌 (PAT) 无效或已过期（HTTP 401），请前往${TOKEN_SETTINGS}检查或清空后重试"
         } else {
-            "GitHub 认证失败（HTTP 401），请稍后重试或在「关于」页填写 GitHub 访问令牌 (PAT)"
+            "GitHub 认证失败（HTTP 401），请稍后重试或在${TOKEN_SETTINGS}填写 GitHub 访问令牌 (PAT)"
         }
         404 -> if (hasToken) {
-            "未找到更新版本信息（HTTP 404），请检查网络或「关于」页的 GitHub 访问令牌 (PAT)"
+            "未找到更新版本信息（HTTP 404），请检查网络或${TOKEN_SETTINGS}的 GitHub 访问令牌 (PAT)"
         } else {
             "未找到公开的更新版本信息（HTTP 404），请稍后重试"
         }
@@ -172,7 +173,7 @@ object UpdateCheckPolicy {
             return if (hasToken) {
                 "GitHub 请求触发限流 (HTTP 429$retrySuffix)，请稍后再试或更换有效的 GitHub 访问令牌 (PAT)"
             } else {
-                "GitHub 请求触发限流 (HTTP 429$retrySuffix)，请前往「关于」页展开填写 GitHub 访问令牌 (PAT) 后重试"
+                "GitHub 请求触发限流 (HTTP 429$retrySuffix)，请前往${TOKEN_SETTINGS}展开填写 GitHub 访问令牌 (PAT) 后重试"
             }
         }
         return "GitHub 请求失败 (HTTP $statusCode$retrySuffix)"

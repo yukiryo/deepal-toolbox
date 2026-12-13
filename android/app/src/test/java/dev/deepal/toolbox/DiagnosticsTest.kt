@@ -11,8 +11,32 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.privilege.PrivilegeDiagnostics
 import dev.deepal.toolbox.privilege.PrivilegeOperation
 import dev.deepal.toolbox.privilege.PrivilegeOperationGate
+import dev.deepal.toolbox.tools.TokenDisplayPolicy
 
 class DiagnosticsTest {
+    @Test fun tokenEventsExportConfigurationAndVisibilityWithoutInput() {
+        val directory = java.nio.file.Files.createTempDirectory("update-diagnostics").toFile()
+        try {
+            val events = File(directory, "events.current.txt")
+            val sample = "example-input-that-must-not-appear"
+            val configured = sample.isNotBlank()
+            val entries = listOf(
+                "token_visibility" to TokenDisplayPolicy.formatVisibilityLogDetail(true, configured, isInitial = true),
+                "token_updated" to TokenDisplayPolicy.formatConfigurationLogDetail(configured),
+                "token_visibility" to TokenDisplayPolicy.formatVisibilityLogDetail(false, configured, isInitial = false),
+                "token_updated" to TokenDisplayPolicy.formatConfigurationLogDetail(false)
+            )
+            entries.forEach { (stage, detail) ->
+                events.appendText(requireNotNull(ToolboxDiagnostics.formatEventLine("update", stage, DiagnosticResult.SUCCESS, detail, null)))
+            }
+            val report = ToolboxDiagnostics.readReportContent(directory, "header\n")
+            assertFalse(report.contains(sample))
+            listOf("token_updated", "token_visibility", "显示状态=隐藏", "显示状态=明文", "已配置=true", "已配置=false").forEach {
+                assertTrue(it, report.contains(it))
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun privilegeEventsCanBeExportedWithBackendAndGenerationButWithoutSecrets() {
         val directory = java.nio.file.Files.createTempDirectory("privilege-diagnostics").toFile()
         try {

@@ -1,15 +1,31 @@
 package dev.deepal.toolbox
 
+import dev.deepal.toolbox.tools.ProxySelectionPolicy
 import dev.deepal.toolbox.update.GitHubProxyManager
 import dev.deepal.toolbox.update.ProxyNode
 import dev.deepal.toolbox.update.ProxySpeedResult
 import dev.deepal.toolbox.update.UpdateManager
+import dev.deepal.toolbox.update.UpdatePreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GitHubProxyTest {
+    @Test
+    fun savedStrategyRestoresTheMatchingOptionEvenWithAnOldNodeId() {
+        val builtin = GitHubProxyManager.BUILTIN_PROXIES
+        val oldId = builtin.last().id
+        assertEquals(0, ProxySelectionPolicy.selectedIndex(UpdatePreferences.PROXY_MODE_AUTO, oldId))
+        assertEquals(1, ProxySelectionPolicy.selectedIndex(UpdatePreferences.PROXY_MODE_RAW, oldId))
+        builtin.forEachIndexed { index, node ->
+            assertEquals(index + 2, ProxySelectionPolicy.selectedIndex(UpdatePreferences.PROXY_MODE_SPECIFIC, node.id))
+        }
+        assertEquals(builtin.size + 2, ProxySelectionPolicy.selectedIndex(UpdatePreferences.PROXY_MODE_CUSTOM, oldId))
+        assertEquals(0, ProxySelectionPolicy.selectedIndex(UpdatePreferences.PROXY_MODE_SPECIFIC, "removed"))
+        assertEquals(0, ProxySelectionPolicy.selectedIndex("unknown", oldId))
+    }
+
     @Test
     fun testProxyNodeUrlGeneration() {
         val targetUrl = "https://github-production-release-asset.s3.amazonaws.com/123/file.apk?token=xyz"

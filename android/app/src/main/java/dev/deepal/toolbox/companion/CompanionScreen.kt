@@ -1,12 +1,9 @@
 package dev.deepal.toolbox.companion
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.text.InputType
 import android.view.Gravity
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -30,12 +27,12 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationBarView
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textview.MaterialTextView
-import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.*
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.tools.UpdateSettingsPanel
 import dev.deepal.toolbox.ui.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -52,13 +49,15 @@ internal fun CompanionState.status(): CompanionStatus {
     return CompanionStatus(connection.title, detail, connectionHint)
 }
 
-/** 原生 Material 3 Navigation bar：三个目的地，固定底部导航、标准工具栏和列表。 */
 class CompanionScreen(private val activity: MainActivity, private val enterPreview: () -> Unit) {
     private val model by lazy { ViewModelProvider(activity)[CompanionViewModel::class.java] }
     private var context: Context = activity
     private var collector: Job? = null
     private var mounted = false
     private var destination = CompanionDestination.CONNECTION
+    private val updateSettingsState = UpdateSettingsPanel.State()
+    private var moreSection: CompanionMoreSection? = null
+    private var wasBusy = false
     private var managingApps = false
     private var manualExpanded = false
     private var hostText = ""
@@ -126,6 +125,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
                 menu.add(0, tab.ordinal + 1, tab.ordinal, tab.title).setIcon(when (tab) {
                     CompanionDestination.CONNECTION -> R.drawable.ic_companion_connection
                     CompanionDestination.INSTALL -> R.drawable.ic_adb_install
+                    CompanionDestination.TOOLS -> R.drawable.ic_companion_tools
                     CompanionDestination.MORE -> R.drawable.ic_companion_more
                 })
             }
@@ -158,7 +158,12 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         return root
     }
 
-    fun detach() { mounted = false }
+    fun detach() {
+        mounted = false
+        releasePage()
+        if (::page.isInitialized) page.removeAllViews()
+    }
+
     fun resume() { if (mounted) model.refreshRecent() }
 
     fun returnToMore() {
@@ -177,37 +182,39 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     private fun select(tab: CompanionDestination) { navigation.selectedItemId = tab.ordinal + 1 }
 
-    private fun renderPage(direction: PageDirection = PageDirection.NONE) {
+    private fun releasePage() {
+        moreSection?.dispose()
+        moreSection = null
+        wasBusy = false
         bindings.clear()
         connectionScroll = null
         connectionTitle = null; connectionMessage = null; connectionHint = null; recentList = null; scanList = null
         localList = null; carList = null; listSummary = null
         recentItems = null; scanItems = null; localItems = emptyList(); carItems = emptyList()
+    }
+
+    private fun renderPage(direction: PageDirection = PageDirection.NONE) {
+        releasePage()
         toolbar.title = when (destination) {
             CompanionDestination.CONNECTION -> "手机伴侣"
             CompanionDestination.INSTALL -> "安装到车机"
-            CompanionDestination.MORE -> if (managingApps) "车机应用" else "更多"
+            CompanionDestination.TOOLS -> if (managingApps) "车机应用" else "工具"
+            CompanionDestination.MORE -> "更多"
         }
-        toolbar.menu.clear()
         toolbar.navigationIcon = null
-        statusArea.visibility = if (destination == CompanionDestination.CONNECTION) View.GONE else View.VISIBLE
+        toolbar.navigationContentDescription = null
         if (managingApps) {
             toolbar.setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
             toolbar.navigationIcon?.setTint(context.colorOf(R.color.deepal_on_surface))
-            toolbar.navigationContentDescription = "返回更多"
-        } else if (destination != CompanionDestination.MORE) {
-            toolbar.menu.add("关于").apply {
-                setIcon(R.drawable.ic_info)
-                icon?.setTint(context.colorOf(R.color.deepal_on_surface))
-                contentDescription = "关于与诊断"
-                setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-            }
-            toolbar.setOnMenuItemClickListener { showAbout(); true }
+            toolbar.navigationContentDescription = "返回工具"
         }
         val content = when (destination) {
             CompanionDestination.CONNECTION -> connectionPage().also { connectionScroll = it }
             CompanionDestination.INSTALL -> installPage()
-            CompanionDestination.MORE -> if (managingApps) carAppsPage() else morePage()
+            CompanionDestination.TOOLS -> if (managingApps) carAppsPage() else toolsPage()
+            CompanionDestination.MORE -> CompanionMoreSection(activity, updateSettingsState) {
+                if (mounted && !model.state.value.busy) enterPreview()
+            }.also { moreSection = it }.view
         }
         page.transitionPage(content, direction, animate = direction != PageDirection.NONE)
         update(model.state.value)
@@ -312,20 +319,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         listSummary = context.text("", TextStyles.BodyMedium).also { addView(it, fillWrap()) }
     }
 
-    private fun morePage(): View = context.scroll(column().apply {
-        val preview = column(16).apply {
-            val toggle = context.materialSwitch("车机界面预览") { enabled ->
-                if (enabled && mounted && !model.state.value.busy) enterPreview()
-            }
-            toggle.setTextAppearance(TextStyles.TitleMedium)
-            toggle.setTextColor(context.colorOf(R.color.deepal_on_primary_container))
-            toggle.isSaveEnabled = false
-            bindings += { toggle.isEnabled = !it.busy }
-            addView(toggle, fillWrap())
-            addView(context.text("无需连接，体验六个车机工具。退出后清空示例。", TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
-        }
-        addView(context.card(preview, CardStyle.TONAL), fillWrap())
-        gap()
+    private fun toolsPage(): View = context.scroll(column().apply {
         heading("车机操作")
         connectShortcut()
         val tools = column(0).apply {
@@ -346,8 +340,6 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
             }
         }
         addView(context.card(tools), fillWrap().apply { topMargin = context.dp(8f) })
-        gap()
-        toolRow("关于与诊断", "版本 ${BuildConfig.VERSION_NAME} · 检查更新、导出日志", R.drawable.ic_info, remote = false) { showAbout() }
     }, 600)
 
     private fun carAppsPage(): View = ListView(context).apply {
@@ -376,7 +368,9 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     private fun update(state: CompanionState) {
         val status = state.status()
-        if (destination != CompanionDestination.CONNECTION) {
+        val showStatus = CompanionUiPolicy.showsStatusArea(destination, state.busy)
+        statusArea.visibility = if (showStatus) View.VISIBLE else View.GONE
+        if (showStatus) {
             val detail = if (state.message.isNotBlank()) status.message else ""
             val value = listOf(status.title, detail).filter(String::isNotBlank).distinct().joinToString(" · ")
             if (statusText.text != value) {
@@ -384,6 +378,9 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
                 statusArea.scrollTo(0, 0)
             }
         }
+        CompanionUiPolicy.completedTaskMessage(destination, wasBusy, state)?.let(activity::showMessage)
+        wasBusy = state.busy
+        moreSection?.bind(state)
         progress.isIndeterminate = state.progress == null
         progress.visibility = if (state.busy || (localList != null && state.localAppsLoading)) View.VISIBLE else View.GONE
         state.progress?.let { progress.setProgressCompat(it, true) }
@@ -458,34 +455,6 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         }
     }
 
-    private fun showAbout() {
-        val message = column(0).apply {
-            setPadding(context.dp(24f), context.dp(16f), context.dp(24f), context.dp(8f))
-            body("深蓝L06工具箱 ${BuildConfig.VERSION_NAME}\n作者：雪凌Yukiryo")
-            addView(context.button("github.com/yukiryo", ButtonStyle.TEXT) {
-                ToolboxDiagnostics.event("companion_ui", "author_link", DiagnosticResult.START, "点击作者主页")
-                runCatching {
-                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/yukiryo")))
-                }.onFailure { error ->
-                    ToolboxDiagnostics.eventChain("companion_ui", "author_link", "打开作者主页失败", error)
-                    activity.showMessage("此设备未检测到浏览器，可前往 github.com/yukiryo")
-                }
-            }, fillWrap())
-            body("仅供个人使用，未经授权禁止传播。\n遇到问题时，可导出诊断日志。日志不包含密码、设备地址及文件内容。")
-        }
-        val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle("关于手机伴侣")
-            .setView(context.scroll(message, 520))
-            .setNeutralButton("导出诊断日志") { _, _ -> activity.exportDiagnostics() }
-            .setNegativeButton("检查更新") { _, _ -> checkUpdate() }
-            .setPositiveButton("知道了", null).show()
-        activity.fitDialogWindow(dialog)
-    }
-
-    private fun checkUpdate() {
-        activity.checkManualUpdate()
-    }
-
     private fun requireCarOperation(): Boolean = canOperate(model.state.value).also { allowed ->
         if (!allowed) activity.showMessage("请先在「连接」页连接车机，等待当前操作结束。")
     }
@@ -546,7 +515,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         addView(row, fillWrap().apply { bottomMargin = context.dp(6f) })
     }
 
-    private fun LinearLayout.toolRow(title: String, subtitle: String, icon: Int, remote: Boolean = true, action: () -> Unit) {
+    private fun LinearLayout.toolRow(title: String, subtitle: String, icon: Int, action: () -> Unit) {
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = context.dp(72f)
@@ -561,9 +530,9 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
                 body(subtitle)
             }
             addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = inset })
-            setOnClickListener { if (!remote || requireCarOperation()) action() }
+            setOnClickListener { if (requireCarOperation()) action() }
         }
-        if (remote) bindings += { state ->
+        bindings += { state ->
             row.isEnabled = canOperate(state)
             row.alpha = if (row.isEnabled) 1f else 0.65f
         }

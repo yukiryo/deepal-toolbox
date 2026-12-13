@@ -432,6 +432,25 @@ class UpdateManagerTest {
     }
 
     @Test
+    fun tokenSettingsGuidanceNamesBothPhoneAndCarPages() {
+        val messages = listOf(
+            UpdateCheckPolicy.formatApiFailureMessage(403, hasToken = false),
+            UpdateCheckPolicy.formatApiFailureMessage(403, hasToken = true, rateLimitRemaining = "10"),
+            UpdateCheckPolicy.formatApiFailureMessage(429, hasToken = false),
+            UpdateCheckPolicy.formatApiFailureMessage(401, hasToken = true),
+            UpdateCheckPolicy.formatApiFailureMessage(401, hasToken = false),
+            UpdateCheckPolicy.formatApiFailureMessage(404, hasToken = true),
+            UpdateCheckPolicy.formatHttpErrorMessage(429, attemptsUsed = 3, hasToken = false)
+        )
+        messages.forEach { message ->
+            assertTrue(message, message.contains("手机「更多」"))
+            assertTrue(message, message.contains("车机「关于」"))
+            assertTrue(message, message.contains("PAT"))
+            assertEquals(message, DiagnosticRedactor.redact(message))
+        }
+    }
+
+    @Test
     fun testCustomProxyUrlPolicyRequiresHttps() {
         assertTrue(CustomProxyUrlPolicy.isValidHttpsUrl("https://proxy.example.com/"))
         assertTrue(CustomProxyUrlPolicy.isValidHttpsUrl("  HTTPS://mirror.example.org/gh/  "))

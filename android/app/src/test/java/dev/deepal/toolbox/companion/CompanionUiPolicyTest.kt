@@ -357,12 +357,54 @@ class CompanionUiPolicyTest {
         assertTrue(onResume.contains("UpdatePreferences.isCheckPeriodic(this) && UpdateManager.shouldCheckPeriodic(now, last)"))
     }
 
+    @Test fun companionTabsSeparateCarToolsFromLocalSettings() {
+        assertEquals(listOf("连接", "安装", "工具", "更多"), CompanionDestination.entries.map { it.title })
+    }
+
+    @Test fun statusAreaStaysVisibleForRemoteWorkButNotIdleSettings() {
+        for (busy in listOf(false, true)) {
+            assertFalse(CompanionUiPolicy.showsStatusArea(CompanionDestination.CONNECTION, busy))
+            assertTrue(CompanionUiPolicy.showsStatusArea(CompanionDestination.INSTALL, busy))
+            assertTrue(CompanionUiPolicy.showsStatusArea(CompanionDestination.TOOLS, busy))
+            assertEquals(busy, CompanionUiPolicy.showsStatusArea(CompanionDestination.MORE, busy))
+        }
+    }
+
+    @Test fun moreShowsOnlyOneResultForAnObservedBusyToIdleTransition() {
+        val more = CompanionDestination.MORE
+        val done = CompanionState(message = "车机安装完成")
+        val active = done.copy(action = CompanionAction.INSTALL, message = "正在安装到车机…")
+        val settling = done.copy(session = done.session.copy(operationBusy = true))
+        var previousBusy = false
+        val results = listOf(done, active, settling, done, done, active, done.copy(message = "   ")).mapNotNull { state ->
+            CompanionUiPolicy.completedTaskMessage(more, previousBusy, state).also { previousBusy = state.busy }
+        }
+        assertEquals(listOf(done.message), results)
+        assertNull(CompanionUiPolicy.completedTaskMessage(more, false, done))
+        for (tab in CompanionDestination.entries.filterNot { it == more }) {
+            assertNull(CompanionUiPolicy.completedTaskMessage(tab, true, done))
+        }
+    }
+
     @Test fun companionManualUpdateUsesSharedDialogAndVisibleResults() {
-        val companion = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
-        val activity = File("src/main/java/dev/deepal/toolbox/MainActivity.kt").readText()
-        assertTrue(companion.contains(".setNegativeButton(\"检查更新\")"))
-        assertTrue(companion.contains("activity.checkManualUpdate()"))
-        assertFalse("伴侣页不得保留独立更新检查任务", companion.contains("UpdateManager.checkUpdate"))
+        val source = File("src/main/java/dev/deepal/toolbox")
+        val companion = source.resolve("companion/CompanionScreen.kt").readText()
+        assertTrue(companion.contains("CompanionDestination.MORE -> CompanionMoreSection("))
+        assertFalse(companion.contains("showAbout("))
+        val more = source.resolve("companion/CompanionMoreSection.kt").readText()
+        val panel = source.resolve("tools/UpdateSettingsPanel.kt").readText()
+        val about = source.resolve("tools/AboutPage.kt").readText()
+        val activity = source.resolve("MainActivity.kt").readText()
+        for (host in listOf(more, about)) {
+            assertTrue(host.contains("UpdateSettingsPanel("))
+            assertTrue(host.contains("AboutInfoSections("))
+        }
+        assertFalse(more.contains("PrivilegeBackendChoicePanel"))
+        assertFalse(more.contains("showOnboarding("))
+        assertTrue(panel.contains("activity.checkManualUpdate()"))
+        for (page in listOf(companion, more, panel, about)) {
+            assertFalse("页面不得自行发起更新检查", page.contains("UpdateManager.checkUpdate"))
+        }
         val coordinator = blockAfter(activity, "private fun requestUpdateCheck(forceManual: Boolean) {")
         val waitForOld = coordinator.indexOf("previous.cancelAndJoin()")
         val startCheck = coordinator.indexOf("UpdateManager.checkUpdate(this@MainActivity, forceManual = forceManual)")
