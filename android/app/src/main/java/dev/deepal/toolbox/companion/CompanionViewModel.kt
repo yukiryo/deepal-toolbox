@@ -2,6 +2,7 @@ package dev.deepal.toolbox.companion
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,6 +29,7 @@ data class CompanionState(
     val carAppsLoaded: Boolean = false,
     val action: CompanionAction? = null,
     val message: String = "",
+    val connectionHint: String = "",
     val progress: Int? = null,
     val screenshot: File? = null
 ) {
@@ -119,12 +121,38 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun scan() = runAction(CompanionAction.SCAN, "正在搜索当前网络…", "搜索完成，点击设备连接") {
-        val devices = interruptible { installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE) }
+    fun scan() = runAction(CompanionAction.SCAN, CompanionUiPolicy.SCAN_PENDING, SCAN_SUCCESS) {
+        var acceptingProgress = true
+        var nextProgressAt = 0L
+        var progressUpdates = 0
+        val devices = try {
+            interruptible {
+                installer.discover(allConnectedNetworks = false, mode = AdbMode.L06_COMPATIBLE,
+                    onProgress = AdbDiscoveryListener { update, _ ->
+                        publish {
+                            val now = SystemClock.elapsedRealtime()
+                            if (acceptingProgress && now >= nextProgressAt) {
+                                val message = CompanionUiPolicy.scanProgressMessage(update.scannedHosts, update.totalHosts, update.foundCount)
+                                if (mutableState.value.message != message) {
+                                    nextProgressAt = now + SCAN_PROGRESS_INTERVAL_MS
+                                    mutableState.update { it.copy(message = message) }
+                                    progressUpdates++
+                                }
+                            }
+                        }
+                    })
+            }
+        } finally {
+            publish { acceptingProgress = false }
+        }
         publish {
-            mutableState.update { it.copy(candidates = devices,
-                message = if (devices.isEmpty()) "没有发现车机，请检查同一网络或手动输入地址。" else it.message) }
-            record(CompanionAction.SCAN, DiagnosticResult.SUCCESS, devices.size)
+            mutableState.update { it.copy(
+                candidates = devices,
+                message = if (devices.isEmpty()) "没有发现车机。" else SCAN_SUCCESS,
+                connectionHint = if (devices.isEmpty()) SCAN_HELP else ""
+            ) }
+            ToolboxDiagnostics.event("companion_ui", "scan_results", DiagnosticResult.SUCCESS,
+                "scope=current count=${devices.size} progress_updates=$progressUpdates")
         }
     }
 
@@ -243,7 +271,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         block: suspend CompanionOperations.Operation.(Job?) -> Unit) {
         if (!force && mutableState.value.session.operationBusy) return
         operations.launch(replace = force, prepare = {
-            mutableState.update { it.copy(action = action, message = pending, progress = null) }
+            mutableState.update { it.copy(action = action, message = pending, progress = null, connectionHint = "",
+                candidates = if (action == CompanionAction.SCAN) emptyList() else it.candidates) }
             record(action, DiagnosticResult.START)
         }) { previous ->
             try {
@@ -258,7 +287,12 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 throw cancelled
             } catch (error: Exception) {
                 record(action, DiagnosticResult.FAILURE, error = error)
-                publish { mutableState.update { it.copy(message = failureMessage(action)) } }
+                val hint = when (action) {
+                    CompanionAction.CONNECT -> "$CONNECTION_HELP 若车机弹出调试授权，请点允许。"
+                    CompanionAction.SCAN -> SCAN_HELP
+                    else -> ""
+                }
+                publish { mutableState.update { it.copy(message = failureMessage(action), connectionHint = hint) } }
             } finally {
                 publish { mutableState.update { it.copy(action = null, progress = null) } }
             }
@@ -291,10 +325,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun failureMessage(action: CompanionAction): String = when (action) {
-        CompanionAction.CONNECT -> "连接失败，请检查车机地址、端口、当前网络和调试授权后重试。"
+        CompanionAction.CONNECT -> "连接失败，请核对车机 IP 和连接端口。"
         CompanionAction.INSTALL -> "安装失败，请确认车机已授权、空间足够，并选择完整且签名兼容的 APK（含全部分片）。"
         CompanionAction.SHIZUKU -> "激活失败，请先在车机安装 Shizuku，并确认调试授权。"
-        CompanionAction.SCAN -> "搜索失败，请检查手机网络，或手动输入车机地址。"
+        CompanionAction.SCAN -> "搜索失败，请检查手机网络后重试。"
         CompanionAction.UNINSTALL -> "卸载失败，请确认应用可卸载、车机已授权后刷新列表。"
         CompanionAction.OPEN_APP -> "启动失败，请确认该应用有启动入口、车机连接正常且已授权。"
         CompanionAction.FORCE_STOP -> "停止失败，请检查车机连接和调试授权后重试。"
@@ -312,6 +346,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     companion object {
+        private const val SCAN_PROGRESS_INTERVAL_MS = 300L
+        private const val SCAN_SUCCESS = "搜索完成，点击设备连接"
+        private const val CONNECTION_HELP = "在车机开发者选项打开「无线调试」，确认手机与车机连同一 Wi-Fi，路由器未开启 AP 隔离（客户端隔离）。"
+        private const val SCAN_HELP = "$CONNECTION_HELP 也可手动输入车机 IP 直连。"
+
         private fun record(action: CompanionAction, result: DiagnosticResult, count: Int = 0, error: Throwable? = null) {
             ToolboxDiagnostics.event("companion_ui", action.name.lowercase(), result,
                 "action=${action.name} count=${count.coerceAtLeast(0)}", error)

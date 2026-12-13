@@ -64,6 +64,7 @@ class CompanionScreen(private val activity: MainActivity) {
     private lateinit var progress: LinearProgressIndicator
     private var connectionTitle: MaterialTextView? = null
     private var connectionMessage: MaterialTextView? = null
+    private var connectionHint: MaterialTextView? = null
     private var recentList: LinearLayout? = null
     private var scanList: LinearLayout? = null
     private var localList: ListView? = null
@@ -168,7 +169,7 @@ class CompanionScreen(private val activity: MainActivity) {
 
     private fun renderPage() {
         enabledBindings.clear()
-        connectionTitle = null; connectionMessage = null; recentList = null; scanList = null
+        connectionTitle = null; connectionMessage = null; connectionHint = null; recentList = null; scanList = null
         localList = null; carList = null; listSummary = null
         recentItems = null; scanItems = null; localItems = emptyList(); carItems = emptyList()
         page.removeAllViews()
@@ -190,6 +191,7 @@ class CompanionScreen(private val activity: MainActivity) {
         field("连接端口", portText, InputType.TYPE_CLASS_NUMBER) { portText = it }
         action("连接车机", enabled = { !it.busy && CompanionUiPolicy.connection(it.session).canConnect }) { model.connect(hostText, portText) }
         action("搜索当前网络", ButtonStyle.TONAL, { !it.busy }) { model.scan() }
+        connectionHint = context.text("", TextStyles.BodyMedium).also { addView(it, fillWrap()) }
         action("断开连接", ButtonStyle.TEXT, { (it.busy || CompanionUiPolicy.connection(it.session).canDisconnect) && it.action != CompanionAction.DISCONNECT }) { model.disconnect() }
         heading("搜索结果")
         scanList = column(0).also { addView(it, fillWrap()) }
@@ -277,13 +279,17 @@ class CompanionScreen(private val activity: MainActivity) {
     private fun update(state: CompanionState) {
         val connection = CompanionUiPolicy.connection(state.session)
         toolbar.subtitle = "深蓝L06工具箱 · ${connection.title}"
-        operationMessage.text = state.message
+        if (operationMessage.text != state.message) operationMessage.text = state.message
         operationMessage.visibility = if (state.message.isBlank()) View.GONE else View.VISIBLE
         progress.visibility = if (state.busy) View.VISIBLE else View.GONE
         progress.isIndeterminate = state.progress == null
         state.progress?.let { progress.setProgressCompat(it, true) }
         connectionTitle?.text = connection.title
         connectionMessage?.text = connection.message
+        connectionHint?.apply {
+            text = state.connectionHint
+            visibility = if (state.connectionHint.isBlank()) View.GONE else View.VISIBLE
+        }
         enabledBindings.forEach { (view, enabled) -> view.isEnabled = enabled(state) }
         if (recentItems != state.recent) {
             recentItems = state.recent

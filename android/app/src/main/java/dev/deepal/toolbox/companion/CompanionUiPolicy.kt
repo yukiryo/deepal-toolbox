@@ -19,6 +19,8 @@ data class CompanionConnectionUi(
 
 /** 使用系统原始窗口参数，在创建任一界面前决定形态；不受工具箱界面缩放影响。 */
 object CompanionUiPolicy {
+    internal const val SCAN_PENDING = "正在搜索当前网络…"
+
     fun deviceShortSideDp(maxWidthPixels: Int, maxHeightPixels: Int, densityDpi: Int): Int =
         if (densityDpi > 0) (minOf(maxWidthPixels, maxHeightPixels).coerceAtLeast(0) * 160L / densityDpi).toInt() else 0
 
@@ -69,6 +71,12 @@ object CompanionUiPolicy {
 
     fun recentDevices(devices: List<RecentAdbDevice>): List<RecentAdbDevice> = devices
         .sortedByDescending { it.lastConnectedAt }.distinctBy { it.key }.take(6)
+
+    internal fun scanProgressMessage(scannedHosts: Int, totalHosts: Int, foundCount: Int): String = when {
+        foundCount > 0 -> "正在搜索… 已发现 $foundCount 台"
+        totalHosts > 0 -> "正在搜索… 已扫描 ${scannedHosts.coerceIn(0, totalHosts)}/$totalHosts"
+        else -> SCAN_PENDING
+    }
 
     fun progress(sent: Long, total: Long?): Int? = total?.takeIf { it > 0L }
         ?.let { (sent.coerceAtLeast(0).toDouble() / it * 100).toInt().coerceIn(0, 100) }

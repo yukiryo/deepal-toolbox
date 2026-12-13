@@ -330,6 +330,21 @@ class CompanionUiPolicyTest {
             (1L..8L).map { recent("10.0.0.$it", it) }).map { it.lastConnectedAt })
     }
 
+    @Test fun scanProgressShowsScannedHostsWhenTotalIsKnown() {
+        assertEquals("正在搜索… 已扫描 128/254", CompanionUiPolicy.scanProgressMessage(128, 254, 0))
+        assertEquals("正在搜索… 已扫描 0/254", CompanionUiPolicy.scanProgressMessage(-1, 254, 0))
+        assertEquals("正在搜索… 已扫描 254/254", CompanionUiPolicy.scanProgressMessage(255, 254, 0))
+    }
+
+    @Test fun scanProgressPrioritizesDiscoveredDevices() {
+        assertEquals("正在搜索… 已发现 1 台", CompanionUiPolicy.scanProgressMessage(128, 254, 1))
+        assertEquals("正在搜索… 已发现 2 台", CompanionUiPolicy.scanProgressMessage(0, 0, 2))
+    }
+
+    @Test fun scanProgressWithoutHostsKeepsStartingMessage() {
+        assertEquals(CompanionUiPolicy.SCAN_PENDING, CompanionUiPolicy.scanProgressMessage(0, 0, 0))
+    }
+
     @Test fun unknownTotalShowsIndeterminateProgress() {
         assertNull(CompanionUiPolicy.progress(100, null))
         assertNull(CompanionUiPolicy.progress(100, 0))
