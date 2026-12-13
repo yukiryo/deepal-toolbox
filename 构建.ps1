@@ -2,9 +2,9 @@
 param(
     [ValidateSet('Android', 'Tests', 'Clean', 'Verify')]
     [string]$Target = 'Android',
-    [ValidateSet('debug', 'release')]
-    [string]$Configuration = 'debug',
-    [ValidateSet('Outputs', 'Debug')]
+    [ValidateSet('release')]
+    [string]$Configuration = 'release',
+    [ValidateSet('Outputs', 'Release')]
     [string]$VerifyApkSource = 'Outputs'
 )
 $ErrorActionPreference = 'Stop'
@@ -28,49 +28,29 @@ $env:ANDROID_HOME = $androidSdk
 $env:ANDROID_SDK_ROOT = $androidSdk
 $env:GRADLE_USER_HOME = $gradleHome
 $env:PATH = (($env:PATH -split ';') | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ }) -join ';'
-# -Target Verify：MuMu 模拟器验收，逻辑全在 scripts\verify-emulator.ps1，退出码原样透传（0 全绿 / 1 某步失败 / 2 实例起不来）。
-# -VerifyApkSource Outputs（默认）直接用 outputs 的正式包，不构建；Debug 先构建 debug 包再验收（注意 debug 与正式包签名不同，会覆盖失败）。
-if ($Target -eq 'Verify') {
-    $verifyScript = Join-Path $projectRoot 'scripts\verify-emulator.ps1'
-    if (-not (Test-Path -LiteralPath $verifyScript)) { throw ("缺少验收脚本：" + $verifyScript + "。") }
-    if ($VerifyApkSource -eq 'Debug') {
-        Push-Location -LiteralPath (Join-Path $projectRoot 'android')
-        try {
-            & $gradle ':app:assembleDebug' --console plain
-            if ($LASTEXITCODE -ne 0) { throw ("Debug 构建失败，退出码 $LASTEXITCODE" + "。") }
-        }
-        finally {
-            Pop-Location
-        }
-        $built = Get-ChildItem -LiteralPath (Join-Path $projectRoot 'android\app\build\outputs\apk\debug') -Filter '*.apk' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if (-not $built) { throw 'Debug 构建完成但找不到 APK 产物。' }
-        $verifyApk = $built.FullName
-    } else {
-        $verifyApk = Join-Path $projectRoot 'outputs\深蓝L06工具箱-Android.apk'
-        if (-not (Test-Path -LiteralPath $verifyApk)) {
-            throw "找不到待验收的正式安装包：$verifyApk。验收当前构建请改用 -VerifyApkSource Debug 或直接运行 scripts\verify-emulator.ps1 -ApkPath <路径>。"
-        }
-    }
-    & $verifyScript -ApkPath $verifyApk
+$verifyScript = Join-Path $projectRoot 'scripts\verify-emulator.ps1'
+if ($Target -eq 'Verify' -and $VerifyApkSource -eq 'Outputs') {
+    & $verifyScript
     exit $LASTEXITCODE
 }
 Push-Location -LiteralPath (Join-Path $projectRoot 'android')
 try {
-    switch ($Target) {
-        'Android' {
-            $task = if ($Configuration -eq 'release') { ':app:assembleRelease' } else { ':app:assembleDebug' }
-            & $gradle $task --console plain
-        }
-        'Tests' {
-            & $gradle :app:testDebugUnitTest --console plain
-        }
-        'Clean' {
-            & $gradle :app:clean --console plain
-        }
+    $task = switch ($Target) {
+        'Tests' { ':app:testReleaseUnitTest' }
+        'Clean' { ':app:clean' }
+        default { ':app:assembleRelease' }
     }
+    & $gradle $task --console plain
     if ($LASTEXITCODE -ne 0) { throw ("$Target 操作失败，退出码 $LASTEXITCODE" + "。") }
 }
 finally {
     Pop-Location
+}
+if ($Target -in 'Android', 'Verify') {
+    $apk = Join-Path $projectRoot 'android\app\build\outputs\apk\release\app-release.apk'
+    & (Join-Path $projectRoot 'scripts\verify-android.ps1') -ApkPath $apk
+    if ($Target -eq 'Verify') {
+        & $verifyScript -ApkPath $apk
+        exit $LASTEXITCODE
+    }
 }

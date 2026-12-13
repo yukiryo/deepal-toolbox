@@ -89,12 +89,28 @@ class PrivilegeRoutingGuardTest {
         assertTrue("迁移晚于能力初始化", migration < text.indexOf("AutoScaleController."))
     }
 
-    @Test fun testsAndLabDoNotReadReleaseSigningMaterial() {
+    @Test fun hostTestsDoNotReadReleaseSigningMaterial() {
         val text = File("build.gradle.kts").readText()
         assertTrue(text.contains("if (releaseSigningRequested && signingFile.isFile)"))
         val signingDecision = text.substringAfter("val releaseSigningRequested =").substringBefore("val signingFile")
         assertTrue("仅编译 Release Kotlin 时不得读发行签名", signingDecision.contains("assembleRelease"))
         assertFalse(signingDecision.contains("contains(\"Release\""))
+        assertFalse(signingDecision.contains("testReleaseUnitTest"))
+    }
+
+    @Test fun onlyOfficialReleasePackagesAreBuiltAndInstalled() {
+        val gradle = File("build.gradle.kts").readText()
+        assertTrue(gradle.contains("applicationId = \"dev.deepal.toolbox\""))
+        assertFalse(gradle.contains("applicationIdSuffix"))
+        assertFalse(gradle.contains("create(\"lab\")"))
+        assertTrue(gradle.contains("beforeVariants(selector().withBuildType(\"debug\"))"))
+        assertTrue(gradle.contains("variant.enable = false"))
+        val build = File("../../构建.ps1").readText()
+        assertTrue(build.contains(":app:assembleRelease"))
+        assertFalse(build.contains(":app:assembleDebug"))
+        val emulator = File("../../scripts/verify-emulator.ps1").readText()
+        val identityCheck = emulator.indexOf("-IdentityOnly")
+        assertTrue(identityCheck >= 0 && identityCheck < emulator.indexOf("@('install', '-r'"))
     }
 
     @Test fun remoteAdbDoesNotDependOnSelectedBackend() {

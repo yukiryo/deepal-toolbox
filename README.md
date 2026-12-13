@@ -207,14 +207,14 @@
 
 ### 构建
 
-仓库根目录的 `构建.ps1` 是本机发布脚本，依赖仓库外的构建缓存目录，外部克隆不能直接运行。从公开源码构建请使用 Gradle Wrapper：
+测试、预发布和正式版的安装包统一使用 `dev.deepal.toolbox` 与原发行签名。需要安装时请从 [GitHub Releases](https://github.com/yukiryo/deepal-toolbox/releases) 下载。公开源码不含发行签名材料，可以用 Gradle Wrapper 编译代码并运行宿主测试。
 
 ```powershell
 cd android
-.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:testReleaseUnitTest
 ```
 
-> 正式发布包需要官方发行签名，签名材料不入库；第三方依赖与预置资产说明见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES/README.md)。
+> `构建.ps1` 依赖本机的构建缓存和发行配置。第三方依赖与预置资产说明见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES/README.md)。
 
 ---
 

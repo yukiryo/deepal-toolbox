@@ -3,9 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// 宿主测试和实验包只用测试身份，配置阶段也不读取发行签名资料。
 val releaseSigningRequested = gradle.startParameter.taskNames.any {
-    it.substringAfterLast(':') in setOf("assembleRelease", "bundleRelease", "packageRelease", "validateSigningRelease", "assemble", "build")
+    it.substringAfterLast(':') in setOf(
+        "assembleRelease", "bundleRelease", "packageRelease", "validateSigningRelease", "installRelease",
+        "assemble", "bundle", "build"
+    )
 }
 val signingFile = rootProject.file("../work/tools/android-app-signing/signing.json")
 val signingValues = if (releaseSigningRequested && signingFile.isFile) signingFile.readText() else null
@@ -51,17 +53,6 @@ android {
     }
 
     buildTypes {
-        debug {
-            isMinifyEnabled = false
-        }
-        create("lab") {
-            initWith(getByName("debug"))
-            applicationIdSuffix = ".lab"
-            versionNameSuffix = "-lab"
-            isDebuggable = true
-            signingConfig = signingConfigs.getByName("debug")
-            manifestPlaceholders["appLabel"] = "深蓝L06工具箱(实验)"
-        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
@@ -85,6 +76,20 @@ android {
     packaging {
         jniLibs.useLegacyPackaging = true
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType("debug")) { variant ->
+        variant.enable = false
+    }
+}
+
+if (android.buildTypes.getByName("release").signingConfig == null) {
+    tasks.configureEach {
+        if (name == "packageRelease" || name == "packageReleaseBundle") {
+            doFirst { error("缺少发行签名，已停止打包。仅运行宿主测试请使用 :app:testReleaseUnitTest。") }
+        }
     }
 }
 

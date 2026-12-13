@@ -178,6 +178,13 @@ try {
     if (-not (Test-Path -LiteralPath $script:AdbPath)) { [void]$preflight.Add("缺少 adb：$($script:AdbPath)") }
     if (-not (Test-Path -LiteralPath $script:MuMuPath)) { [void]$preflight.Add("缺少 MuMuManager：$($script:MuMuPath)") }
     if (-not (Test-Path -LiteralPath $ApkPath)) { [void]$preflight.Add("找不到 APK：$ApkPath") }
+    if ($preflight.Count -eq 0) {
+        try {
+            & (Join-Path $PSScriptRoot 'verify-android.ps1') -ApkPath $ApkPath -IdentityOnly | Out-Null
+        } catch {
+            [void]$preflight.Add($_.Exception.Message)
+        }
+    }
     $sw.Stop()
     if ($preflight.Count -gt 0) {
         Add-Step '预检（adb / MuMuManager / APK）' $false $sw.Elapsed.TotalSeconds ($preflight -join '；')

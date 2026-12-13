@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$ApkPath)
+param([string]$ApkPath, [switch]$IdentityOnly)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -60,12 +60,26 @@ if (-not (Test-Path -LiteralPath $ApkPath)) { throw "找不到 APK：$ApkPath" }
 $badgingResult = Invoke-Utf8Tool -Exe $aapt2 -Arguments @('dump', 'badging', $ApkPath)
 if ($badgingResult.ExitCode -ne 0) { throw "aapt2 读取 APK 失败：$($badgingResult.Output)" }
 $text = $badgingResult.Output
+if ($text -cnotmatch "(?m)^package: name='dev\.deepal\.toolbox'" -or $text -match '(?m)^application-debuggable') {
+    throw '只接受包名为 dev.deepal.toolbox 的非调试安装包。'
+}
+if (-not (Test-Path -LiteralPath $apksigner)) { throw '缺少 apksigner，无法验证发行签名。' }
+$verify = & $apksigner verify --verbose --print-certs $ApkPath 2>&1
+$certificate = '361c01c0b0899958b81aaea42ee2c69aa165d5355638a28d195bad71ba350aa0'
+if ($LASTEXITCODE -ne 0 -or
+    -not ($verify -match '^Verified using v2 scheme .*: true$') -or
+    -not ($verify -match '^Verified using v3 scheme .*: true$') -or
+    -not ($verify -match '^Number of signers: 1$') -or
+    -not ($verify -contains "Signer #1 certificate SHA-256 digest: $certificate")) {
+    throw 'APK 未通过原发行证书和 v2/v3 签名校验。'
+}
+'通过：dev.deepal.toolbox，原发行证书及 v2/v3 签名'
+if ($IdentityOnly) { return }
 $gradleText = Get-Content -Raw -Encoding UTF8 (Join-Path $projectRoot 'android\app\build.gradle.kts')
 $expectedCode = [regex]::Match($gradleText, 'versionCode\s*=\s*(\d+)').Groups[1].Value
 $expectedName = [regex]::Match($gradleText, 'versionName\s*=\s*"([^"]+)"').Groups[1].Value
 if (-not $expectedCode -or -not $expectedName) { throw '无法从 android\app\build.gradle.kts 读取预期版本' }
 $checks = [ordered]@{
-    '包名' = $text -match "package: name='dev\.deepal\.toolbox'"
     '应用名称 深蓝L06工具箱' = $text -match "application-label:'深蓝L06工具箱'"
     "versionCode $expectedCode" = $text -match "versionCode='$expectedCode'"
     "versionName $expectedName" = $text -match "versionName='$([regex]::Escape($expectedName))'"
@@ -153,12 +167,5 @@ finally {
     $zip.Dispose()
     Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
-if (Test-Path -LiteralPath $apksigner) {
-    $verify = & $apksigner verify --verbose --print-certs $ApkPath 2>&1
-    if ($LASTEXITCODE -eq 0) {
-        $verify | Select-String -Pattern 'Verified using|Signer #1 certificate DN|SHA-256 digest' | ForEach-Object { $_.Line }
-    } else {
-        "提示：调试版签名核对未通过或未签名；正式发布需使用 release 构建。"
-    }
-}
+$verify | Select-String -Pattern 'Verified using|Signer #1 certificate DN|SHA-256 digest' | ForEach-Object { $_.Line }
 (Get-Sha256Hex $ApkPath).ToUpperInvariant()
