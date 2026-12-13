@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/logo.png" alt="深蓝L06工具箱" width="120">
+<img src="docs/images/logo.png" alt="深蓝L06工具箱" width="168">
 
 # 深蓝L06工具箱
 
@@ -222,11 +222,15 @@ cd android
 
 ## 作者
 
+<img src="docs/images/logo.png" alt="深蓝L06工具箱图标" width="56" align="left" hspace="12">
+
 **雪凌Yukiryo** · Indie Developer
 
 - GitHub：[@yukiryo](https://github.com/yukiryo)
 - 仓库：[yukiryo/deepal-toolbox](https://github.com/yukiryo/deepal-toolbox)
 - 反馈：[Issues](https://github.com/yukiryo/deepal-toolbox/issues) · 变更记录：[CHANGELOG](CHANGELOG.md)
+
+<br clear="left">
 
 ---
 
