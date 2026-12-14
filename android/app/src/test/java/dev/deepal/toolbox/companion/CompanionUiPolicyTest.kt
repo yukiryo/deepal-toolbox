@@ -255,7 +255,29 @@ class CompanionUiPolicyTest {
     private val record = CompanionDiagnostics { module, stage, result, detail, error ->
         File(temporary.root, "events.current.txt").appendText(ToolboxDiagnostics.formatEventLine(module, stage, result, detail, error)!!)
     }
-    private val installer = AdbInstaller(File(checkNotNull(System.getProperty("java.io.tmpdir"))), AdbDiscoveryPort { _, _ -> devices },
+    private val discoveryPort = object : AdbDiscoveryPort {
+        override fun discover(networks: List<AdbLanNetwork>, timeoutMs: Long): List<AdbEndpoint> = devices
+
+        override fun discover(
+            networks: List<AdbLanNetwork>,
+            timeoutMs: Long,
+            mode: AdbMode?,
+            listener: AdbDiscoveryListener?,
+            onMetrics: ((String) -> Unit)?
+        ): List<AdbEndpoint> {
+            val matchedRaw = devices.filter { mode == null || AdbNetworkPolicy.matchesMode(it, mode) }
+            val kept = AdbNetworkPolicy.filterAndMergeDiscoveredEndpoints(devices, networks, mode)
+            val rawV4 = matchedRaw.count { ':' !in it.host }
+            val rawV6 = matchedRaw.count { ':' in it.host }
+            val keptV4 = kept.count { ':' !in it.host }
+            val keptV6 = kept.count { ':' in it.host }
+            onMetrics?.invoke(
+                "nets=${networks.size} v6_loc=${AdbIpv6DiscoveryPolicy.describeLocalIpv6Capability(networks)} v4_t=253 v6_t=1 icmp=1_ok mcast=0_ok neigh=0_denied raw_v4=$rawV4 raw_v6=$rawV6 kept_v4=$keptV4 kept_v6=$keptV6"
+            )
+            return devices
+        }
+    }
+    private val installer = AdbInstaller(File(checkNotNull(System.getProperty("java.io.tmpdir"))), discoveryPort,
         object : AdbSubnetSource { override fun connectedNetworks() = networks }, diagnostic = record,
         l06ClientFactory = { _, _, _, _ -> error("宿主测试禁止连接设备") })
     @org.junit.After fun closeInstaller() = installer.close()
@@ -331,7 +353,21 @@ class CompanionUiPolicyTest {
         privateValues.forEach { assertFalse(it, report.contains(it)) }
         val expected = listOf("action=SCAN count=2", "action=SCAN count=0") +
             listOf("invalid_port", "network_mismatch", "connection_interrupted", "unknown").map { "action=CONNECT reason=$it" }
-        assertEquals(expected, report.trim().lines().drop(1).map { org.json.JSONObject(it).getString("detail") })
+        val events = report.trim().lines().drop(1).map { org.json.JSONObject(it) }
+        assertEquals(expected, events.filter { it.getString("module") == "companion_ui" }.map { it.getString("detail") })
+        val adbDiscoveryEvents = events.filter { it.getString("module") == "adb" && it.getString("stage") == "discovery" }
+        assertEquals(2, adbDiscoveryEvents.size)
+        val firstDetail = adbDiscoveryEvents[0].getString("detail")
+        assertTrue(firstDetail.contains("count=2"))
+        assertTrue(firstDetail.contains("v6_loc=gua64_ll"))
+        assertTrue(firstDetail.contains("icmp=1_ok"))
+        assertTrue(firstDetail.contains("neigh=0_denied"))
+        assertTrue(firstDetail.contains("raw_v4=2 raw_v6=1 kept_v4=1 kept_v6=1"))
+
+        val secondDetail = adbDiscoveryEvents[1].getString("detail")
+        assertTrue(secondDetail.contains("count=0"))
+        assertTrue(secondDetail.contains("v6_loc=gua64_ll"))
+        assertTrue(secondDetail.contains("raw_v4=1 raw_v6=0 kept_v4=0 kept_v6=0"))
     }
 
     @Test fun disconnectedSessionExplainsManualReconnectAfterReopening() {

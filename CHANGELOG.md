@@ -18,6 +18,14 @@
 
 ### 安全
 
+## [2.0.6] - 2026-12-14
+
+### 修复
+
+- 修复手机伴侣搜索局域网车机时，若系统未在网卡默认地址中带出链路本地 IPv6（`fe80::`）或仅上报 `/128` 地址，可能导致同网段 IPv6 设备被过滤遗漏的问题；现自动补齐同网卡链路本地地址，并仅采信系统直连单播路由前缀，不再误改已有前缀或凭空猜测网段。
+- 修复搜索结果先合并后校验网络归属，导致单个未过归属校验的全局 IPv6 连带过滤掉同一设备合法 `fe80::` 候选地址的问题；现改为先按网络归属过滤再按设备合并。
+- 恢复并完善局域网设备搜索的脱敏诊断事件落盘：补充记录本机 IPv6 能力、ICMPv6 / 组播 / 邻居表各通道状态与过滤前后 IPv4 / IPv6 设备数，将系统邻居表读取移至组播探测之后补读，并区分部分通道失败与取消状态，同时保持界面搜索单次计数且绝不写入真实 IP、网卡名或凭据。
+
 ## [2.0.5] - 2026-12-14
 
 ### 修复
@@ -566,7 +574,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.5...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.6...Kotlin
+[2.0.6]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.4...v2.0.5
 [2.0.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.2...v2.0.3

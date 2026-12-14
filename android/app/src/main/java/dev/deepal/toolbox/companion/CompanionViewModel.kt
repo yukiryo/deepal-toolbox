@@ -348,8 +348,12 @@ internal class CompanionDiagnostics(
     private val emit: (String, String, DiagnosticResult, String, Throwable?) -> Unit = ToolboxDiagnostics::event
 ) : AdbDiagnosticSink {
     override fun record(record: AdbDiagnosticRecord) {
-        if (record.stage != "discovery") invoke(CompanionAction.TRANSPORT,
-            if (record.result == "success") DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE, record.count)
+        val result = if (record.result == "success") DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE
+        if (record.stage == "discovery") {
+            emit("adb", record.stage, result, record.format(), null)
+        } else {
+            invoke(CompanionAction.TRANSPORT, result, record.count)
+        }
     }
 
     fun success(action: CompanionAction, state: CompanionState) =

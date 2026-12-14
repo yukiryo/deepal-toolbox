@@ -1,16 +1,22 @@
 package dev.deepal.toolbox.adb
 
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.File
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.InetAddress
 import java.net.Inet6Address
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
@@ -1096,6 +1102,374 @@ class AdbPolicyTest {
         ).format()
         assertFalse(unsafe.contains(":"))
         assertFalse(unsafe.contains("."))
+    }
+
+    @Test
+    fun filterAndMergeDiscoveredEndpointsFiltersBeforeMergingSamePeer() {
+        val phoneWifi = AdbLanNetwork(
+            id = 100L,
+            interfaceIndex = 12,
+            name = "wlan0",
+            addresses = listOf(
+                AdbLocalAddress("fe80::677d:7d4d:9feb:f9c5%12", 64),
+                AdbLocalAddress("2408:8421:6480:7d35:fff9:1017:65f0:bed", 64)
+            ),
+            isCurrent = true
+        )
+        val validLinkLocal = AdbEndpoint(
+            host = "fe80::989e:f8ff:fe3d:7fe5%12",
+            port = 5555,
+            kind = AdbServiceKind.LEGACY,
+            name = "L06-Car-HeadUnit",
+            interfaceIndex = 12,
+            networkId = 100L
+        )
+        val foreignGlobalSameIid = AdbEndpoint(
+            host = "2408:9999:0:1:989e:f8ff:fe3d:7fe5",
+            port = 5555,
+            kind = AdbServiceKind.LEGACY,
+            name = "局域网 ADB 设备",
+            interfaceIndex = 12,
+            networkId = 100L
+        )
+        val pairingSameIid = validLinkLocal.copy(kind = AdbServiceKind.PAIRING, port = 37123)
+
+        val kept = AdbNetworkPolicy.filterAndMergeDiscoveredEndpoints(
+            listOf(foreignGlobalSameIid, validLinkLocal, pairingSameIid),
+            listOf(phoneWifi),
+            AdbMode.L06_COMPATIBLE
+        )
+        assertEquals(listOf(validLinkLocal), kept)
+
+        val localGlobalSameIid = foreignGlobalSameIid.copy(host = "2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5")
+        val mergedWithGlobal = AdbNetworkPolicy.filterAndMergeDiscoveredEndpoints(
+            listOf(localGlobalSameIid, validLinkLocal),
+            listOf(phoneWifi),
+            AdbMode.L06_COMPATIBLE
+        )
+        assertEquals(1, mergedWithGlobal.size)
+        assertEquals("2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5", mergedWithGlobal.single().host)
+        assertEquals("L06-Car-HeadUnit", mergedWithGlobal.single().name)
+    }
+
+    @Test
+    fun applyOnLinkIpv6RoutesPromotesMatchedSlash128WithoutGuessing() {
+        val localAddresses = listOf(
+            AdbLocalAddress("192.168.1.50", 24),
+            AdbLocalAddress("fe80::677d:7d4d:9feb:f9c5%12", 64),
+            AdbLocalAddress("2408:8421:6480:7d35:fff9:1017:65f0:bed", 128)
+        )
+        val matchingRoute = listOf(AdbLocalAddress("2408:8421:6480:7d35::", 64))
+        val promoted = AdbIpv6DiscoveryPolicy.applyOnLinkIpv6Routes(localAddresses, matchingRoute)
+        assertEquals(64, promoted[2].prefixLength)
+
+        val promotedNet = AdbLanNetwork(100L, 12, "wlan0", promoted, isCurrent = true)
+        val peerLinkLocal = Inet6Address.getByAddress(
+            null, AdbIpLiteralParser.parseIpv6Bytes("fe80::989e:f8ff:fe3d:7fe5")!!, 12
+        )
+        val derived = AdbIpv6DiscoveryPolicy.deriveTargets(listOf(peerLinkLocal), promotedNet)
+        assertTrue(derived.any { it.host == "2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5" })
+        val carGlobal = AdbEndpoint("2408:8421:6480:7d35:989e:f8ff:fe3d:7fe5", 5555, AdbServiceKind.LEGACY, interfaceIndex = 12, networkId = 100L)
+        assertTrue(AdbNetworkPolicy.candidateBelongsTo(carGlobal, listOf(promotedNet), allConnected = true))
+
+        val unpromoted = AdbIpv6DiscoveryPolicy.applyOnLinkIpv6Routes(
+            localAddresses,
+            listOf(
+                AdbLocalAddress("::", 0),
+                AdbLocalAddress("2408:8421::", 32),
+                AdbLocalAddress("2408:8421:6480:9999::", 64)
+            )
+        )
+        assertEquals(128, unpromoted[2].prefixLength)
+        val unpromotedNet = AdbLanNetwork(100L, 12, "wlan0", unpromoted, isCurrent = true)
+        assertFalse(AdbNetworkPolicy.candidateBelongsTo(carGlobal, listOf(unpromotedNet), allConnected = true))
+
+        val existingSlash64 = listOf(
+            AdbLocalAddress("fe80::677d:7d4d:9feb:f9c5%12", 64),
+            AdbLocalAddress("2408:8421:6480:7d35:fff9:1017:65f0:bed", 64)
+        )
+        val routesWithWider = listOf(
+            AdbLocalAddress("2408:8421:6480::", 48),
+            AdbLocalAddress("2408:8421:6480:7d35::", 64)
+        )
+        val keptSlash64 = AdbIpv6DiscoveryPolicy.applyOnLinkIpv6Routes(existingSlash64, routesWithWider)
+        assertEquals(64, keptSlash64[1].prefixLength)
+        val otherSlash64Car = AdbEndpoint("2408:8421:6480:9999:989e:f8ff:fe3d:7fe5", 5555, AdbServiceKind.LEGACY, interfaceIndex = 12, networkId = 100L)
+        assertFalse(AdbNetworkPolicy.candidateBelongsTo(otherSlash64Car, listOf(AdbLanNetwork(100L, 12, "wlan0", keptSlash64, true)), allConnected = true))
+
+        val rejectedWideFor128 = AdbIpv6DiscoveryPolicy.applyOnLinkIpv6Routes(
+            localAddresses,
+            listOf(AdbLocalAddress("2408:8421:6480::", 48), AdbLocalAddress("2408:8421:6480:7d00::", 56))
+        )
+        assertEquals(128, rejectedWideFor128[2].prefixLength)
+
+        val specific96 = AdbIpv6DiscoveryPolicy.applyOnLinkIpv6Routes(
+            localAddresses,
+            listOf(
+                AdbLocalAddress("2408:8421:6480:7d35::", 64),
+                AdbLocalAddress("2408:8421:6480:7d35:fff9:1017::", 96)
+            )
+        )
+        assertEquals(96, specific96[2].prefixLength)
+    }
+
+    @Test
+    fun describeLocalIpv6CapabilityReportsFixedTokensWithoutSensitiveData() {
+        val v4Only = AdbLanNetwork(1L, 12, "wlan0", listOf(AdbLocalAddress("192.168.1.50", 24)), true)
+        val llOnly = AdbLanNetwork(2L, 12, "wlan0", listOf(AdbLocalAddress("fe80::2%12", 64)), true)
+        val gua64 = AdbLanNetwork(3L, 12, "wlan0", listOf(
+            AdbLocalAddress("2408:8421:6480:7d35::1", 64),
+            AdbLocalAddress("fe80::2%12", 64)
+        ), true)
+        val gua128 = AdbLanNetwork(4L, 12, "wlan0", listOf(
+            AdbLocalAddress("2408:8421:6480:7d35::1", 128),
+            AdbLocalAddress("fe80::2%12", 64)
+        ), true)
+        val ula = AdbLanNetwork(5L, 12, "wlan0", listOf(
+            AdbLocalAddress("fd00:1234::1", 64),
+            AdbLocalAddress("fe80::2%12", 64)
+        ), true)
+
+        assertEquals("none", AdbIpv6DiscoveryPolicy.describeLocalIpv6Capability(emptyList()))
+        assertEquals("none", AdbIpv6DiscoveryPolicy.describeLocalIpv6Capability(listOf(v4Only)))
+        assertEquals("ll", AdbIpv6DiscoveryPolicy.describeLocalIpv6Capability(listOf(llOnly)))
+        assertEquals("gua64_ll", AdbIpv6DiscoveryPolicy.describeLocalIpv6Capability(listOf(gua64)))
+        assertEquals("gua128_ll", AdbIpv6DiscoveryPolicy.describeLocalIpv6Capability(listOf(gua128)))
+        assertEquals("ula_ll", AdbIpv6DiscoveryPolicy.describeLocalIpv6Capability(listOf(ula))).also {
+            listOf(gua64, gua128, ula).forEach { net ->
+                val summary = AdbIpv6DiscoveryPolicy.describeLocalIpv6Capability(listOf(net))
+                assertFalse(summary.contains(":"))
+                assertFalse(summary.contains("."))
+                assertFalse(summary.contains("wlan"))
+            }
+        }
+    }
+
+    @Test
+    fun diagnosticRecordPreservesDetailedMetricsBeyond120CharsWhileRedactingPunctuation() {
+        val longSafeDetail = "nets=2 v6_loc=gua64_gua128_ll v4_t=253 v6_t=128 icmp=3_ok mcast=2_sock_eprotonosupport neigh=1_timeout raw_v4=1 raw_v6=2 kept_v4=1 check_a=ok check_b=ok check_c=ok check_d=ok check_e=ok kept_v6=1"
+        assertTrue(longSafeDetail.length in 180..210)
+        val formatted = AdbDiagnosticRecord("discovery", "success", "current_network_l06_compatible", 2, 1650, detail = longSafeDetail).format()
+        assertTrue(formatted.length > 240)
+        assertTrue(formatted.contains("kept_v6=1"))
+
+        val redacted = AdbDiagnosticRecord("discovery", "failure", "l06_compatible", detail = "addr=fe80::1%12/64 path=D:\\secret").format()
+        assertFalse(redacted.contains(":"))
+        assertFalse(redacted.contains("/"))
+        assertFalse(redacted.contains("\\"))
+        assertFalse(redacted.contains("."))
+
+        val jsonLine = ToolboxDiagnostics.formatEventLine("adb", "discovery", DiagnosticResult.SUCCESS, formatted, null)!!
+        val jsonObj = org.json.JSONObject(jsonLine.trim())
+        assertEquals("adb", jsonObj.getString("module"))
+        assertEquals("discovery", jsonObj.getString("stage"))
+        val jsonDetail = jsonObj.getString("detail")
+        assertTrue(jsonDetail.length > 240)
+        assertTrue(jsonDetail.contains("kept_v6=1"))
+
+        val sensitiveInput = "nets=1 token=ghp_123456789012345678901234567890 addr=2408:8421:6480:7d35::1 path=D:\\private\\secret.key"
+        val formattedSensitive = AdbDiagnosticRecord("discovery", "failure", "l06_compatible", detail = sensitiveInput).format()
+        listOf(":", ".", "/", "\\", "%").forEach { punct ->
+            assertFalse(punct, formattedSensitive.contains(punct))
+        }
+        val redactedDirectLine = ToolboxDiagnostics.formatEventLine("adb", "discovery", DiagnosticResult.FAILURE, sensitiveInput, null)!!
+        val redactedDirectDetail = org.json.JSONObject(redactedDirectLine.trim()).getString("detail")
+        listOf("ghp_123456789012345678901234567890", "D:\\private\\secret.key").forEach { secret ->
+            assertFalse(secret, redactedDirectDetail.contains(secret))
+        }
+        val redactedFormattedLine = ToolboxDiagnostics.formatEventLine("adb", "discovery", DiagnosticResult.FAILURE, formattedSensitive, null)!!
+        val redactedFormattedDetail = org.json.JSONObject(redactedFormattedLine.trim()).getString("detail")
+        listOf("ghp_123456789012345678901234567890", ":", ".", "/", "\\", "%").forEach { secret ->
+            assertFalse(secret, redactedFormattedDetail.contains(secret))
+        }
+    }
+
+    @Test
+    fun ipv6ChannelStatusSummaryPreservesFailuresAndCancelOutcomes() {
+        assertEquals("skip", AdbIpv6DiscoveryPolicy.summarizeChannelStatus(emptyList()))
+        assertEquals("skip", AdbIpv6DiscoveryPolicy.summarizeChannelStatus(listOf("skip", "skip")))
+        assertEquals("ok", AdbIpv6DiscoveryPolicy.summarizeChannelStatus(listOf("ok", "skip")))
+        assertEquals("ok", AdbIpv6DiscoveryPolicy.summarizeChannelStatus(listOf("ok", "ok")))
+        assertEquals("send_eacces", AdbIpv6DiscoveryPolicy.summarizeChannelStatus(listOf("send_eacces", "skip")))
+        assertEquals("partial_send_eacces", AdbIpv6DiscoveryPolicy.summarizeChannelStatus(listOf("ok", "send_eacces")))
+        assertEquals(
+            "partial_send_eacces",
+            AdbIpv6DiscoveryPolicy.summarizeChannelStatus(listOf("ok", "partial_send_eacces"))
+        )
+
+        assertEquals(
+            "skip",
+            AdbIpv6DiscoveryPolicy.resolveProbeOutcome(
+                hasPeers = false,
+                cancelled = true,
+                recvErrorToken = null
+            )
+        )
+        assertEquals(
+            "skip",
+            AdbIpv6DiscoveryPolicy.resolveProbeOutcome(
+                hasPeers = false,
+                cancelled = true,
+                recvErrorToken = "recv_sock_err",
+                pollError = true
+            )
+        )
+        assertEquals(
+            "recv_sock_err",
+            AdbIpv6DiscoveryPolicy.resolveProbeOutcome(
+                hasPeers = false,
+                cancelled = false,
+                recvErrorToken = "recv_sock_err"
+            )
+        )
+        assertEquals(
+            "recv_poll_err",
+            AdbIpv6DiscoveryPolicy.resolveProbeOutcome(
+                hasPeers = false,
+                cancelled = false,
+                recvErrorToken = null,
+                pollError = true
+            )
+        )
+        assertEquals(
+            "ok",
+            AdbIpv6DiscoveryPolicy.resolveProbeOutcome(
+                hasPeers = false,
+                cancelled = false,
+                recvErrorToken = null
+            )
+        )
+        assertEquals(
+            "ok",
+            AdbIpv6DiscoveryPolicy.resolveProbeOutcome(
+                hasPeers = true,
+                cancelled = true,
+                recvErrorToken = "recv_sock_err"
+            )
+        )
+
+        assertEquals("skip", AdbIpv6DiscoveryPolicy.resolveWaitTimeoutStatus(cancelled = true))
+        assertEquals("timeout", AdbIpv6DiscoveryPolicy.resolveWaitTimeoutStatus(cancelled = false))
+    }
+
+    @Test
+    fun udpDiscoveryProbeHandlesConcurrentCancelAndReceiveErrorsWithoutThrowing() {
+        val loopback = InetAddress.getLoopbackAddress()
+
+        // A: soTimeout 设置前已被 cancel() 关闭，直接返回 skip 且清理登记
+        DatagramSocket(0, loopback).use { sinkA ->
+            val preClosed = DatagramSocket(0, loopback).apply { close() }
+            val activeA = ConcurrentHashMap.newKeySet<DatagramSocket>()
+            val cancelledA = AtomicBoolean(true)
+            val statusA = runUdpDiscoveryProbe(
+                socket = preClosed,
+                activeSockets = activeA,
+                cancelled = cancelledA,
+                targetAddress = loopback,
+                port = sinkA.localPort,
+                payloads = listOf(byteArrayOf(1)),
+                windowMs = 500L,
+                onPacketReceived = { false }
+            )
+            assertEquals("skip", statusA)
+            assertTrue(activeA.isEmpty())
+        }
+
+        // B: 接收阻塞中并发 cancel()，提前唤醒并统一返回 skip（不抛异常、不误报 ok）
+        DatagramSocket(0, loopback).use { sinkB ->
+            sinkB.soTimeout = 1_000
+            val activeB = ConcurrentHashMap.newKeySet<DatagramSocket>()
+            val cancelledB = AtomicBoolean(false)
+            val probeSockB = DatagramSocket(0, loopback)
+            val threadErrorB = AtomicReference<Throwable?>(null)
+            val cancelThread = Thread {
+                try {
+                    val buf = ByteArray(64)
+                    sinkB.receive(DatagramPacket(buf, buf.size))
+                    Thread.sleep(30)
+                    cancelledB.set(true)
+                    activeB.forEach { runCatching { it.close() } }
+                } catch (error: Throwable) {
+                    threadErrorB.set(error)
+                }
+            }.apply { isDaemon = true; start() }
+
+            val startedAt = System.nanoTime()
+            val statusB = runUdpDiscoveryProbe(
+                socket = probeSockB,
+                activeSockets = activeB,
+                cancelled = cancelledB,
+                targetAddress = loopback,
+                port = sinkB.localPort,
+                payloads = listOf(byteArrayOf(2)),
+                windowMs = 1_500L,
+                onPacketReceived = { false }
+            )
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+            cancelThread.join(1_000)
+            assertFalse(cancelThread.isAlive)
+            assertNull(threadErrorB.get())
+            assertEquals("skip", statusB)
+            assertTrue("expected early exit on cancel, elapsedMs=$elapsedMs", elapsedMs < 1_000L)
+            assertTrue(activeB.isEmpty())
+        }
+
+        // C: 接收阻塞中发生非取消 SocketException，退出并返回 recv_sock_err（不吞异常、不误报 ok）
+        DatagramSocket(0, loopback).use { sinkC ->
+            sinkC.soTimeout = 1_000
+            val activeC = ConcurrentHashMap.newKeySet<DatagramSocket>()
+            val cancelledC = AtomicBoolean(false)
+            val probeSockC = DatagramSocket(0, loopback)
+            val threadErrorC = AtomicReference<Throwable?>(null)
+            val closeThread = Thread {
+                try {
+                    val buf = ByteArray(64)
+                    sinkC.receive(DatagramPacket(buf, buf.size))
+                    Thread.sleep(30)
+                    activeC.forEach { runCatching { it.close() } }
+                } catch (error: Throwable) {
+                    threadErrorC.set(error)
+                }
+            }.apply { isDaemon = true; start() }
+
+            val startedAt = System.nanoTime()
+            val statusC = runUdpDiscoveryProbe(
+                socket = probeSockC,
+                activeSockets = activeC,
+                cancelled = cancelledC,
+                targetAddress = loopback,
+                port = sinkC.localPort,
+                payloads = listOf(byteArrayOf(3)),
+                windowMs = 1_500L,
+                onPacketReceived = { false }
+            )
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+            closeThread.join(1_000)
+            assertFalse(closeThread.isAlive)
+            assertNull(threadErrorC.get())
+            assertEquals("recv_sock_err", statusC)
+            assertTrue("expected early exit on socket close, elapsedMs=$elapsedMs", elapsedMs < 1_000L)
+            assertTrue(activeC.isEmpty())
+        }
+
+        // D: 正常静音端口跑满短窗口（仅 SocketTimeoutException），返回 ok 且清理登记
+        DatagramSocket(0, loopback).use { sinkD ->
+            val activeD = ConcurrentHashMap.newKeySet<DatagramSocket>()
+            val cancelledD = AtomicBoolean(false)
+            val probeSockD = DatagramSocket(0, loopback)
+            val statusD = runUdpDiscoveryProbe(
+                socket = probeSockD,
+                activeSockets = activeD,
+                cancelled = cancelledD,
+                targetAddress = loopback,
+                port = sinkD.localPort,
+                payloads = listOf(byteArrayOf(4)),
+                windowMs = 180L,
+                onPacketReceived = { false }
+            )
+            assertEquals("ok", statusD)
+            assertTrue(activeD.isEmpty())
+        }
     }
 
     @Test

@@ -154,14 +154,16 @@ class AdbInstaller private constructor(
     ): List<AdbEndpoint> {
         val started = System.nanoTime()
         val effectiveTimeoutMs = timeoutMs ?: if (mode == AdbMode.L06_COMPATIBLE) 8_000L else 4_500L
-        val networks = AdbNetworkPolicy.searchNetworks(subnetSource.connectedNetworks(), allConnectedNetworks)
         val effectiveMode = when {
             discoverUsesCurrentNetworkFallback(allConnectedNetworks) -> "current_network_compat_${mode.name.lowercase()}"
             allConnectedNetworks -> "all_connected_${mode.name.lowercase()}"
             else -> "current_network_${mode.name.lowercase()}"
         }
         val metrics = java.util.concurrent.atomic.AtomicReference("")
+        var networkCount = 0
         return try {
+            val networks = AdbNetworkPolicy.searchNetworks(subnetSource.connectedNetworks(), allConnectedNetworks)
+            networkCount = networks.size
             discovery.discover(networks, effectiveTimeoutMs, mode, onProgress) { metricText ->
                 metrics.set(metricText)
             }
@@ -176,7 +178,7 @@ class AdbInstaller private constructor(
             diagnostic.record(
                 AdbDiagnosticRecord(
                     "discovery", "failure", effectiveMode, 0, elapsed(started),
-                    error.javaClass.simpleName, detail = metrics.get()
+                    error.javaClass.simpleName, detail = metrics.get().ifBlank { "nets=$networkCount" }
                 )
             )
             throw error

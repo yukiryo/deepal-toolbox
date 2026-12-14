@@ -369,6 +369,93 @@ internal object AdbIpv6DiscoveryPolicy {
 
     fun isUniqueLocalIpv6(address: Inet6Address): Boolean = (address.address[0].toInt() and 0xfe) == 0xfc
 
+    fun applyOnLinkIpv6Routes(
+        addresses: List<AdbLocalAddress>,
+        onLinkRoutes: List<AdbLocalAddress>
+    ): List<AdbLocalAddress> {
+        if (addresses.isEmpty() || onLinkRoutes.isEmpty()) return addresses
+        val validRoutes = onLinkRoutes.mapNotNull { route ->
+            if (route.prefixLength !in 64..127) return@mapNotNull null
+            val addr = AdbIpLiteralParser.parseNumeric(route.host.substringBefore('%')) as? Inet6Address
+                ?: return@mapNotNull null
+            if (!isUsableUnicastIpv6(addr) || addr.isLinkLocalAddress) return@mapNotNull null
+            route
+        }
+        if (validRoutes.isEmpty()) return addresses
+        return addresses.map { local ->
+            if (local.prefixLength != 128) return@map local
+            val localAddr = AdbIpLiteralParser.parseNumeric(local.host.substringBefore('%')) as? Inet6Address
+                ?: return@map local
+            if (!isUsableUnicastIpv6(localAddr) || localAddr.isLinkLocalAddress) return@map local
+            val matched = validRoutes
+                .filter { route -> AdbNetworkPolicy.belongsTo(localAddr, route) }
+                .maxByOrNull { it.prefixLength }
+                ?: return@map local
+            local.copy(prefixLength = matched.prefixLength)
+        }
+    }
+
+    fun describeLocalIpv6Capability(networks: List<AdbLanNetwork>): String {
+        var hasGua64 = false
+        var hasGua128 = false
+        var hasGuaOther = false
+        var hasUla = false
+        var hasLl = false
+        networks.forEach { network ->
+            network.addresses.forEach { local ->
+                val addr = AdbIpLiteralParser.parseNumeric(local.host.substringBefore('%')) as? Inet6Address
+                    ?: return@forEach
+                if (!isUsableUnicastIpv6(addr)) return@forEach
+                when {
+                    addr.isLinkLocalAddress -> hasLl = true
+                    isUniqueLocalIpv6(addr) -> hasUla = true
+                    local.prefixLength == 64 -> hasGua64 = true
+                    local.prefixLength == 128 -> hasGua128 = true
+                    else -> hasGuaOther = true
+                }
+            }
+        }
+        val tags = listOfNotNull(
+            "gua64".takeIf { hasGua64 },
+            "gua128".takeIf { hasGua128 },
+            "gua_other".takeIf { hasGuaOther },
+            "ula".takeIf { hasUla },
+            "ll".takeIf { hasLl }
+        )
+        return if (tags.isEmpty()) "none" else tags.joinToString("_")
+    }
+
+    fun prefixedErrorToken(prefix: String, token: String): String =
+        if (token.startsWith("${prefix}_")) token else "${prefix}_$token"
+
+    fun summarizeChannelStatus(statuses: Collection<String>): String {
+        val normalized = statuses.filter { it.isNotBlank() && it != "skip" }
+        if (normalized.isEmpty()) return "skip"
+        val hasOk = "ok" in normalized
+        val firstError = normalized.firstOrNull { it != "ok" }
+        return when {
+            firstError == null -> "ok"
+            hasOk -> "partial_${firstError.removePrefix("partial_")}"
+            else -> firstError
+        }
+    }
+
+    fun resolveProbeOutcome(
+        hasPeers: Boolean,
+        cancelled: Boolean,
+        recvErrorToken: String?,
+        pollError: Boolean = false
+    ): String = when {
+        hasPeers -> "ok"
+        cancelled -> "skip"
+        !recvErrorToken.isNullOrBlank() -> recvErrorToken
+        pollError -> "recv_poll_err"
+        else -> "ok"
+    }
+
+    fun resolveWaitTimeoutStatus(cancelled: Boolean): String =
+        if (cancelled) "skip" else "timeout"
+
     fun deriveTargets(
         peerAddresses: Collection<InetAddress>,
         network: AdbLanNetwork,
@@ -667,6 +754,18 @@ object AdbNetworkPolicy {
         return labels.joinToString("、")
     }
 
+    fun filterAndMergeDiscoveredEndpoints(
+        endpoints: Collection<AdbEndpoint>,
+        networks: List<AdbLanNetwork>,
+        mode: AdbMode? = null
+    ): List<AdbEndpoint> {
+        val filtered = endpoints.filter { endpoint ->
+            (mode == null || matchesMode(endpoint, mode)) &&
+                candidateBelongsTo(endpoint, networks, allConnected = true)
+        }
+        return mergeDiscoveredEndpoints(filtered)
+    }
+
     fun mergeDiscoveredEndpoints(endpoints: Collection<AdbEndpoint>): List<AdbEndpoint> {
         val dedupByAddress = LinkedHashMap<String, AdbEndpoint>()
         endpoints.forEach { endpoint ->
@@ -744,7 +843,7 @@ data class AdbDiagnosticRecord(
 ) {
     fun format(): String {
         fun safeToken(value: String) = value.take(60).filter { (it.isLetterOrDigit() && it.code < 128) || it == '_' }
-        fun safeDetail(value: String) = value.take(120).filter {
+        fun safeDetail(value: String) = value.take(240).filter {
             (it.isLetterOrDigit() && it.code < 128) || it == '_' || it == '=' || it == ' ' || it == '-' || it == ','
         }.trim()
         val base = "mode=${safeToken(mode)} count=${count.coerceAtLeast(0)} elapsed_ms=${elapsedMs.coerceAtLeast(0)} error_type=${safeToken(errorType)}"
