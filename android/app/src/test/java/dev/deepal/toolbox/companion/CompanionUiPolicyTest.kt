@@ -569,6 +569,70 @@ class CompanionUiPolicyTest {
         assertEquals(0, CompanionUiPolicy.progress(-1, 100))
     }
 
+    @Test fun companionQuickInstallStateAndSheetDismissFollowBusyRules() {
+        assertFalse(CompanionState().busy)
+        assertTrue(CompanionUiPolicy.canStartQuickInstall(CompanionState()))
+
+        val checking = CompanionQuickInstallState(visible = true, stage = QuickCarInstallStage.CheckingPrerequisites)
+        assertTrue(checking.busy)
+        assertFalse(CompanionUiPolicy.canDismissQuickInstallSheet(checking))
+        assertFalse(CompanionUiPolicy.canStartQuickInstall(CompanionState(quickInstall = checking)))
+
+        val cancelling = CompanionQuickInstallState(visible = true,
+            stage = QuickCarInstallStage.Succeeded(endpoint, "comp"), cancelling = true)
+        assertTrue(cancelling.busy)
+        assertFalse(CompanionUiPolicy.canDismissQuickInstallSheet(cancelling))
+
+        val pending = CompanionQuickInstallState(visible = true,
+            stage = QuickCarInstallStage.MultipleCandidates(listOf(endpoint)), commandPending = true)
+        assertTrue(pending.busy)
+        assertFalse(CompanionUiPolicy.canDismissQuickInstallSheet(pending))
+
+        val succeeded = CompanionQuickInstallState(visible = true,
+            stage = QuickCarInstallStage.Succeeded(endpoint, "comp"), reusedConnection = true)
+        assertFalse(succeeded.busy)
+        assertTrue(CompanionUiPolicy.canDismissQuickInstallSheet(succeeded))
+        assertTrue(CompanionUiPolicy.canStartQuickInstall(CompanionState(quickInstall = succeeded)))
+        assertEquals("完成并保持连接", CompanionUiPolicy.quickInstallSheetCloseLabel(true, true))
+        assertEquals("完成", CompanionUiPolicy.quickInstallSheetCloseLabel(true, false))
+        assertEquals("关闭", CompanionUiPolicy.quickInstallSheetCloseLabel(false, true))
+    }
+
+    @Test fun reusePolicyOnlyReusesIdleConnectedSessionWithEndpoint() {
+        assertTrue(CompanionUiPolicy.shouldReuseConnectedSessionForQuickInstall(
+            RemoteAdbSessionSnapshot(RemoteSessionPhase.CONNECTED, endpoint = endpoint, operationBusy = false)))
+        assertFalse(CompanionUiPolicy.shouldReuseConnectedSessionForQuickInstall(
+            RemoteAdbSessionSnapshot(RemoteSessionPhase.CONNECTED, endpoint = endpoint, operationBusy = true)))
+        assertFalse(CompanionUiPolicy.shouldReuseConnectedSessionForQuickInstall(
+            RemoteAdbSessionSnapshot(RemoteSessionPhase.CONNECTED, endpoint = null, operationBusy = false)))
+        listOf(RemoteSessionPhase.DISCONNECTED, RemoteSessionPhase.CONNECTING,
+            RemoteSessionPhase.RECONNECTING, RemoteSessionPhase.ERROR).forEach { phase ->
+            assertFalse(CompanionUiPolicy.shouldReuseConnectedSessionForQuickInstall(
+                RemoteAdbSessionSnapshot(phase, endpoint = endpoint, operationBusy = false)))
+        }
+        assertTrue(CompanionUiPolicy.quickInstallConnectionSummary(false, "2.1.0").contains("离线推送"))
+        assertTrue(CompanionUiPolicy.quickInstallConnectionSummary(true, "2.1.0").contains("直推"))
+        assertEquals("直推当前版本到车机", CompanionUiPolicy.quickInstallCardActionLabel(true))
+        assertEquals("一键安装工具箱到车机", CompanionUiPolicy.quickInstallCardActionLabel(false))
+        assertTrue(CompanionUiPolicy.quickInstallCardDescription(true, "2.1.0").contains("保持连接"))
+    }
+
+    @Test fun companionQuickInstallUiContractsArePreserved() {
+        val companion = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
+        assertTrue(companion.contains("R.drawable.ic_toolbox"))
+        assertTrue(companion.contains("BottomSheetDialog"))
+        assertTrue(companion.contains("quick_install_shortcut"))
+        assertTrue(companion.contains("IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS"))
+        assertTrue(companion.contains("password.fill('\\u0000')"))
+        assertTrue(companion.contains("setQuickProgressIndeterminate("))
+        assertTrue(companion.contains("renderedQuickActionKey"))
+        assertTrue(blockAfter(companion, "fun createView(uiContext: Context): CoordinatorLayout {").contains("if (mounted) detach()"))
+        assertTrue(companion.contains("navigationBarColor = context.colorOf(R.color.deepal_surface_container_low)"))
+        assertFalse(companion.contains("displayMetrics.widthPixels"))
+        val vm = File("src/main/java/dev/deepal/toolbox/companion/CompanionViewModel.kt").readText()
+        assertFalse(vm.contains("getCompleted()"))
+    }
+
     private fun blockAfter(source: String, marker: String): String {
         val start = source.indexOf(marker).also { assertTrue("未找到 $marker", it >= 0) } + marker.length
         var depth = 1

@@ -1,6 +1,7 @@
 package dev.deepal.toolbox.companion
 
 import dev.deepal.toolbox.adb.*
+import dev.deepal.toolbox.ui.QuickCarInstallUiPolicy
 import java.io.IOException
 import java.net.Inet6Address
 import java.util.Locale
@@ -23,6 +24,18 @@ data class CompanionNavState(
         tab != CompanionDestination.CONNECTION -> CompanionNavState(tab = CompanionDestination.CONNECTION)
         else -> null
     }
+}
+
+data class CompanionQuickInstallState(
+    val visible: Boolean = false,
+    val stage: QuickCarInstallStage? = null,
+    val cancelling: Boolean = false,
+    val reusedConnection: Boolean = false,
+    val commandPending: Boolean = false
+) {
+    val busy: Boolean
+        get() = visible && (cancelling || commandPending || stage == null ||
+            QuickCarInstallUiPolicy.resolve(stage, reusedConnection).busy)
 }
 
 data class CompanionConnectionUi(
@@ -162,4 +175,30 @@ object CompanionUiPolicy {
 
     fun progress(sent: Long, total: Long?): Int? = total?.takeIf { it > 0L }
         ?.let { (sent.coerceAtLeast(0).toDouble() / it * 100).toInt().coerceIn(0, 100) }
+
+    fun shouldReuseConnectedSessionForQuickInstall(snapshot: RemoteAdbSessionSnapshot): Boolean =
+        snapshot.connected && snapshot.endpoint != null && !snapshot.operationBusy
+
+    fun canStartQuickInstall(state: CompanionState): Boolean =
+        !state.busy && !state.quickInstall.busy
+
+    fun canDismissQuickInstallSheet(quick: CompanionQuickInstallState): Boolean =
+        !quick.busy
+
+    fun quickInstallConnectionSummary(connected: Boolean, versionName: String): String =
+        if (connected) "已连车机 · 直推当前 v$versionName 并自动打开"
+        else "离线推送本机 v$versionName 并自动打开"
+
+    fun quickInstallCardDescription(connected: Boolean, versionName: String): String =
+        if (connected) "已连上车机，点击直接推送当前工具箱（v$versionName）并在车机自动打开，装完保持连接。"
+        else "手机与车机连同一 Wi-Fi 或热点，自动搜连并离线推送当前版本（v$versionName），装完在车机自动打开。"
+
+    fun quickInstallCardActionLabel(connected: Boolean): String =
+        if (connected) "直推当前版本到车机" else "一键安装工具箱到车机"
+
+    fun quickInstallSheetCloseLabel(succeeded: Boolean, reusedConnection: Boolean): String = when {
+        succeeded && reusedConnection -> "完成并保持连接"
+        succeeded -> "完成"
+        else -> "关闭"
+    }
 }

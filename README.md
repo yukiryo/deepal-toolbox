@@ -8,7 +8,7 @@
 
 应用自动缩放 · 强制锁定横屏 · 媒体增强（HUD 歌词 / 主页媒体卡片 / 氛围灯律动 / 桌面灵动岛）· APK 适配与安装
 
-[![稳定版](https://img.shields.io/badge/稳定版-v2.0.7-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
+[![稳定版](https://img.shields.io/badge/稳定版-v2.1.0-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
 [![预发布](https://img.shields.io/badge/预发布-暂无-f0a030?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases)
 [![Stars](https://img.shields.io/github/stars/yukiryo/deepal-toolbox?style=flat-square&label=Stars)](https://github.com/yukiryo/deepal-toolbox/stargazers)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
@@ -69,13 +69,13 @@
 
 </div>
 
-> 截图为 MuMu 模拟器实拍：车机形态按 2560×1440 / 1280dpi，手机形态按 1080×2400 / 420dpi，均为**浅色（跟随系统）界面**；HUD、主页媒体卡片与氛围灯效果需在实车验证。手机端的伴侣导航见[手机端伴侣](#手机端伴侣)。
+> 截图说明：手机「连接」「安装」页新截图实拍于 Android 14 模拟器（1080×2400 / 420dpi），其余页面实拍于 MuMu 模拟器（车机 2560×1440 / 1280dpi、手机「工具」「更多」1080×2400 / 420dpi），均为**浅色（跟随系统）界面**；HUD、主页媒体卡片与氛围灯效果需在实车验证。手机端的伴侣导航见[手机端伴侣](#手机端伴侣)。
 
 ---
 
 ## 功能一览
 
-表中「可用」列为 **2.0.7 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
+表中「可用」列为 **2.1.0 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
 
 | 模块 | 能做什么 | 可用 | 前提 |
 | --- | --- | :---: | :---: |
@@ -88,8 +88,8 @@
 | **修改 APK** | 本地离线解除分屏限制、注入应用内 DPI 悬浮球、重签名导出；统一中央目录校验、中文错误提示与脱敏诊断，原包保持不变 | ✅ | 无需额外权限 |
 | **安装 APK** | 本机 ADB / Shizuku 安装、系统安装器、远端 ADB（IPv4/IPv6）搜索安装、应用内检测更新与多节点加速下载 | ✅ | 本机安装与自更新需所选执行方式就绪；系统安装器与远端 ADB 独立 |
 | **全局执行方式**（2.0 新增） | 在「关于」页统一选择本机 ADB 或 Shizuku，缩放、横屏、安装、更新与开机恢复共同跟随；不再逐页切换、不静默回退 | ✅ | — |
-| **手机一键装到车机**（2.0 新增） | 手机与车机同一 Wi-Fi 或热点时，手机离线取用自身安装包，自动发现车机、处理调试授权，一键推送并自动打开 | ✅ | 车机 ADB 可连接并允许调试，无需预装工具箱 |
-| **手机端伴侣**（2.0 新增） | 手机竖屏自动进入伴侣形态，底部采用连接 / 安装 / 工具三项悬浮胶囊导航，右上角 `i` 图标进入独立「更多」页，支持搜索进度与失败提示、推送本机应用与分片 APK、传文件、截车机屏、管理车机应用、远程激活 Shizuku、配置 GitHub 令牌与下载加速节点 | ✅ | 手机与车机同一 Wi-Fi 或热点，车机已开启调试授权 |
+| **手机一键装到车机**（2.0 新增） | 手机与车机同一 Wi-Fi 或热点时，手机离线取用自身安装包，自动发现车机、处理调试授权，一键推送并自动打开；伴侣「连接」页与「安装」页顶部均提供醒目直达入口，底部工作表展示 4 步进度，已连接车机时直接复用当前会话推送并保持不断开 | ✅ | 车机 ADB 可连接并允许调试，无需预装工具箱 |
+| **手机端伴侣**（2.0 新增） | 手机竖屏自动进入伴侣形态，底部采用连接 / 安装 / 工具三项悬浮胶囊导航，右上角 `i` 图标进入独立「更多」页，支持连接页快捷跳转与安装页置顶一键装到车机（工作表承载多设备选择与进度）、搜索进度与失败提示、推送本机应用与分片 APK、传文件、截车机屏、管理车机应用、远程激活 Shizuku、配置 GitHub 令牌与下载加速节点 | ✅ | 手机与车机同一 Wi-Fi 或热点，车机已开启调试授权 |
 | **车机界面预览** | 在手机上体验六个车机工具的示例操作，退出后清空本次模拟状态 | ✅ | 手机伴侣「更多」页，无需连接车机 |
 | **后台与开机** | 前台常驻服务减少被系统清理；开机后等待执行方式就绪，自动恢复缩放、横屏与媒体增强 | ✅ | 通知显示权限；建议加入电池优化白名单 |
 | **界面与引导** | 首次安装 3 步引导、夜间模式圆形波纹切换、一体化侧边栏、100%～200% 界面大小调节 | ✅ | — |
@@ -106,8 +106,8 @@
 
 <table>
 <tr>
-<td width="25%"><img src="docs/screenshots/07-phone-connect.png" alt="连接"><br><sub><b>连接</b>：搜索当前网络、手动输入车机地址</sub></td>
-<td width="25%"><img src="docs/screenshots/08-phone-install.png" alt="安装"><br><sub><b>安装</b>：从文件安装（支持分片 APK）与本机应用</sub></td>
+<td width="25%"><img src="docs/screenshots/07-phone-connect.png" alt="连接"><br><sub><b>连接</b>：状态卡片、一键安装快捷入口、搜索网络与手动输入</sub></td>
+<td width="25%"><img src="docs/screenshots/08-phone-install.png" alt="安装"><br><sub><b>安装</b>：置顶一键安装到车机主卡、从文件安装与本机应用</sub></td>
 <td width="25%"><img src="docs/screenshots/09-phone-tools.png" alt="工具"><br><sub><b>工具</b>：传文件、截车机屏、车机应用管理、激活 Shizuku</sub></td>
 <td width="25%"><img src="docs/screenshots/10-phone-more.png" alt="更多"><br><sub><b>更多</b>：右上角 <code>i</code> 进入；车机界面预览、下载节点测速、更新与 GitHub 令牌</sub></td>
 </tr>
@@ -117,8 +117,8 @@
 
 | 入口 | 能做什么 |
 | --- | --- |
-| **连接** | 搜索并查看进度和设备数，点选结果时沿用搜索时的网络。也可展开手动输入车机地址（IPv4 / IPv6）与端口，或点最近设备重连 |
-| **安装** | 列出本机已装应用，可按名称或包名筛选、可显示系统应用；也可直接选择 APK 文件（分片应用可一次多选，连同全部分片一起安装），推送到车机安装 |
+| **连接** | 搜索并查看进度和设备数，点选结果时沿用搜索时的网络。状态卡下方提供「一键安装工具箱到车机 → 去安装」醒目快捷卡，点击直达「安装」页顶部；也可展开手动输入车机地址（IPv4 / IPv6）与端口，或点最近设备重连 |
+| **安装** | 顶部置顶「一键安装工具箱到车机」高亮主卡：未连接时点击在底部工作表内完成 4 步自动搜连、多设备选择与推送，已连接时直接复用当前连接直推并自动打开工具箱，装完不断开。下方支持选择 APK（支持分片）或从本机已装应用列表推送到车机安装 |
 | **工具** | 传送文件到车机（存到车机 `Download`，同名文件保留两份）；截取车机屏幕并保存到手机；查看、启动、停止与卸载车机应用；远程激活车机 Shizuku |
 | **更多**（右上角 `i` 图标） | 离线「车机界面预览」开关；配置 GitHub 访问令牌 (PAT)、下载加速节点测速与自定义代理、启动与定时检查更新开关；手动检查更新、导出脱敏诊断报告与开源声明；返回时回到进入前主标签 |
 
@@ -142,8 +142,8 @@
 
 | 通道 | 版本 | 说明 |
 | --- | --- | --- |
-| **正式版** | [v2.0.7](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
-| **上一正式版** | [v2.0.6](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.6) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
+| **正式版** | [v2.1.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
+| **上一正式版** | [v2.0.7](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.7) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
 
 ### 安装步骤
 
@@ -178,11 +178,11 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 当前正式版 | `2.0.7` / versionCode 90（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
-| 上一正式版 | `2.0.6` / versionCode 89（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.6)） |
-| 已发布版本 | 48 个 Release（含 Pre-release） |
-| 代码规模 | 150 个 Kotlin 源文件，约 4.6 万行非空代码 |
-| 单元测试 | 61 个测试文件、729 项 `@Test` |
+| 当前正式版 | `2.1.0` / versionCode 91（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
+| 上一正式版 | `2.0.7` / versionCode 90（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.0.7)） |
+| 已发布版本 | 49 个 Release（含 Pre-release） |
+| 代码规模 | 150 个 Kotlin 源文件，约 4.7 万行非空代码 |
+| 单元测试 | 61 个测试文件、734 项 `@Test` |
 | 支持系统 | Android 8.0（API 26）及以上，targetSdk 36 |
 | 开源协议 | GNU GPL-3.0 |
 

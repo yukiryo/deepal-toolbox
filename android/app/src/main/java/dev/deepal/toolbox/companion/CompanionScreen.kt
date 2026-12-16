@@ -1,39 +1,51 @@
 package dev.deepal.toolbox.companion
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.content.ContextCompat
 import androidx.core.view.MenuItemCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationBarView
+import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.shape.RelativeCornerSize
 import com.google.android.material.shape.ShapeAppearanceModel
+import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
+import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.*
@@ -98,6 +110,26 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private var carItems: List<CarInstalledApp> = emptyList()
     private var recentItems: List<RecentAdbDevice>? = null
     private var scanItems: List<AdbEndpoint>? = null
+    private var pendingFocusQuickInstallCard = false
+    private var installQuickCardHost: MaterialCardView? = null
+    private var quickSheet: BottomSheetDialog? = null
+    private var quickSheetBehavior: BottomSheetBehavior<View>? = null
+    private var quickSheetBadge: MaterialTextView? = null
+    private var quickSheetSpinner: CircularProgressIndicator? = null
+    private var quickSheetMessage: MaterialTextView? = null
+    private var quickSheetProgress: LinearProgressIndicator? = null
+    private var quickSheetCandidates: LinearLayout? = null
+    private var quickSheetActions: LinearLayout? = null
+    private var renderedQuickStage: QuickCarInstallStage? = null
+    private var renderedQuickCancelling = false
+    private var renderedQuickReused = false
+    private var renderedQuickCommandPending = false
+    private var hasRenderedQuickSheetState = false
+    private var renderedQuickActionKey: String? = null
+    private var renderedQuickCandidates: List<AdbEndpoint>? = null
+    private var renderedQuickCandidatesBusy = false
+    private var quickPasswordDialog: AlertDialog? = null
+    private var quickPasswordRejected = false
     private val bindings = mutableListOf<(CompanionState) -> Unit>()
 
     // 无论首帧是手机还是车机，都在 Activity STARTED 前注册；旋转后无需重新注册。
@@ -114,6 +146,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     }
 
     fun createView(uiContext: Context): CoordinatorLayout {
+        if (mounted) detach()
         context = uiContext
         mounted = true
         root = CoordinatorLayout(context).apply { setBackgroundColor(context.colorOf(R.color.deepal_surface)) }
@@ -234,6 +267,8 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     fun detach() {
         mounted = false
         activity.dismissMessage()
+        dismissQuickSheetForDetach()
+        dismissQuickPasswordDialog()
         if (::root.isInitialized) {
             rootLayoutListener?.let(root::removeOnLayoutChangeListener)
         }
@@ -336,12 +371,20 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         }
     }
 
+    private fun openInstallFromQuickShortcut() {
+        if (model.state.value.quickInstall.busy) return
+        ToolboxDiagnostics.event("companion_ui", "quick_install_shortcut", DiagnosticResult.SUCCESS, "from=CONNECTION to=INSTALL")
+        pendingFocusQuickInstallCard = true
+        select(CompanionDestination.INSTALL)
+    }
+
     private fun releasePage() {
         moreSection?.dispose()
         moreSection = null
         activeScrollContainer = null
         wasBusy = false
         bindings.clear()
+        installQuickCardHost = null
         connectionScroll = null
         connectionTitle = null; connectionMessage = null; connectionHint = null; recentList = null; scanList = null
         localList = null; carList = null; listSummary = null
@@ -384,8 +427,19 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         page.transitionPage(content, direction, animate = direction != PageDirection.NONE)
         updateCapsuleVisibility(animate = direction != PageDirection.NONE)
         update(model.state.value)
-        if (!navState.showingMore && navState.tab == CompanionDestination.INSTALL && !model.state.value.localAppsLoaded) {
-            model.loadLocalApps()
+        if (!navState.showingMore && navState.tab == CompanionDestination.INSTALL) {
+            if (pendingFocusQuickInstallCard) {
+                pendingFocusQuickInstallCard = false
+                localList?.post {
+                    if (mounted && navState.tab == CompanionDestination.INSTALL) {
+                        localList?.setSelection(0)
+                        installQuickCardHost?.pulseSubtle(1.03f)
+                    }
+                }
+            }
+            if (!model.state.value.localAppsLoaded) model.loadLocalApps()
+        } else {
+            pendingFocusQuickInstallCard = false
         }
     }
 
@@ -420,6 +474,64 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
             }
         }
         addView(context.card(status, CardStyle.TONAL), fillWrap())
+        lateinit var quickSummary: MaterialTextView
+        lateinit var quickGoButton: MaterialButton
+        val quickRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val inset = context.dp(14f)
+            setPadding(inset, inset, inset, inset)
+            addView(context.iconPlate(
+                R.drawable.ic_toolbox,
+                boxSizeDp = 42f,
+                iconSizeDp = 22f,
+                cornerDp = 14f,
+                backgroundColor = R.color.deepal_primary,
+                iconTint = R.color.deepal_on_primary
+            ))
+            val labels = column(0).apply {
+                addView(context.text("一键安装工具箱到车机", TextStyles.TitleMedium, TextTone.PRIMARY))
+                quickSummary = context.text(
+                    CompanionUiPolicy.quickInstallConnectionSummary(false, BuildConfig.VERSION_NAME),
+                    TextStyles.BodySmall,
+                    TextTone.SECONDARY
+                ).also { addView(it, fillWrap().apply { topMargin = context.dp(2f) }) }
+            }
+            // allow-two-column: 工具箱图标、文字与右侧去安装按钮同行排布，不是双列面板
+            addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = context.dp(12f) })
+            quickGoButton = MaterialButton(context, null, R.attr.deepalTonalButtonStyle).apply {
+                text = "去安装"
+                minimumHeight = context.dp(40f)
+                minHeight = context.dp(40f)
+                minWidth = 0
+                minimumWidth = 0
+                insetTop = 0
+                insetBottom = 0
+                cornerRadius = context.dp(999f)
+                setPaddingRelative(context.dp(14f), 0, context.dp(14f), 0)
+                isSingleLine = true
+                maxLines = 1
+                attachPressFeedback(0.972f)
+                setOnClickListener { openInstallFromQuickShortcut() }
+            }
+            addView(quickGoButton, LinearLayout.LayoutParams(-2, -2).apply { marginStart = context.dp(10f) })
+        }
+        val quickShortcutCard = context.card(quickRow, CardStyle.FILLED).apply {
+            radius = context.dp(18f).toFloat()
+            strokeWidth = context.dp(1f)
+            strokeColor = context.colorOf(R.color.deepal_outline_variant)
+            isClickable = true
+            isFocusable = true
+            attachPressFeedback(0.985f)
+            setOnClickListener { openInstallFromQuickShortcut() }
+        }
+        bindings += { state ->
+            quickSummary.text = CompanionUiPolicy.quickInstallConnectionSummary(state.session.connected, BuildConfig.VERSION_NAME)
+            val enabled = !state.quickInstall.busy
+            quickShortcutCard.isEnabled = enabled
+            quickGoButton.isEnabled = enabled
+        }
+        addView(quickShortcutCard, fillWrap().apply { topMargin = context.dp(12f) })
         scanList = column(0).also { addView(it, fillWrap()) }
         recentList = column(0).also { addView(it, fillWrap()) }
         gap()
@@ -468,14 +580,77 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     }
 
     private fun installHeader(): View = column().apply {
-        addView(context.card(column(16).apply {
-            addView(context.text("从文件安装", TextStyles.TitleMedium, TextTone.ON_PRIMARY_CONTAINER))
-            addView(context.text("可多选 APK。安装分片应用时，请选齐主包和全部分片。", TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
-            connectShortcut()
-            action("选择 APK 文件", visible = { it.session.connected }, enabled = ::canOperate) {
+        val quickCard = column(18).apply {
+            val headRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+            headRow.addView(context.iconPlate(
+                R.drawable.ic_toolbox,
+                boxSizeDp = 42f,
+                iconSizeDp = 22f,
+                cornerDp = 14f,
+                backgroundColor = R.color.deepal_surface_container_lowest,
+                iconTint = R.color.deepal_primary
+            ))
+            val titles = column(0).apply {
+                addView(context.text("一键安装工具箱到车机", TextStyles.TitleMedium, TextTone.ON_PRIMARY_CONTAINER))
+                addView(context.text(
+                    "离线自取本机 v${BuildConfig.VERSION_NAME} · 装完自动打开",
+                    TextStyles.BodySmall,
+                    TextTone.ON_PRIMARY_CONTAINER
+                ).apply { alpha = 0.86f }, fillWrap().apply { topMargin = context.dp(2f) })
+            }
+            // allow-two-column: 主卡图标、标题与右侧状态徽章同行排布，不是双列面板
+            headRow.addView(titles, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = context.dp(12f) })
+            val quickBadge = context.statusBadge("推荐", BadgeTone.NEUTRAL)
+            headRow.addView(quickBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = context.dp(8f) })
+            addView(headRow, fillWrap())
+            context.addSpace(this, 10)
+            val quickDesc = context.text(
+                CompanionUiPolicy.quickInstallCardDescription(false, BuildConfig.VERSION_NAME),
+                TextStyles.BodyMedium,
+                TextTone.ON_PRIMARY_CONTAINER
+            )
+            addView(quickDesc, fillWrap())
+            context.addSpace(this, 4)
+            val startBtn = action(
+                CompanionUiPolicy.quickInstallCardActionLabel(false),
+                ButtonStyle.FILLED,
+                enabled = { CompanionUiPolicy.canStartQuickInstall(it) }
+            ) { model.startQuickCarInstall() }
+            var lastConnected: Boolean? = null
+            bindings += { state ->
+                val connected = state.session.connected
+                if (lastConnected != connected) {
+                    lastConnected = connected
+                    if (connected) {
+                        quickBadge.updateBadge("已连车机", BadgeTone.SUCCESS)
+                    } else {
+                        quickBadge.updateBadge("推荐", BadgeTone.NEUTRAL)
+                        val bg = context.colorOf(R.color.deepal_surface_container_lowest)
+                        val fg = context.colorOf(R.color.deepal_primary)
+                        (quickBadge.background as? GradientDrawable)?.setColor(bg)
+                        quickBadge.setTextColor(fg)
+                        quickBadge.setTag(R.id.deepal_motion_badge_bg_color, bg)
+                        quickBadge.setTag(R.id.deepal_motion_badge_fg_color, fg)
+                    }
+                    quickDesc.text = CompanionUiPolicy.quickInstallCardDescription(connected, BuildConfig.VERSION_NAME)
+                    startBtn.text = CompanionUiPolicy.quickInstallCardActionLabel(connected)
+                }
+            }
+        }
+        installQuickCardHost = context.card(quickCard, CardStyle.TONAL).also { addView(it, fillWrap()) }
+        context.addSpace(this, 12)
+        val fileCard = context.card(column(16).apply {
+            addView(context.text("从文件安装其他应用", TextStyles.TitleMedium, TextTone.PRIMARY))
+            addView(context.text("可多选 APK。安装分片应用时，请选齐主包和全部分片。", TextStyles.BodyMedium, TextTone.SECONDARY))
+            connectShortcut(ButtonStyle.TONAL)
+            action("选择 APK 文件", ButtonStyle.TONAL, visible = { it.session.connected }, enabled = ::canOperate) {
                 launchPicker { pickApks.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }
             }
-        }, CardStyle.TONAL), fillWrap())
+        }, CardStyle.FILLED).apply {
+            strokeWidth = context.dp(1f)
+            strokeColor = context.colorOf(R.color.deepal_outline_variant)
+        }
+        addView(fileCard, fillWrap())
         gap()
         val refresh = context.button("刷新", ButtonStyle.TEXT) { model.loadLocalApps() }
         bindings += { refresh.isEnabled = !it.localAppsLoading }
@@ -552,7 +727,8 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         wasBusy = state.busy
         moreSection?.bind(state)
         progress.isIndeterminate = state.progress == null
-        progress.visibility = if (state.busy || (localList != null && state.localAppsLoading)) View.VISIBLE else View.GONE
+        val pageBusy = state.action != null || (state.session.operationBusy && !state.quickInstall.visible)
+        progress.visibility = if (pageBusy || (localList != null && state.localAppsLoading)) View.VISIBLE else View.GONE
         state.progress?.let { progress.setProgressCompat(it, true) }
         connectionTitle?.text = status.title
         connectionMessage?.apply { if (text != status.message) text = status.message }
@@ -590,6 +766,357 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         }
         updateLocalList(state)
         updateCarList(state)
+        syncQuickInstallSheet(state)
+    }
+
+    private fun syncQuickInstallSheet(state: CompanionState) {
+        val quick = state.quickInstall
+        if (!quick.visible) {
+            dismissQuickSheetForDetach()
+            dismissQuickPasswordDialog()
+            return
+        }
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (quickSheet == null) {
+            createQuickInstallSheet()
+        }
+        val dialog = quickSheet ?: return
+        val canDismiss = CompanionUiPolicy.canDismissQuickInstallSheet(quick)
+        dialog.setCancelable(canDismiss)
+        dialog.setCanceledOnTouchOutside(canDismiss)
+        quickSheetBehavior?.isDraggable = canDismiss
+
+        val stageChanged = !hasRenderedQuickSheetState ||
+            renderedQuickStage != quick.stage ||
+            renderedQuickCancelling != quick.cancelling ||
+            renderedQuickReused != quick.reusedConnection ||
+            renderedQuickCommandPending != quick.commandPending
+        if (stageChanged) {
+            hasRenderedQuickSheetState = true
+            renderedQuickStage = quick.stage
+            renderedQuickCancelling = quick.cancelling
+            renderedQuickReused = quick.reusedConnection
+            renderedQuickCommandPending = quick.commandPending
+            renderQuickInstallSheetContent(quick)
+        }
+
+        val stage = quick.stage
+        if (stage is QuickCarInstallStage.PasswordRequired && !quick.cancelling && !quick.commandPending) {
+            showQuickPasswordDialog(stage)
+        } else {
+            dismissQuickPasswordDialog()
+        }
+    }
+
+    private fun createQuickInstallSheet() {
+        val dialog = BottomSheetDialog(context)
+        val sheetContent = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(20f), context.dp(12f), context.dp(20f), context.dp(24f))
+        }
+        val handle = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = context.dp(999f).toFloat()
+                setColor(context.colorOf(R.color.deepal_outline))
+                alpha = 115
+            }
+        }
+        sheetContent.addView(handle, LinearLayout.LayoutParams(context.dp(36f), context.dp(4f)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = context.dp(14f)
+        })
+        val badge = context.statusBadge("准备中", BadgeTone.ACTIVE).also { quickSheetBadge = it }
+        context.addCardHeader(sheetContent, "一键安装工具箱到车机", badge, titleAppearance = TextStyles.TitleMedium)
+        context.addSpace(sheetContent, 12)
+
+        val statusRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val spinner = context.circularProgress(22f, 2.5f).also { quickSheetSpinner = it }
+        statusRow.addView(spinner, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = context.dp(12f) })
+        val messageView = context.text("", TextStyles.BodyMedium, TextTone.PRIMARY).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }.also { quickSheetMessage = it }
+        // allow-two-column: 加载圆环与阶段文案同行排布，不是双列面板
+        statusRow.addView(messageView, LinearLayout.LayoutParams(0, -2, 1f))
+        sheetContent.addView(statusRow, fillWrap())
+        context.addSpace(sheetContent, 12)
+
+        val bar = context.progress().apply {
+            showAnimationBehavior = LinearProgressIndicator.SHOW_NONE
+            hideAnimationBehavior = LinearProgressIndicator.HIDE_NONE
+        }.also { quickSheetProgress = it }
+        sheetContent.addView(bar, fillWrap())
+
+        val candidates = column(0).also { quickSheetCandidates = it }
+        sheetContent.addView(candidates, fillWrap().apply { topMargin = context.dp(12f) })
+
+        val actions = column(0).also { quickSheetActions = it }
+        sheetContent.addView(actions, fillWrap().apply { topMargin = context.dp(8f) })
+
+        val scroll = NestedScrollView(context).apply {
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isVerticalScrollBarEnabled = true
+            addView(sheetContent, ViewGroup.LayoutParams(-1, -2))
+        }
+        dialog.setContentView(scroll)
+        dialog.setOnShowListener {
+            val sheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet) ?: return@setOnShowListener
+            val topCorner = context.dp(28f).toFloat()
+            sheet.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadii = floatArrayOf(topCorner, topCorner, topCorner, topCorner, 0f, 0f, 0f, 0f)
+                setColor(context.colorOf(R.color.deepal_surface_container_low))
+            }
+            @Suppress("DEPRECATION")
+            dialog.window?.navigationBarColor = context.colorOf(R.color.deepal_surface_container_low)
+            val behavior = BottomSheetBehavior.from(sheet)
+            quickSheetBehavior = behavior
+            behavior.state = BottomSheetBehavior.STATE_EXPANDED
+            behavior.skipCollapsed = true
+            behavior.isDraggable = CompanionUiPolicy.canDismissQuickInstallSheet(model.state.value.quickInstall)
+        }
+        dialog.setOnDismissListener {
+            if (quickSheet === dialog) {
+                clearQuickSheetRefs()
+                model.dismissQuickCarInstall()
+            }
+        }
+        quickSheet = dialog
+        hasRenderedQuickSheetState = false
+        dialog.show()
+    }
+
+    private fun renderQuickInstallSheetContent(quick: CompanionQuickInstallState) {
+        val stage = quick.stage
+        val uiState = stage?.let { QuickCarInstallUiPolicy.resolve(it, quick.reusedConnection) }
+        val badgeText = QuickCarInstallUiPolicy.resolveQuickBadge(stage, quick.cancelling, quick.reusedConnection)
+        val badgeTone = when {
+            quick.cancelling -> BadgeTone.NEUTRAL
+            stage is QuickCarInstallStage.Succeeded -> BadgeTone.SUCCESS
+            stage is QuickCarInstallStage.MultipleCandidates || stage is QuickCarInstallStage.AwaitingCarAuth ||
+                stage is QuickCarInstallStage.PasswordRequired -> BadgeTone.WARNING
+            stage is QuickCarInstallStage.MissingNetwork || stage is QuickCarInstallStage.NoDeviceFound ||
+                stage is QuickCarInstallStage.Failed -> BadgeTone.ERROR
+            stage is QuickCarInstallStage.Cancelled -> BadgeTone.NEUTRAL
+            else -> BadgeTone.ACTIVE
+        }
+        quickSheetBadge?.updateBadge(badgeText, badgeTone)
+
+        val messageText = when {
+            quick.cancelling -> "正在取消一键安装，请稍候…"
+            quick.commandPending && stage is QuickCarInstallStage.PasswordRequired -> "正在验证输入的调试密码…"
+            quick.commandPending && stage is QuickCarInstallStage.MultipleCandidates -> "正在连接选中的车机…"
+            uiState != null -> uiState.message
+            else -> "正在准备一键安装…"
+        }
+        quickSheetMessage?.text = messageText
+
+        val showBusy = quick.cancelling || quick.commandPending || (uiState?.busy ?: true)
+        val showSpinner = showBusy && uiState?.allowTargetSelection != true && stage !is QuickCarInstallStage.PasswordRequired
+        quickSheetSpinner?.visibility = if (showSpinner) View.VISIBLE else View.GONE
+
+        quickSheetProgress?.let { bar ->
+            when {
+                quick.cancelling || quick.commandPending -> setQuickProgressIndeterminate(bar)
+                uiState == null -> setQuickProgressIndeterminate(bar)
+                uiState.progressMode == QuickCarProgressMode.HIDDEN -> bar.visibility = View.GONE
+                uiState.progressMode == QuickCarProgressMode.INDETERMINATE -> setQuickProgressIndeterminate(bar)
+                else -> {
+                    bar.visibility = View.VISIBLE
+                    bar.setProgressCompat(uiState.percent, true)
+                }
+            }
+        }
+
+        val currentCandidates = (stage as? QuickCarInstallStage.MultipleCandidates)?.candidates?.takeIf { !quick.cancelling }
+        if (currentCandidates != renderedQuickCandidates || quick.commandPending != renderedQuickCandidatesBusy) {
+            renderedQuickCandidates = currentCandidates
+            renderedQuickCandidatesBusy = quick.commandPending
+            quickSheetCandidates?.apply {
+                removeAllViews()
+                if (currentCandidates != null) {
+                    visibility = View.VISIBLE
+                    currentCandidates.forEach { endpoint ->
+                        val title = endpoint.name.ifBlank { "深蓝 L06 车机" }
+                        val row = LinearLayout(context).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            minimumHeight = context.dp(58f)
+                            val pad = context.dp(12f)
+                            setPadding(pad, pad, pad, pad)
+                            background = context.roundedRipple(context.colorOf(R.color.deepal_surface_container_lowest), 14f)
+                            isClickable = !quick.commandPending
+                            isFocusable = true
+                            isEnabled = !quick.commandPending
+                            attachPressFeedback(0.985f)
+                            val info = column(0).apply {
+                                addView(context.text(title, TextStyles.BodyLarge, TextTone.PRIMARY))
+                                addView(context.text(endpoint.address, TextStyles.BodySmall, TextTone.SECONDARY).apply {
+                                    maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                                })
+                            }
+                            // allow-two-column: 候选车机名称地址与右侧推荐徽章同行排布，不是双列面板
+                            addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+                            val hintBadge = context.statusBadge(
+                                QuickCarTargetPolicy.targetHintLabel(endpoint),
+                                if (QuickCarTargetPolicy.targetHintLabel(endpoint).contains("IPv6")) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
+                            )
+                            addView(hintBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = context.dp(8f) })
+                            setOnClickListener { model.selectQuickInstallTarget(endpoint) }
+                        }
+                        addView(row, fillWrap().apply { bottomMargin = context.dp(8f) })
+                    }
+                } else {
+                    visibility = View.GONE
+                }
+            }
+        }
+
+        val noDeviceFound = stage is QuickCarInstallStage.NoDeviceFound
+        val actionKey = "${quick.cancelling}|${quick.commandPending}|${uiState?.busy}|${uiState?.succeeded}|" +
+            "${uiState?.showNetworkSettings}|${uiState?.retryLabel}|${quick.reusedConnection}|$noDeviceFound"
+        if (actionKey != renderedQuickActionKey) {
+            renderedQuickActionKey = actionKey
+            quickSheetActions?.apply {
+                removeAllViews()
+                if (quick.cancelling) return@apply
+                if (uiState == null || uiState.busy) {
+                    val cancelBtn = context.button("取消操作", ButtonStyle.OUTLINED) { model.cancelQuickCarInstall() }
+                    cancelBtn.isEnabled = !quick.commandPending
+                    addView(cancelBtn, fillWrap().apply { topMargin = context.dp(4f) })
+                } else {
+                    if (uiState.showNetworkSettings) {
+                        addView(context.button("打开网络设置", ButtonStyle.TONAL) {
+                            val opened = runCatching { activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }.isSuccess ||
+                                runCatching { activity.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }.isSuccess
+                            if (!opened) activity.showMessage("无法打开网络设置，请在系统设置中连接 Wi-Fi 或开启个人热点")
+                        }, fillWrap().apply { topMargin = context.dp(4f) })
+                    }
+                    if (uiState.succeeded) {
+                        val closeLabel = CompanionUiPolicy.quickInstallSheetCloseLabel(true, quick.reusedConnection)
+                        addView(context.button(closeLabel, ButtonStyle.FILLED) { model.dismissQuickCarInstall() },
+                            fillWrap().apply { topMargin = context.dp(8f) })
+                        uiState.retryLabel?.let { label ->
+                            addView(context.button(label, ButtonStyle.OUTLINED) { model.startQuickCarInstall() },
+                                fillWrap().apply { topMargin = context.dp(8f) })
+                        }
+                    } else {
+                        uiState.retryLabel?.let { label ->
+                            addView(context.button(label, ButtonStyle.FILLED) { model.startQuickCarInstall() },
+                                fillWrap().apply { topMargin = context.dp(8f) })
+                        }
+                        if (noDeviceFound) {
+                            addView(context.button("去「连接」页手动输入", ButtonStyle.TONAL) {
+                                manualExpanded = true
+                                model.dismissQuickCarInstall()
+                                select(CompanionDestination.CONNECTION)
+                            }, fillWrap().apply { topMargin = context.dp(8f) })
+                        }
+                        addView(context.button("关闭", ButtonStyle.OUTLINED) { model.dismissQuickCarInstall() },
+                            fillWrap().apply { topMargin = context.dp(8f) })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun setQuickProgressIndeterminate(bar: LinearProgressIndicator) {
+        if (bar.visibility == View.VISIBLE && !bar.isIndeterminate) {
+            bar.visibility = View.GONE
+        }
+        bar.isIndeterminate = true
+        bar.visibility = View.VISIBLE
+    }
+
+    private fun dismissQuickSheetForDetach() {
+        val dialog = quickSheet
+        clearQuickSheetRefs()
+        dialog?.setOnDismissListener(null)
+        dialog?.dismiss()
+    }
+
+    private fun clearQuickSheetRefs() {
+        quickSheet = null
+        quickSheetBehavior = null
+        quickSheetBadge = null
+        quickSheetSpinner = null
+        quickSheetMessage = null
+        quickSheetProgress = null
+        quickSheetCandidates = null
+        quickSheetActions = null
+        hasRenderedQuickSheetState = false
+        renderedQuickStage = null
+        renderedQuickActionKey = null
+        renderedQuickCandidates = null
+        renderedQuickCandidatesBusy = false
+    }
+
+    private fun dismissQuickPasswordDialog() {
+        val dialog = quickPasswordDialog
+        quickPasswordDialog = null
+        dialog?.setOnDismissListener(null)
+        dialog?.dismiss()
+    }
+
+    private fun showQuickPasswordDialog(stage: QuickCarInstallStage.PasswordRequired) {
+        if (quickPasswordDialog?.isShowing == true && quickPasswordRejected == stage.rejectedManual) return
+        if (activity.isFinishing || activity.isDestroyed) return
+        dismissQuickPasswordDialog()
+        quickPasswordRejected = stage.rejectedManual
+        val inputContainer = column(0).apply {
+            setPaddingRelative(context.dp(24f), context.dp(12f), context.dp(24f), context.dp(4f))
+        }
+        val input = context.input(
+            inputContainer,
+            "车机调试密码",
+            "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        ) { }
+        input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        input.imeOptions = input.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        val dialogView = context.cappedScroll(240f, inputContainer)
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle("需要车机调试密码")
+            .setMessage(QuickCarInstallUiPolicy.resolve(stage).message + "；验证通过前不会上传 APK。")
+            .setView(dialogView)
+            .setCancelable(false)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("继续", null)
+            .create()
+        quickPasswordDialog = dialog
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                input.text?.clear()
+                dismissQuickPasswordDialog()
+                model.cancelQuickCarInstall()
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val editable = input.text
+                if (editable.isNullOrEmpty()) {
+                    (input.parent?.parent as? TextInputLayout)?.error = "请输入车机调试密码"
+                    return@setOnClickListener
+                }
+                val password = CharArray(editable.length) { editable[it] }
+                editable.replace(0, editable.length, "\u0000".repeat(editable.length))
+                editable.clear()
+                dismissQuickPasswordDialog()
+                try {
+                    model.submitQuickInstallPassword(password)
+                } finally {
+                    password.fill('\u0000')
+                }
+            }
+        }
+        dialog.setOnDismissListener {
+            input.text?.clear()
+            if (quickPasswordDialog === dialog) quickPasswordDialog = null
+        }
+        dialog.show()
+        activity.fitDialogWindow(dialog)
     }
 
     private fun updateLocalList(state: CompanionState) {
@@ -663,8 +1190,8 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     private fun hideKeyboard() = WindowCompat.getInsetsController(activity.window, page).hide(WindowInsetsCompat.Type.ime())
 
-    private fun LinearLayout.connectShortcut() {
-        action("去连接车机", visible = { !it.session.connected && !it.busy }) { select(CompanionDestination.CONNECTION) }
+    private fun LinearLayout.connectShortcut(style: ButtonStyle = ButtonStyle.FILLED) {
+        action("去连接车机", style, visible = { !it.session.connected && !it.busy }) { select(CompanionDestination.CONNECTION) }
     }
 
     private fun LinearLayout.deviceRow(name: String, address: String, connect: () -> Unit) {

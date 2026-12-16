@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 enum class CompanionAction { CONNECT, DISCONNECT, SCAN, RECENT, LOCAL_APPS, INSTALL, PUSH_FILE, SCREENSHOT, SAVE_SCREENSHOT, CAR_APPS, OPEN_APP, FORCE_STOP, UNINSTALL, SHIZUKU, TRANSPORT }
 
@@ -31,9 +33,10 @@ data class CompanionState(
     val message: String = "",
     val connectionHint: String = "",
     val progress: Int? = null,
-    val screenshot: File? = null
+    val screenshot: File? = null,
+    val quickInstall: CompanionQuickInstallState = CompanionQuickInstallState()
 ) {
-    val busy: Boolean get() = action != null || session.operationBusy
+    val busy: Boolean get() = action != null || session.operationBusy || quickInstall.busy
 }
 
 /** 一份 Activity ViewModel 持有一个远端会话，换 Tab、重绘和旋转不重新建立连接。 */
@@ -50,6 +53,13 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     private val localOperations = CompanionOperations(viewModelScope)
     private val recentOperations = CompanionOperations(viewModelScope)
     private var boundCarEndpoint: String? = null
+    @Volatile private var quickRunGeneration = 0L
+    private val quickSessionMonitor = Any()
+    private var quickCoordinator: QuickCarInstallCoordinator? = null
+    private var quickInstaller: AdbInstaller? = null
+    private var reusedQuickJob: Job? = null
+    @Volatile private var reusedPasswordDeferred: CompletableDeferred<CharArray>? = null
+    @Volatile private var reusedPasswordHolder: AtomicReference<CharArray?>? = null
     private val listener = session.addListener { snapshot ->
         val identity = snapshot.endpoint?.let { "${it.host}:${it.port}" }
         val switched = identity != boundCarEndpoint
@@ -248,9 +258,377 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         record(CompanionAction.TRANSPORT, DiagnosticResult.FAILURE)
     }
 
+    fun startQuickCarInstall() {
+        val current = mutableState.value
+        if (!CompanionUiPolicy.canStartQuickInstall(current)) {
+            recordQuick("start", DiagnosticResult.FAILURE)
+            return
+        }
+        val snapshot = current.session
+        val reuse = CompanionUiPolicy.shouldReuseConnectedSessionForQuickInstall(snapshot)
+        val runToken = ++quickRunGeneration
+        mutableState.update {
+            it.copy(quickInstall = CompanionQuickInstallState(
+                visible = true,
+                stage = QuickCarInstallStage.CheckingPrerequisites,
+                reusedConnection = reuse
+            ))
+        }
+        val prevPair: Pair<QuickCarInstallCoordinator?, AdbInstaller?>
+        val prevDeferred: CompletableDeferred<CharArray>?
+        val prevHolder: AtomicReference<CharArray?>?
+        val prevJob: Job?
+        synchronized(quickSessionMonitor) {
+            prevPair = quickCoordinator to quickInstaller
+            quickCoordinator = null
+            quickInstaller = null
+            prevDeferred = reusedPasswordDeferred
+            reusedPasswordDeferred = null
+            prevHolder = reusedPasswordHolder
+            reusedPasswordHolder = null
+            prevJob = reusedQuickJob
+            reusedQuickJob = null
+        }
+        prevHolder?.getAndSet(null)?.fill('\u0000')
+        prevDeferred?.cancel()
+        prevJob?.cancel()
+
+        if (reuse) {
+            val endpoint = checkNotNull(snapshot.endpoint)
+            val mode = snapshot.mode ?: AdbMode.L06_COMPATIBLE
+            val relaunch = "${app.packageName}/dev.deepal.toolbox.MainActivity"
+            val job = viewModelScope.launch(Dispatchers.IO) {
+                val started = System.nanoTime()
+                var currentVerification: CharArray? = null
+                try {
+                    releaseQuickResources(prevPair.first, prevPair.second)
+                    recordQuick("start", DiagnosticResult.START, detail = "reused_session")
+                    val apk = SelfApkLocator.resolve(app).getOrThrow()
+                    SelfApkPolicy.validate(apk.file.path, apk.file.isFile && apk.file.canRead(), apk.file.length(), null).getOrThrow()
+                    currentCoroutineContext().ensureActive()
+                    val installJob = currentCoroutineContext()[Job]!!
+                    if (mode == AdbMode.L06_COMPATIBLE) {
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            recordQuick("install", DiagnosticResult.START, detail = "reused_session")
+                            val manual = currentVerification?.isNotEmpty() == true
+                            try {
+                                session.install(
+                                    apk = apk.file,
+                                    verification = currentVerification,
+                                    autoSubmitDefaultOnPrompt = true,
+                                    relaunchComponent = relaunch
+                                ) { msg, pct ->
+                                    if (installJob.isActive) {
+                                        updateQuickStage(runToken, QuickCarInstallStage.UploadingAndInstalling(endpoint, msg, pct.coerceIn(0, 100)))
+                                    }
+                                }
+                                currentCoroutineContext().ensureActive()
+                                recordQuick("install", DiagnosticResult.SUCCESS, detail = "reused_session", elapsedMs = quickElapsedMs(started))
+                                break
+                            } catch (error: AdbVerificationRequiredException) {
+                                currentVerification?.fill('\u0000')
+                                currentVerification = awaitReusedPassword(runToken, endpoint, rejectedManual = false)
+                            } catch (error: AdbVerificationRejectedException) {
+                                currentVerification?.fill('\u0000')
+                                currentVerification = awaitReusedPassword(runToken, endpoint, rejectedManual = manual)
+                            }
+                        }
+                    } else {
+                        currentCoroutineContext().ensureActive()
+                        recordQuick("install", DiagnosticResult.START, detail = "reused_session")
+                        session.install(
+                            apk = apk.file,
+                            verification = null,
+                            autoSubmitDefaultOnPrompt = false,
+                            relaunchComponent = null
+                        ) { msg, pct ->
+                            if (installJob.isActive) {
+                                updateQuickStage(runToken, QuickCarInstallStage.UploadingAndInstalling(endpoint, msg, pct.coerceIn(0, 100)))
+                            }
+                        }
+                        currentCoroutineContext().ensureActive()
+                        recordQuick("install", DiagnosticResult.SUCCESS, detail = "standard_relaunch", elapsedMs = quickElapsedMs(started))
+                        runCatching { capabilities.openApp(app.packageName) }
+                    }
+                    recordQuick("success", DiagnosticResult.SUCCESS, detail = "complete", elapsedMs = quickElapsedMs(started))
+                    updateQuickStage(runToken, QuickCarInstallStage.Succeeded(endpoint, relaunch))
+                } catch (cancelled: CancellationException) {
+                    recordQuick("cancel", DiagnosticResult.SUCCESS, elapsedMs = quickElapsedMs(started))
+                    throw cancelled
+                } catch (error: Throwable) {
+                    val errorType = safeQuickErrorType(error)
+                    recordQuick("failure", DiagnosticResult.FAILURE, elapsedMs = quickElapsedMs(started), errorType = errorType)
+                    updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType))
+                } finally {
+                    currentVerification?.fill('\u0000')
+                }
+            }
+            synchronized(quickSessionMonitor) {
+                if (runToken == quickRunGeneration) reusedQuickJob = job else job.cancel()
+            }
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                releaseQuickResources(prevPair.first, prevPair.second)
+                if (runToken != quickRunGeneration) return@launch
+                val qInstaller = AdbInstaller(app, initialMode = AdbMode.L06_COMPATIBLE, diagnostic = record)
+                val coordinator = QuickCarInstallCoordinator(
+                    context = app,
+                    source = QuickInstallSource.COMPANION_INSTALL,
+                    installer = qInstaller
+                ) { stage ->
+                    if (stage is QuickCarInstallStage.Succeeded) {
+                        runCatching {
+                            recentDevices.record(RecentAdbDevice(
+                                stage.endpoint.host,
+                                stage.endpoint.port,
+                                AdbMode.L06_COMPATIBLE,
+                                stage.endpoint.name.take(80),
+                                System.currentTimeMillis()
+                            ))
+                            refreshRecent()
+                        }
+                    }
+                    updateQuickStage(runToken, stage)
+                }
+                val startedOk = synchronized(quickSessionMonitor) {
+                    if (runToken != quickRunGeneration) false
+                    else {
+                        quickInstaller = qInstaller
+                        quickCoordinator = coordinator
+                        true
+                    }
+                }
+                if (!startedOk) {
+                    releaseQuickResources(coordinator, qInstaller)
+                    return@launch
+                }
+                coordinator.start()
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                val errorType = safeQuickErrorType(error)
+                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType)
+                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType))
+            }
+        }
+    }
+
+    fun selectQuickInstallTarget(endpoint: AdbEndpoint) {
+        val currentQuick = mutableState.value.quickInstall
+        if (!currentQuick.visible || currentQuick.cancelling || currentQuick.stage !is QuickCarInstallStage.MultipleCandidates) return
+        val runToken = quickRunGeneration
+        val coordinator = synchronized(quickSessionMonitor) { quickCoordinator } ?: return
+        mutableState.update { it.copy(quickInstall = it.quickInstall.copy(commandPending = true)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                coordinator.continueWithSelectedEndpoint(endpoint)
+            } catch (error: Throwable) {
+                val errorType = safeQuickErrorType(error)
+                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType)
+                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType))
+            }
+        }
+    }
+
+    fun submitQuickInstallPassword(password: CharArray) {
+        val copy = password.copyOf()
+        password.fill('\u0000')
+        val currentQuick = mutableState.value.quickInstall
+        if (!currentQuick.visible || currentQuick.cancelling || currentQuick.stage !is QuickCarInstallStage.PasswordRequired) {
+            copy.fill('\u0000')
+            return
+        }
+        val runToken = quickRunGeneration
+        mutableState.update { it.copy(quickInstall = it.quickInstall.copy(commandPending = true)) }
+        if (currentQuick.reusedConnection) {
+            val (deferred, holder) = synchronized(quickSessionMonitor) {
+                val d = reusedPasswordDeferred
+                val h = reusedPasswordHolder
+                reusedPasswordDeferred = null
+                reusedPasswordHolder = null
+                d to h
+            }
+            if (deferred == null) {
+                holder?.getAndSet(null)?.fill('\u0000')
+                copy.fill('\u0000')
+                return
+            }
+            holder?.set(copy)
+            if (!deferred.complete(copy)) {
+                holder?.compareAndSet(copy, null)
+                copy.fill('\u0000')
+            }
+            return
+        }
+        val coordinator = synchronized(quickSessionMonitor) { quickCoordinator }
+        if (coordinator == null) {
+            copy.fill('\u0000')
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                coordinator.retryWithPassword(copy)
+            } catch (error: Throwable) {
+                val errorType = safeQuickErrorType(error)
+                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType)
+                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType))
+            } finally {
+                copy.fill('\u0000')
+            }
+        }
+    }
+
+    fun cancelQuickCarInstall() {
+        val currentQuick = mutableState.value.quickInstall
+        if (!currentQuick.visible || currentQuick.cancelling) return
+        val wasReused = currentQuick.reusedConnection
+        val wasPasswordPrompt = currentQuick.stage is QuickCarInstallStage.PasswordRequired
+        val cancelToken = ++quickRunGeneration
+        mutableState.update {
+            it.copy(quickInstall = it.quickInstall.copy(cancelling = true, commandPending = false))
+        }
+        val deferredToCancel: CompletableDeferred<CharArray>?
+        val holderToClear: AtomicReference<CharArray?>?
+        val jobToCancel: Job?
+        val coordToCancel: QuickCarInstallCoordinator?
+        val instToCancel: AdbInstaller?
+        synchronized(quickSessionMonitor) {
+            deferredToCancel = reusedPasswordDeferred
+            reusedPasswordDeferred = null
+            holderToClear = reusedPasswordHolder
+            reusedPasswordHolder = null
+            jobToCancel = reusedQuickJob
+            reusedQuickJob = null
+            coordToCancel = quickCoordinator
+            quickCoordinator = null
+            instToCancel = quickInstaller
+            quickInstaller = null
+        }
+        holderToClear?.getAndSet(null)?.fill('\u0000')
+        deferredToCancel?.cancel(CancellationException("用户取消输入密码"))
+        if (wasReused) {
+            jobToCancel?.cancel(CancellationException("用户取消一键安装"))
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    if (!wasPasswordPrompt && mutableState.value.session.operationBusy) {
+                        runCatching { session.disconnect() }
+                    }
+                    runCatching { jobToCancel?.join() }
+                } finally {
+                    mutableState.update { state ->
+                        if (cancelToken != quickRunGeneration) state
+                        else state.copy(quickInstall = state.quickInstall.copy(
+                            cancelling = false,
+                            commandPending = false,
+                            stage = QuickCarInstallStage.Cancelled("")
+                        ))
+                    }
+                }
+            }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                releaseQuickResources(coordToCancel, instToCancel)
+            } finally {
+                mutableState.update { state ->
+                    if (cancelToken != quickRunGeneration) state
+                    else state.copy(quickInstall = state.quickInstall.copy(
+                        cancelling = false,
+                        commandPending = false,
+                        stage = QuickCarInstallStage.Cancelled("")
+                    ))
+                }
+            }
+        }
+    }
+
+    fun dismissQuickCarInstall() {
+        val currentQuick = mutableState.value.quickInstall
+        if (!currentQuick.visible || !CompanionUiPolicy.canDismissQuickInstallSheet(currentQuick)) return
+        val coordToRelease: QuickCarInstallCoordinator?
+        val instToRelease: AdbInstaller?
+        synchronized(quickSessionMonitor) {
+            coordToRelease = quickCoordinator
+            quickCoordinator = null
+            instToRelease = quickInstaller
+            quickInstaller = null
+            if (reusedQuickJob?.isCompleted == true) reusedQuickJob = null
+        }
+        mutableState.update { it.copy(quickInstall = CompanionQuickInstallState()) }
+        if (coordToRelease != null || instToRelease != null) {
+            viewModelScope.launch(Dispatchers.IO) { releaseQuickResources(coordToRelease, instToRelease) }
+        }
+    }
+
+    private suspend fun awaitReusedPassword(runToken: Long, endpoint: AdbEndpoint, rejectedManual: Boolean): CharArray {
+        val deferred = CompletableDeferred<CharArray>()
+        val holder = AtomicReference<CharArray?>(null)
+        synchronized(quickSessionMonitor) {
+            check(runToken == quickRunGeneration) { "安装任务已取消。" }
+            reusedPasswordDeferred = deferred
+            reusedPasswordHolder = holder
+        }
+        recordQuick("password_prompt", DiagnosticResult.START, detail = if (rejectedManual) "manual_rejected" else "manual_required")
+        updateQuickStage(runToken, QuickCarInstallStage.PasswordRequired(endpoint, rejectedManual))
+        return try {
+            val pwd = deferred.await()
+            holder.compareAndSet(pwd, null)
+            pwd
+        } catch (error: Throwable) {
+            holder.getAndSet(null)?.fill('\u0000')
+            throw error
+        } finally {
+            holder.getAndSet(null)?.fill('\u0000')
+            synchronized(quickSessionMonitor) {
+                if (reusedPasswordDeferred === deferred) reusedPasswordDeferred = null
+                if (reusedPasswordHolder === holder) reusedPasswordHolder = null
+            }
+        }
+    }
+
+    private fun updateQuickStage(runToken: Long, stage: QuickCarInstallStage) {
+        mutableState.update { current ->
+            if (runToken != quickRunGeneration || current.quickInstall.cancelling) current
+            else current.copy(quickInstall = current.quickInstall.copy(stage = stage, commandPending = false))
+        }
+    }
+
+    private fun releaseQuickResources(coordinator: QuickCarInstallCoordinator?, installer: AdbInstaller?) {
+        runCatching { coordinator?.cancel() }.onFailure { recordQuick("failure", DiagnosticResult.FAILURE, errorType = safeQuickErrorType(it)) }
+        runCatching { installer?.cancelOperationAndAwait() }.onFailure { recordQuick("failure", DiagnosticResult.FAILURE, errorType = safeQuickErrorType(it)) }
+        runCatching { installer?.close() }.onFailure { recordQuick("failure", DiagnosticResult.FAILURE, errorType = safeQuickErrorType(it)) }
+    }
+
+    private fun quickElapsedMs(startedNano: Long): Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNano)
+
+    private fun safeQuickErrorType(error: Throwable): String =
+        QuickCarInstallDiagnostics.formatDetail("failure", errorType = error.javaClass.simpleName)
+            .substringAfter("error_type=", "Other")
+
+    private fun recordQuick(stage: String, result: DiagnosticResult, detail: String = "", elapsedMs: Long? = null, errorType: String = "") {
+        runCatching {
+            ToolboxDiagnostics.event(
+                "quick_car_install",
+                stage,
+                result,
+                QuickCarInstallDiagnostics.formatDetail(
+                    stage = stage,
+                    source = QuickInstallSource.COMPANION_INSTALL,
+                    detailCode = detail,
+                    elapsedMs = elapsedMs,
+                    errorType = errorType
+                )
+            )
+        }
+    }
+
     private fun runAction(action: CompanionAction, pending: String, success: String, force: Boolean = false,
         block: suspend CompanionOperations.Operation.(Job?) -> Unit) {
-        if (!force && mutableState.value.session.operationBusy) return
+        if (!force && (mutableState.value.session.operationBusy || mutableState.value.quickInstall.busy)) return
         operations.launch(replace = force, prepare = {
             mutableState.update { it.begin(action, pending) }
             record(action, DiagnosticResult.START)
@@ -318,6 +696,30 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
+        quickRunGeneration++
+        val deferredToCancel: CompletableDeferred<CharArray>?
+        val holderToClear: AtomicReference<CharArray?>?
+        val jobToCancel: Job?
+        val coordToCancel: QuickCarInstallCoordinator?
+        val instToCancel: AdbInstaller?
+        synchronized(quickSessionMonitor) {
+            deferredToCancel = reusedPasswordDeferred
+            reusedPasswordDeferred = null
+            holderToClear = reusedPasswordHolder
+            reusedPasswordHolder = null
+            jobToCancel = reusedQuickJob
+            reusedQuickJob = null
+            coordToCancel = quickCoordinator
+            quickCoordinator = null
+            instToCancel = quickInstaller
+            quickInstaller = null
+        }
+        holderToClear?.getAndSet(null)?.fill('\u0000')
+        deferredToCancel?.cancel()
+        jobToCancel?.cancel()
+        AdbUpdateCancellation.cancel(AdbUpdateCancellationPort {
+            releaseQuickResources(coordToCancel, instToCancel)
+        }) { }
         listener.close()
         recentOperations.close()
         localOperations.close()

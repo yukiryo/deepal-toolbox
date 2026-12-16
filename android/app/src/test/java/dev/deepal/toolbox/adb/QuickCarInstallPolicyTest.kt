@@ -1,5 +1,7 @@
 package dev.deepal.toolbox.adb
 
+import dev.deepal.toolbox.ui.QuickCarInstallUiPolicy
+import dev.deepal.toolbox.ui.QuickCarProgressMode
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -99,5 +101,38 @@ class QuickCarInstallPolicyTest {
         assertTrue(safe.contains("SocketTimeoutException"))
         val negative = QuickCarInstallDiagnostics.formatDetail("scan", count = -2, elapsedMs = -1)
         assertFalse(negative.contains("-"))
+    }
+
+    @Test
+    fun companionQuickInstallDiagnosticsAndReusedSessionCopyStaySanitized() {
+        val reused = QuickCarInstallDiagnostics.formatDetail("install", QuickInstallSource.COMPANION_INSTALL,
+            detailCode = "reused_session", elapsedMs = 25)
+        assertTrue(reused.contains("source=COMPANION_INSTALL"))
+        assertTrue(reused.contains("detail=reused_session"))
+        assertTrue(reused.contains("elapsed_ms=25"))
+
+        val standard = QuickCarInstallDiagnostics.formatDetail("install", QuickInstallSource.COMPANION_INSTALL,
+            detailCode = "standard_relaunch")
+        assertTrue(standard.contains("detail=standard_relaunch"))
+
+        val endpoint = AdbEndpoint("192.0.2.20", 5555)
+        val pre = QuickCarInstallUiPolicy.resolve(QuickCarInstallStage.CheckingPrerequisites, reusedConnection = true)
+        assertTrue(pre.busy)
+        assertTrue(pre.message.contains("已复用当前车机连接"))
+        assertEquals(QuickCarProgressMode.INDETERMINATE, pre.progressMode)
+
+        val uploading = QuickCarInstallUiPolicy.resolve(
+            QuickCarInstallStage.UploadingAndInstalling(endpoint, "正在传送 APK…", 48), reusedConnection = true)
+        assertTrue(uploading.busy)
+        assertEquals(QuickCarProgressMode.DETERMINATE, uploading.progressMode)
+        assertEquals(48, uploading.percent)
+        assertTrue(uploading.message.contains("当前连接"))
+
+        val done = QuickCarInstallUiPolicy.resolve(
+            QuickCarInstallStage.Succeeded(endpoint, "dev.deepal.toolbox/.MainActivity"), reusedConnection = true)
+        assertFalse(done.busy)
+        assertTrue(done.succeeded)
+        assertEquals(QuickCarProgressMode.HIDDEN, done.progressMode)
+        assertTrue(done.message.contains("保持不断开"))
     }
 }

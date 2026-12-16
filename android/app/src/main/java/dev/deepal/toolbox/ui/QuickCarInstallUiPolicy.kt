@@ -17,7 +17,11 @@ data class QuickCarInstallUiState(
 
 /** 只把已知状态转换为界面文案，不直接展示底层异常、路径或调试协议文本。 */
 object QuickCarInstallUiPolicy {
-    fun resolveQuickBadge(stage: QuickCarInstallStage?, cancelling: Boolean): String = when {
+    fun resolveQuickBadge(
+        stage: QuickCarInstallStage?,
+        cancelling: Boolean,
+        reusedConnection: Boolean = false
+    ): String = when {
         cancelling -> "取消中"
         stage == null -> "准备中"
         stage is QuickCarInstallStage.MultipleCandidates -> "等待选车机"
@@ -25,15 +29,21 @@ object QuickCarInstallUiPolicy {
         stage is QuickCarInstallStage.PasswordRequired -> "需要密码"
         stage is QuickCarInstallStage.Succeeded -> "已完成"
         stage is QuickCarInstallStage.Cancelled -> "已取消"
-        !resolve(stage).busy -> "未完成"
+        !resolve(stage, reusedConnection).busy -> "未完成"
         else -> "进行中"
     }
 
-    fun shouldShowCancellation(stage: QuickCarInstallStage?, hasActiveTask: Boolean): Boolean =
-        hasActiveTask && (stage == null || resolve(stage).busy)
+    fun shouldShowCancellation(
+        stage: QuickCarInstallStage?,
+        hasActiveTask: Boolean,
+        reusedConnection: Boolean = false
+    ): Boolean = hasActiveTask && (stage == null || resolve(stage, reusedConnection).busy)
 
-    fun resolve(stage: QuickCarInstallStage): QuickCarInstallUiState = when (stage) {
-        QuickCarInstallStage.CheckingPrerequisites -> QuickCarInstallUiState("1 / 4 · 正在检查网络与本机工具箱安装包…")
+    fun resolve(stage: QuickCarInstallStage, reusedConnection: Boolean = false): QuickCarInstallUiState = when (stage) {
+        QuickCarInstallStage.CheckingPrerequisites -> QuickCarInstallUiState(
+            if (reusedConnection) "已复用当前车机连接 · 正在校验本机工具箱安装包…"
+            else "1 / 4 · 正在检查网络与本机工具箱安装包…"
+        )
         is QuickCarInstallStage.Scanning -> {
             val progress = stage.progress
             val percent = progress?.takeIf { it.totalHosts > 0 }?.let {
@@ -58,6 +68,9 @@ object QuickCarInstallUiPolicy {
             val transferring = !installing && stage.message.contains("正在传送") && stage.percent in 0..99
             QuickCarInstallUiState(
                 when {
+                    reusedConnection && installing -> "正在通过当前连接静默安装并准备自动打开工具箱…"
+                    reusedConnection && transferring -> "正在通过当前连接传送工具箱安装包（${stage.percent}%）…"
+                    reusedConnection -> "已复用当前车机连接 · 正在准备传送工具箱安装包…"
                     installing -> "4 / 4 · 正在车机上静默安装并准备自动打开工具箱…"
                     transferring -> "4 / 4 · 正在传送工具箱安装包（${stage.percent}%）…"
                     else -> "4 / 4 · 正在准备传送工具箱安装包…"
@@ -72,7 +85,9 @@ object QuickCarInstallUiPolicy {
             progressMode = QuickCarProgressMode.HIDDEN
         )
         is QuickCarInstallStage.Succeeded -> QuickCarInstallUiState(
-            "已成功安装到深蓝 L06 车机并自动打开", busy = false,
+            if (reusedConnection) "已成功安装到深蓝 L06 车机并自动打开，当前车机连接保持不断开。"
+            else "已成功安装到深蓝 L06 车机并自动打开",
+            busy = false,
             progressMode = QuickCarProgressMode.HIDDEN, retryLabel = "再次一键推送", succeeded = true
         )
         is QuickCarInstallStage.MissingNetwork -> QuickCarInstallUiState(

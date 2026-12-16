@@ -142,8 +142,20 @@ class RemoteAdbSessionManager(
     }
 
     fun install(apk: File, verification: CharArray? = null, progress: (String, Int) -> Unit = { _, _ -> }): String =
+        install(apk, verification, autoSubmitDefaultOnPrompt = false, relaunchComponent = null, progress = progress)
+
+    fun install(
+        apk: File,
+        verification: CharArray?,
+        autoSubmitDefaultOnPrompt: Boolean,
+        relaunchComponent: String?,
+        progress: (String, Int) -> Unit
+    ): String =
         try {
-            withOperation("install") { requireConnected(); installer.install(apk, verification, true, progress) }
+            withOperation("install") {
+                requireConnected()
+                installer.install(apk, verification, true, autoSubmitDefaultOnPrompt, relaunchComponent, progress)
+            }
         } finally { verification?.fill('\u0000') }
 
     fun installSplitApks(

@@ -410,6 +410,30 @@ class RemoteAdbSessionManagerTest {
         }
     }
 
+    @Test fun installWithRelaunchKeepsConnectedSessionOpenForSubsequentCommands() {
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { device ->
+            fixture(device).use { fixture ->
+                fixture.manager.connect(car)
+                val apk = temporary.newFile("toolbox.apk").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+                val progressPercents = mutableListOf<Int>()
+                val result = fixture.manager.install(
+                    apk = apk,
+                    verification = null,
+                    autoSubmitDefaultOnPrompt = true,
+                    relaunchComponent = "dev.deepal.toolbox/dev.deepal.toolbox.MainActivity"
+                ) { _, percent -> progressPercents += percent }
+                assertEquals("Success", result)
+                assertTrue(progressPercents.contains(100))
+                assertTrue(device.installCommands.any {
+                    it.contains("pm install -r") && it.contains("dev.deepal.toolbox/dev.deepal.toolbox.MainActivity")
+                })
+                assertTrue("装完应保持连接不断开", fixture.manager.snapshot.connected)
+                assertFalse(fixture.manager.snapshot.operationBusy)
+                assertEquals("ok", fixture.manager.executeShell("echo ok").stdout)
+            }
+        }
+    }
+
     private fun assertRejectedPromptly(action: () -> Unit) {
         val failure = AtomicReference<Throwable?>()
         val done = CountDownLatch(1)

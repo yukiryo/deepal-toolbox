@@ -12,7 +12,7 @@ object DeviceRolePolicy {
         } else DeviceRole.PHONE_OR_OTHER
 }
 
-enum class QuickInstallSource { ONBOARDING, HOME_CARD, INSTALL_PAGE }
+enum class QuickInstallSource { ONBOARDING, HOME_CARD, INSTALL_PAGE, COMPANION_INSTALL }
 
 object SelfApkPolicy {
     fun validate(sourceDir: String?, fileExists: Boolean, fileSizeBytes: Long, splitSourceDirs: Array<String>?): Result<Long> {
@@ -65,7 +65,8 @@ object QuickCarInstallDiagnostics {
     private val stages = setOf("device_role", "self_apk", "start", "preflight", "scan", "select_target",
         "await_auth", "connect", "install", "password_prompt", "success", "cancel", "failure")
     private val details = setOf("scan_progress", "scan_complete", "single", "multiple", "selected", "missing_network",
-        "no_device", "self_apk_unavailable", "manual_required", "manual_rejected", "connected", "resolved", "complete")
+        "no_device", "self_apk_unavailable", "manual_required", "manual_rejected", "connected", "resolved", "complete",
+        "reused_session", "standard_relaunch")
     private val errors = setOf("IllegalStateException", "IllegalArgumentException", "SecurityException", "IOException",
         "SocketException", "SocketTimeoutException", "TimeoutException", "InterruptedException", "CancellationException",
         "AdbVerificationRequiredException", "AdbVerificationRejectedException", "LocalAdbPackageRejectedException")
