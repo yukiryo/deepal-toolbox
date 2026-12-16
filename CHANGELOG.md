@@ -18,6 +18,14 @@
 
 ### 安全
 
+## [2.0.7] - 2026-12-16
+
+### 修复
+
+- 修复「修改 APK」选择安装包时因流式解析与打包重签解析逻辑不统一，遇到本地文件头元数据冗余差异或旧版签名残留可能提前报错的问题；现统一改用基于中央目录的有界读取与校验，并在实际数据完整时自动规范化本地文件头。
+- 修复「修改 APK」出错时直接弹出英文 `invalid entry CRC` 等底层异常原文的问题；现统一映射为通俗易懂的中文原因提示（对损坏或数据校验不通过的安装包继续安全拒绝，原文件保持不变），同时拦截清单中外部异常文案透传，避免泄露路径或英文细节。
+- 修复修改或保存 APK 失败、取消时可能残留半成品输出文件以及单次失败重复记入多条业务日志的问题；现单次失败仅记录 1 条脱敏结构化诊断日志（记录失败阶段、条目类别、名称摘要及校验值对比，不写入文件名、路径、URI 或包名），便于导出排查。
+
 ## [2.0.6] - 2026-12-14
 
 ### 修复
@@ -574,7 +582,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.6...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.7...Kotlin
+[2.0.7]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.6...v2.0.7
 [2.0.6]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.4...v2.0.5
 [2.0.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.3...v2.0.4

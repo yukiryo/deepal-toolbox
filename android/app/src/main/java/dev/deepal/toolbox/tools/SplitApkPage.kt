@@ -1,5 +1,8 @@
 package dev.deepal.toolbox.tools
 
+import android.content.Context
+import android.net.Uri
+import android.os.Looper
 import android.view.View
 import android.widget.LinearLayout
 import com.google.android.material.button.MaterialButton
@@ -11,6 +14,7 @@ import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.apk.ApkModifier
 import dev.deepal.toolbox.apk.ApkOptions
+import dev.deepal.toolbox.apk.ApkUserMessageException
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.BadgeTone
@@ -29,7 +33,6 @@ import dev.deepal.toolbox.ui.cardColumn
 import dev.deepal.toolbox.ui.checkBox
 import dev.deepal.toolbox.ui.input
 import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.logResult
 import dev.deepal.toolbox.ui.progress
 import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.setTextAnimated
@@ -38,17 +41,79 @@ import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
 import dev.deepal.toolbox.ui.twoPanePageRoot
 import dev.deepal.toolbox.ui.updateBadge
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+
+internal class ApkModifyFailedException(val causeError: Throwable) : Exception(causeError.message, causeError)
+
+private val outputCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/**
+ * 统一管理输出目标创建、修改制作与所有权交接：
+ * 在保存回调延迟返回、制作中途失败或 IO 刚写完但主线程交接前取消时，均确保清理未提交的输出目标。
+ */
+internal suspend fun <T> executeSaveAndModify(
+    pickSaveTarget: (onPicked: (T?) -> Unit) -> Unit,
+    runModify: suspend (T) -> Result<String>,
+    deleteTarget: (T) -> Unit,
+    onCommitted: (T) -> Unit
+): T {
+    val target = suspendCancellableCoroutine<T> { continuation ->
+        pickSaveTarget { picked ->
+            if (picked == null) {
+                if (continuation.isActive) {
+                    continuation.cancel(CancellationException("已取消选择输出位置"))
+                }
+                return@pickSaveTarget
+            }
+            if (!continuation.isActive) {
+                runCatching { deleteTarget(picked) }
+                return@pickSaveTarget
+            }
+            continuation.resume(picked) { _, _, _ ->
+                runCatching { deleteTarget(picked) }
+            }
+        }
+    }
+    var committed = false
+    try {
+        val result = runModify(target)
+        currentCoroutineContext().ensureActive()
+        if (result.isSuccess) {
+            onCommitted(target)
+            committed = true
+            return target
+        }
+        val root = result.exceptionOrNull() ?: IllegalStateException("制作失败")
+        throw ApkModifyFailedException(root)
+    } finally {
+        if (!committed) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { deleteTarget(target) }
+            }
+        }
+    }
+}
+
+private fun deleteOutputUri(appContext: Context, uri: Uri) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+        outputCleanupScope.launch {
+            runCatching { appContext.contentResolver.delete(uri, null, null) }
+        }
+    } else {
+        runCatching { appContext.contentResolver.delete(uri, null, null) }
+    }
+}
 
 class SplitApkPage(private val activity: MainActivity) : ToolPage {
     override var isBusy: Boolean = false
@@ -206,8 +271,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
             }
             runOperation("读取 APK") {
                 val inspection = withContext(Dispatchers.IO) { ApkModifier.inspect(activity, uri) }
-                logResult("apk", "inspect", "读取安装包", inspection)
-                val info = inspection.getOrThrow()
+                val info = inspection.getOrElse { error -> throw ApkModifyFailedException(error) }
                 inputUri = uri
                 inputName = uri.queryDisplayName(activity)
                 fileText = "$inputName\n${info.entries} 个条目 · 清单 ${info.manifestBytes} 字节"
@@ -248,41 +312,24 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         }
     }
 
-    private suspend fun ensureResult(source: android.net.Uri): android.net.Uri {
-        if (!hasValidOptions()) throw IllegalArgumentException("请选择修改项目，并输入有效的初始 DPI。")
+    private suspend fun ensureResult(source: Uri): Uri {
+        if (!hasValidOptions()) throw ApkUserMessageException("invalid_options", "请选择修改项目，并输入有效的初始 DPI。")
         outputUri?.let { return it }
         val name = inputName.removeSuffix(".apk").removeSuffix(".APK") + "-修改.apk"
         statusText = "正在处理并核对安装包…"
         updateControls()
-        return suspendCancellableCoroutine { continuation ->
-            activity.saveApk(name) { uri ->
-                if (uri == null) {
-                    continuation.cancel(CancellationException("已取消选择输出位置"))
-                    return@saveApk
-                }
-                val dpi = if (includeDpi) dpiText.toIntOrNull() ?: 0 else null
-                val options = ApkOptions(enableSplit = enableSplit, dpi = dpi)
-                val modifyJob = scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        ApkModifier.modify(activity, source, uri, options)
-                    }
-                    logResult("apk", "modify", "制作修改版安装包", result)
-                    if (!continuation.isActive) return@launch
-                    if (result.isSuccess) {
-                        outputUri = uri
-                        continuation.resume(uri)
-                    } else {
-                        continuation.resumeWithException(result.exceptionOrNull() ?: IllegalStateException("制作失败"))
-                    }
-                }
-                continuation.invokeOnCancellation {
-                    modifyJob.cancel()
-                }
-            }
-        }
+        val dpi = if (includeDpi) dpiText.toIntOrNull() ?: 0 else null
+        val options = ApkOptions(enableSplit = enableSplit, dpi = dpi)
+        val appContext = activity.applicationContext
+        return executeSaveAndModify(
+            pickSaveTarget = { onPicked -> activity.saveApk(name, onPicked) },
+            runModify = { target -> ApkModifier.modify(activity, source, target, options) },
+            deleteTarget = { target -> deleteOutputUri(appContext, target) },
+            onCommitted = { target -> outputUri = target }
+        )
     }
 
-    private fun runOperation(name: String, block: suspend () -> android.net.Uri) {
+    private fun runOperation(name: String, block: suspend () -> Uri) {
         if (isBusy || disposed) return
         isBusy = true
         statusText = "$name 中…"
@@ -291,12 +338,24 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
             try {
                 block()
             } catch (error: Throwable) {
-                if (error is CancellationException) {
-                    statusText = if (outputUri == null) "已取消，当前 APK 可继续处理。" else "已取消本次操作，修改结果仍可保存或安装。"
-                } else {
-                    statusText = "操作未完成，请检查所选 APK 后重试。"
-                    ToolboxDiagnostics.eventChain("apk", "operation", "$name 失败", error)
-                    activity.showError(error.message ?: "操作未完成，请重试。")
+                when (error) {
+                    is CancellationException -> {
+                        statusText = if (outputUri == null) "已取消，当前 APK 可继续处理。" else "已取消本次操作，修改结果仍可保存或安装。"
+                    }
+                    is ApkModifyFailedException -> {
+                        statusText = "操作未完成，请检查所选 APK 后重试。"
+                        activity.showError(ApkModifier.userFacingMessage(error.causeError))
+                    }
+                    is ApkUserMessageException -> {
+                        statusText = "操作未完成，请检查所选 APK 后重试。"
+                        ToolboxDiagnostics.event("apk", "operation", DiagnosticResult.FAILURE, "$name 失败 reason=${error.reasonCode}", error)
+                        activity.showError(ApkModifier.userFacingMessage(error))
+                    }
+                    else -> {
+                        statusText = "操作未完成，请检查所选 APK 后重试。"
+                        ToolboxDiagnostics.eventChain("apk", "operation", "$name 失败", error)
+                        activity.showError(ApkModifier.userFacingMessage(error))
+                    }
                 }
             } finally {
                 isBusy = false
