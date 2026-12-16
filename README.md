@@ -100,17 +100,16 @@
 
 ## 手机端伴侣
 
-在**手机竖屏**打开工具箱，会自动进入「手机伴侣」形态；横屏、宽屏与车机形态仍保留原来的六个工具界面。手机变成车机的遥控器：连上同一网络的车机后，装应用、传文件、截屏、管应用都在手机上完成，**车机不需要预装工具箱**。
-
-> 下图为近期三页签参考；自 2.0.4 起，伴侣底部已改为「连接 / 安装 / 工具」三项悬浮胶囊导航，右上角 `i` 图标进入独立「更多」页（含离线预览、GitHub 令牌与下载节点配置）。
+在**手机竖屏**打开工具箱，会自动进入「手机伴侣」形态；横屏、宽屏与车机形态仍保留原来的六个工具界面。手机变成车机的遥控器：连上同一网络的车机后，装应用、传文件、截屏、管应用都在手机上完成，**车机不需要预装工具箱**。底部是「连接 / 安装 / 工具」三项悬浮胶囊导航，右上角 `i` 图标进入独立「更多」页。
 
 <div align="center">
 
 <table>
 <tr>
-<td width="33%"><img src="docs/screenshots/07-phone-connect.png" alt="连接"><br><sub><b>连接</b>：地址直连 / 搜索网络 / 最近设备</sub></td>
-<td width="33%"><img src="docs/screenshots/08-phone-install.png" alt="安装"><br><sub><b>安装</b>：本机应用、APK 文件与分片安装</sub></td>
-<td width="33%"><img src="docs/screenshots/09-phone-more.png" alt="更多"><br><sub><b>更多</b>：传文件、截屏、车机应用管理</sub></td>
+<td width="25%"><img src="docs/screenshots/07-phone-connect.png" alt="连接"><br><sub><b>连接</b>：搜索当前网络、手动输入车机地址</sub></td>
+<td width="25%"><img src="docs/screenshots/08-phone-install.png" alt="安装"><br><sub><b>安装</b>：从文件安装（支持分片 APK）与本机应用</sub></td>
+<td width="25%"><img src="docs/screenshots/09-phone-tools.png" alt="工具"><br><sub><b>工具</b>：传文件、截车机屏、车机应用管理、激活 Shizuku</sub></td>
+<td width="25%"><img src="docs/screenshots/10-phone-more.png" alt="更多"><br><sub><b>更多</b>：右上角 <code>i</code> 进入；车机界面预览、下载节点测速、更新与 GitHub 令牌</sub></td>
 </tr>
 </table>
 
