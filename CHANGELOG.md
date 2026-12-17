@@ -18,6 +18,12 @@
 
 ### 安全
 
+## [2.1.2] - 2026-12-17
+
+### 变更
+
+- 氛围灯音乐律动新增车机氛围灯状态与帧写入失败的脱敏诊断日志（`car_state`、`car_rhythm_left`、`car_rhythm_resumed`、`frame_write`），用于定位关开原车氛围灯后律动失效问题；律动逻辑本身未改动，只记录数值状态与变化。
+
 ## [2.1.1] - 2026-12-17
 
 ### 修复
@@ -602,7 +608,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.1...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.2...Kotlin
+[2.1.2]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.7...v2.1.0
 [2.0.7]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.6...v2.0.7

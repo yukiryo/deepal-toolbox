@@ -42,6 +42,27 @@ object AmbientRhythmPolicy {
         else -> YieldReason.NONE
     }
 
+    /** 车机端氛围灯状态快照：仅用于诊断原车氛围灯开关/原厂律动关开后律动失效，只含数值状态。 */
+    data class CarAmbientSnapshot(
+        val sceneMode: Int = -1,
+        val alModeReq: Int = -1,
+        val normalBright: Int = -1,
+        val rhythmCtl: Int = -1,
+        val lightModeCtl: Int = -1,
+        val colorbarCtl: Int = -1,
+        val brightnessCtl: Int = -1
+    ) {
+        val rhythmSceneActive: Boolean get() = sceneMode == 2
+
+        fun summary(): String =
+            "scene=$sceneMode al_mode=$alModeReq normal_bright=$normalBright rhythm_ctl=$rhythmCtl " +
+                "light_mode=$lightModeCtl colorbar=$colorbarCtl brightness=$brightnessCtl"
+    }
+
+    /** 返回当前快照摘要；与上一次相同则返回 null，避免高频刷屏。 */
+    fun carAmbientChange(previous: CarAmbientSnapshot?, current: CarAmbientSnapshot): String? =
+        if (previous == current) null else current.summary()
+
     fun badgeFor(
         state: AmbientRhythmState,
         hasAudioPermission: Boolean,

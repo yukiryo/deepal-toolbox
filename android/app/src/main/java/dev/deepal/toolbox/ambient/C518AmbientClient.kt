@@ -487,4 +487,25 @@ internal object C518AmbientClient {
                 (err?.let { " 错误=${it.javaClass.simpleName}" } ?: "")
         )
     }
+
+    /** 只读采集车机氛围灯当前数值状态（用于诊断原车氛围灯开关关开后律动失效），不做任何写入。 */
+    fun readCarAmbientState(context: Context): AmbientRhythmPolicy.CarAmbientSnapshot {
+        ensureHiddenApi()
+        val prop = getVcarPropertyBinder(forceRefresh = false)
+        val scene = propGetValue(prop, PROP_SCENE_MODE, 0).let { if (it.ok) it.asInt(-1) else -1 }
+        val alMode = propGetValue(prop, PROP_AL_MODE_REQ, 0).let { if (it.ok) it.asInt(-1) else -1 }
+        val normalBright = propGetValue(prop, PROP_ATMO_LIGHT_BRIGHT_NORMAL, 0).let { if (it.ok) it.asInt(-1) else -1 }
+        fun global(key: String): Int = runCatching {
+            Settings.Global.getInt(context.contentResolver, key, -1)
+        }.getOrDefault(-1)
+        return AmbientRhythmPolicy.CarAmbientSnapshot(
+            sceneMode = scene,
+            alModeReq = alMode,
+            normalBright = normalBright,
+            rhythmCtl = global("chinatsp.global.LIGHT_RHYTHM_CTL"),
+            lightModeCtl = global("chinatsp.global.LIGHT_MODE_CTL"),
+            colorbarCtl = global("chinatsp.global.LIGHT_COLORBAR_CTL"),
+            brightnessCtl = global("chinatsp.global.LIGHT_BRIGHTNESS_CTL")
+        )
+    }
 }

@@ -8,7 +8,7 @@
 
 应用自动缩放 · 强制锁定横屏 · 媒体增强（HUD 歌词 / 主页媒体卡片 / 氛围灯律动 / 桌面灵动岛）· APK 适配与安装
 
-[![稳定版](https://img.shields.io/badge/稳定版-v2.1.1-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
+[![稳定版](https://img.shields.io/badge/稳定版-v2.1.2-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
 [![预发布](https://img.shields.io/badge/预发布-暂无-f0a030?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases)
 [![Stars](https://img.shields.io/github/stars/yukiryo/deepal-toolbox?style=flat-square&label=Stars)](https://github.com/yukiryo/deepal-toolbox/stargazers)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
@@ -75,7 +75,7 @@
 
 ## 功能一览
 
-表中「可用」列为 **2.1.1 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
+表中「可用」列为 **2.1.2 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
 
 | 模块 | 能做什么 | 可用 | 前提 |
 | --- | --- | :---: | :---: |
@@ -142,8 +142,8 @@
 
 | 通道 | 版本 | 说明 |
 | --- | --- | --- |
-| **正式版** | [v2.1.1](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
-| **上一正式版** | [v2.1.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.0) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
+| **正式版** | [v2.1.2](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
+| **上一正式版** | [v2.1.1](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.1) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
 
 ### 安装步骤
 
@@ -178,11 +178,11 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 当前正式版 | `2.1.1` / versionCode 92（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
-| 上一正式版 | `2.1.0` / versionCode 91（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.0)） |
-| 已发布版本 | 50 个 Release（含 Pre-release） |
+| 当前正式版 | `2.1.2` / versionCode 93（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
+| 上一正式版 | `2.1.1` / versionCode 92（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.1)） |
+| 已发布版本 | 51 个 Release（含 Pre-release） |
 | 代码规模 | 150 个 Kotlin 源文件，约 4.7 万行非空代码 |
-| 单元测试 | 61 个测试文件、740 项 `@Test` |
+| 单元测试 | 61 个测试文件、741 项 `@Test` |
 | 支持系统 | Android 8.0（API 26）及以上，targetSdk 36 |
 | 开源协议 | GNU GPL-3.0 |
 

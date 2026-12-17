@@ -2,6 +2,8 @@ package dev.deepal.toolbox.ambient
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,6 +44,29 @@ class AmbientRhythmPolicyTest {
         assertTrue(AmbientRhythmPolicy.isQqMusicPackage(" COM.TINNOVE.QQMUSIC "))
         assertFalse(AmbientRhythmPolicy.isQqMusicPackage("com.tencent.qqmusic"))
         assertFalse(AmbientRhythmPolicy.isQqMusicPackage(null))
+    }
+
+    @Test
+    fun carAmbientSnapshotSummarizesNumericStateAndOnlyReportsChanges() {
+        val initial = AmbientRhythmPolicy.CarAmbientSnapshot(
+            sceneMode = 2, alModeReq = 0, normalBright = 101,
+            rhythmCtl = 1, lightModeCtl = -1, colorbarCtl = 9, brightnessCtl = 101
+        )
+        assertTrue(initial.rhythmSceneActive)
+        val summary = initial.summary()
+        assertTrue(summary.contains("scene=2"))
+        assertTrue(summary.contains("al_mode=0"))
+        assertTrue(summary.contains("normal_bright=101"))
+        assertTrue(summary.contains("rhythm_ctl=1"))
+        assertTrue(summary.contains("light_mode=-1"))
+        assertTrue(summary.contains("colorbar=9"))
+        assertTrue(summary.contains("brightness=101"))
+
+        assertNull(AmbientRhythmPolicy.carAmbientChange(initial, initial.copy()))
+        val off = initial.copy(sceneMode = 1, alModeReq = 1)
+        assertFalse(off.rhythmSceneActive)
+        assertEquals(off.summary(), AmbientRhythmPolicy.carAmbientChange(initial, off))
+        assertNotNull(AmbientRhythmPolicy.carAmbientChange(null, initial))
     }
 
     @Test

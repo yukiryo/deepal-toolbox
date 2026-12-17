@@ -49,6 +49,10 @@ class AmbientRhythmService : Service() {
     private var started = false
     private var lastBrightSent = -1
     private var lastColorSent = -1
+    private var lastCarAmbient: AmbientRhythmPolicy.CarAmbientSnapshot? = null
+    private var lastCarRhythmActive: Boolean? = null
+    private var lastFrameWriteIssue = ""
+    private var lastCarStatePollMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -168,6 +172,10 @@ class AmbientRhythmService : Service() {
         lastOutcomeLogged = ""
         lastBrightSent = -1
         lastColorSent = -1
+        lastCarAmbient = null
+        lastCarRhythmActive = null
+        lastFrameWriteIssue = ""
+        lastCarStatePollMs = 0L
         visualizerDegradedLogged = false
         lastVisualizerRetryMs = nowMs
 
@@ -235,6 +243,10 @@ class AmbientRhythmService : Service() {
                 handleYieldTransition(nextYield, nowMs)
             }
         }
+        if (nowMs - lastCarStatePollMs >= CAR_STATE_POLL_MS) {
+            lastCarStatePollMs = nowMs
+            pollCarAmbientState()
+        }
 
         if (activeYield != AmbientRhythmPolicy.YieldReason.NONE) {
             writeRuntimeThrottled(nowMs, null, activeYield, force = false)
@@ -253,6 +265,7 @@ class AmbientRhythmService : Service() {
 
         if (lightOpened) {
             val frameRes = C518AmbientClient.sendRhythmFrame(out.bright, out.colorToSend)
+            logFrameWriteIfChanged(frameRes)
             if (frameRes.previewOnly) {
                 carHardwareReady = false
                 lightOpened = false
@@ -292,9 +305,53 @@ class AmbientRhythmService : Service() {
             )
             carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
             lightOpened = carHardwareReady
+            lastCarAmbient = null
+            lastCarRhythmActive = null
+            lastFrameWriteIssue = ""
+            lastCarStatePollMs = 0L
             attachVisualizer()
             writeRuntimeThrottled(nowMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
         }
+    }
+
+    private fun pollCarAmbientState() {
+        val current = C518AmbientClient.readCarAmbientState(applicationContext)
+        val change = AmbientRhythmPolicy.carAmbientChange(lastCarAmbient, current)
+        if (change != null) {
+            lastCarAmbient = current
+            ToolboxDiagnostics.event(MODULE, "car_state", DiagnosticResult.SUCCESS, change)
+        }
+        val rhythmActive = current.rhythmSceneActive
+        val previous = lastCarRhythmActive
+        if (previous != null && previous != rhythmActive) {
+            ToolboxDiagnostics.event(
+                MODULE,
+                if (rhythmActive) "car_rhythm_resumed" else "car_rhythm_left",
+                DiagnosticResult.SUCCESS,
+                "was=$previous now=$rhythmActive scene=${current.sceneMode} light_opened=$lightOpened yield=${activeYield.name}"
+            )
+        }
+        lastCarRhythmActive = rhythmActive
+    }
+
+    private fun logFrameWriteIfChanged(result: C518AmbientClient.FrameWriteResult) {
+        val errorToken = result.error.orEmpty().take(40)
+            .filter { (it.isLetterOrDigit() && it.code < 128) || it == '_' }
+        val issue = when {
+            result.previewOnly -> "preview_only"
+            errorToken.isNotEmpty() -> "error=$errorToken"
+            !result.atomOk && result.propBrightRet != 0 -> "write_rejected"
+            else -> ""
+        }
+        if (issue == lastFrameWriteIssue) return
+        lastFrameWriteIssue = issue
+        val propRet = if (result.propBrightRet == Int.MIN_VALUE) "none" else result.propBrightRet.toString()
+        ToolboxDiagnostics.event(
+            MODULE,
+            "frame_write",
+            if (issue.isEmpty()) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "issue=${issue.ifEmpty { "ok" }} prop_ret=$propRet atom_ok=${result.atomOk} fallback=${result.atomFallbackBright}"
+        )
     }
 
     private fun fadeOutAndRestore(
@@ -476,6 +533,7 @@ class AmbientRhythmService : Service() {
         private const val NOTIFICATION_ID = 78
         private const val YIELD_POLL_MS = 500L
         private const val YIELD_IDLE_TICK_MS = 500L
+        private const val CAR_STATE_POLL_MS = 1_000L
         private const val VISUALIZER_RETRY_MS = 8_000L
         private const val RUNTIME_WRITE_INTERVAL_MS = 450L
 
