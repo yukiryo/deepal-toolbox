@@ -90,6 +90,10 @@ class QuickCarInstallPolicyTest {
             assertFalse(result.contains("password"))
             assertFalse(result.contains("SERIAL"))
             assertTrue(result.all { it.code in 32..126 })
+            val withCode = QuickCarInstallDiagnostics.formatDetail("failure",
+                errorType = "LocalAdbPackageRejectedException", failureCode = attack)
+            assertFalse(withCode.contains(attack))
+            assertFalse(withCode.contains("private"))
         }
         val safe = QuickCarInstallDiagnostics.formatDetail("scan", QuickInstallSource.HOME_CARD,
             DeviceRole.PHONE_OR_OTHER, "scan_progress", 2, 12, "SocketTimeoutException")
@@ -101,6 +105,12 @@ class QuickCarInstallPolicyTest {
         assertTrue(safe.contains("SocketTimeoutException"))
         val negative = QuickCarInstallDiagnostics.formatDetail("scan", count = -2, elapsedMs = -1)
         assertFalse(negative.contains("-"))
+
+        val rejected = QuickCarInstallDiagnostics.formatDetail("failure",
+            source = QuickInstallSource.COMPANION_INSTALL,
+            errorType = "LocalAdbPackageRejectedException",
+            failureCode = "INSTALL_FAILED_INSUFFICIENT_STORAGE")
+        assertTrue(rejected.contains("failure_code=INSTALL_FAILED_INSUFFICIENT_STORAGE"))
     }
 
     @Test

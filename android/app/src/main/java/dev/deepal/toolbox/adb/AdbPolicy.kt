@@ -842,13 +842,26 @@ data class AdbDiagnosticRecord(
     val detail: String = ""
 ) {
     fun format(): String {
+        val base = "mode=${safeToken(mode)} count=${count.coerceAtLeast(0)} elapsed_ms=${elapsedMs.coerceAtLeast(0)} error_type=${safeToken(errorType)}"
+        val extra = safeDetail(detail)
+        return if (extra.isEmpty()) base else "$base $extra"
+    }
+
+    /** 不含 count 的附加信息，供上层在自己的计数后缀后追加，避免重复 count。 */
+    fun formatExtra(): String = buildList {
+        add("mode=${safeToken(mode)}")
+        add("elapsed_ms=${elapsedMs.coerceAtLeast(0)}")
+        val error = safeToken(errorType)
+        if (error.isNotEmpty()) add("error=$error")
+        val extra = safeDetail(detail)
+        if (extra.isNotEmpty()) add(extra)
+    }.joinToString(" ")
+
+    private companion object {
         fun safeToken(value: String) = value.take(60).filter { (it.isLetterOrDigit() && it.code < 128) || it == '_' }
         fun safeDetail(value: String) = value.take(240).filter {
             (it.isLetterOrDigit() && it.code < 128) || it == '_' || it == '=' || it == ' ' || it == '-' || it == ','
         }.trim()
-        val base = "mode=${safeToken(mode)} count=${count.coerceAtLeast(0)} elapsed_ms=${elapsedMs.coerceAtLeast(0)} error_type=${safeToken(errorType)}"
-        val extra = safeDetail(detail)
-        return if (extra.isEmpty()) base else "$base $extra"
     }
 }
 fun interface AdbDiagnosticSink { fun record(record: AdbDiagnosticRecord) }

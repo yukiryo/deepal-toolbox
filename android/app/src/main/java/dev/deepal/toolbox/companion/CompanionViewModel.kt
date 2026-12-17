@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.deepal.toolbox.adb.*
+import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import kotlinx.coroutines.*
@@ -170,21 +171,32 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun install(app: LocalInstalledApp) = runAction(CompanionAction.INSTALL, "正在安装到车机…", "车机安装完成") {
         val pieces = listOf(File(app.sourceDir)) + app.splitSourceDirs.map(::File)
-        installPieces(pieces)
+        installPieces(pieces, packageName = app.packageName)
     }
 
     fun installDocuments(uris: List<Uri>) = runAction(CompanionAction.INSTALL, "正在读取安装包…", "车机安装完成") {
         require(uris.isNotEmpty())
         withTemporaryDirectory { directory ->
             val pieces = uris.mapIndexed { index, uri -> copyDocument(uri, File(directory, "$index.apk")) }
-            installPieces(pieces)
+            installPieces(pieces, pickedFiles = true)
         }
     }
 
-    private suspend fun CompanionOperations.Operation.installPieces(pieces: List<File>) {
+    private suspend fun CompanionOperations.Operation.installPieces(
+        pieces: List<File>,
+        packageName: String = "",
+        pickedFiles: Boolean = false
+    ) {
         // 先取得实际 shell 授权；底层仅在真实密码提示后自动认证，不在认证前上传 APK。
         check(session.executeShell("true").exitCode == 0)
         currentCoroutineContext().ensureActive()
+        val totalBytes = pieces.sumOf { runCatching { it.length() }.getOrDefault(0L) }
+        ToolboxDiagnostics.event(
+            "companion_ui",
+            "install_target",
+            DiagnosticResult.SUCCESS,
+            CompanionDiagnostics.formatInstallTarget(packageName, pickedFiles, pieces.size, totalBytes)
+        )
         if (pieces.size == 1) {
             session.install(pieces.single()) { _, percent -> updateProgress(percent) }
         } else {
@@ -358,8 +370,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     throw cancelled
                 } catch (error: Throwable) {
                     val errorType = safeQuickErrorType(error)
-                    recordQuick("failure", DiagnosticResult.FAILURE, elapsedMs = quickElapsedMs(started), errorType = errorType)
-                    updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType))
+                    val failureCode = quickFailureCode(error)
+                    recordQuick("failure", DiagnosticResult.FAILURE, elapsedMs = quickElapsedMs(started),
+                        errorType = errorType, failureCode = failureCode)
+                    updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType, failureCode))
                 } finally {
                     currentVerification?.fill('\u0000')
                 }
@@ -410,8 +424,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 val errorType = safeQuickErrorType(error)
-                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType)
-                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType))
+                val failureCode = quickFailureCode(error)
+                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType, failureCode = failureCode)
+                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType, failureCode))
             }
         }
     }
@@ -427,8 +442,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 coordinator.continueWithSelectedEndpoint(endpoint)
             } catch (error: Throwable) {
                 val errorType = safeQuickErrorType(error)
-                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType)
-                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType))
+                val failureCode = quickFailureCode(error)
+                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType, failureCode = failureCode)
+                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType, failureCode))
             }
         }
     }
@@ -473,8 +489,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 coordinator.retryWithPassword(copy)
             } catch (error: Throwable) {
                 val errorType = safeQuickErrorType(error)
-                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType)
-                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType))
+                val failureCode = quickFailureCode(error)
+                recordQuick("failure", DiagnosticResult.FAILURE, errorType = errorType, failureCode = failureCode)
+                updateQuickStage(runToken, QuickCarInstallStage.Failed("", errorType, failureCode))
             } finally {
                 copy.fill('\u0000')
             }
@@ -609,7 +626,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         QuickCarInstallDiagnostics.formatDetail("failure", errorType = error.javaClass.simpleName)
             .substringAfter("error_type=", "Other")
 
-    private fun recordQuick(stage: String, result: DiagnosticResult, detail: String = "", elapsedMs: Long? = null, errorType: String = "") {
+    private fun quickFailureCode(error: Throwable): String = (error as? LocalAdbPackageRejectedException)
+        ?.failureCode?.let(LocalAdbPolicy::formatPackageFailureToken).orEmpty()
+
+    private fun recordQuick(stage: String, result: DiagnosticResult, detail: String = "", elapsedMs: Long? = null,
+        errorType: String = "", failureCode: String = "") {
         runCatching {
             ToolboxDiagnostics.event(
                 "quick_car_install",
@@ -620,7 +641,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     source = QuickInstallSource.COMPANION_INSTALL,
                     detailCode = detail,
                     elapsedMs = elapsedMs,
-                    errorType = errorType
+                    errorType = errorType,
+                    failureCode = failureCode
                 )
             )
         }
@@ -651,7 +673,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     CompanionAction.SCAN -> SCAN_HELP
                     else -> ""
                 }
-                val message = connectionFailure?.message ?: failureMessage(action)
+                val message = connectionFailure?.message
+                    ?: (if (action == CompanionAction.INSTALL) CompanionUiPolicy.installFailureMessage(error) else null)
+                    ?: failureMessage(action)
                 publish { mutableState.update { it.copy(message = message, connectionHint = hint) } }
             } finally {
                 publish { mutableState.update { it.copy(action = null, progress = null) } }
@@ -754,19 +778,31 @@ internal class CompanionDiagnostics(
         if (record.stage == "discovery") {
             emit("adb", record.stage, result, record.format(), null)
         } else {
-            invoke(CompanionAction.TRANSPORT, result, record.count)
+            invoke(CompanionAction.TRANSPORT, result, record.count, extra = record.formatExtra())
         }
     }
 
     fun success(action: CompanionAction, state: CompanionState) =
         invoke(action, DiagnosticResult.SUCCESS, state.candidates.size.takeIf { action == CompanionAction.SCAN })
 
-    operator fun invoke(action: CompanionAction, result: DiagnosticResult, count: Int? = null, error: Throwable? = null): CompanionUiPolicy.ConnectionFailure? {
+    operator fun invoke(action: CompanionAction, result: DiagnosticResult, count: Int? = null, error: Throwable? = null,
+        extra: String = ""): CompanionUiPolicy.ConnectionFailure? {
         val failure = if (action == CompanionAction.CONNECT && error != null && error !is CancellationException)
             CompanionUiPolicy.connectionFailure(error) else null
         val suffix = failure?.let { " reason=${it.reason}" } ?: count?.let { " count=${it.coerceAtLeast(0)}" }.orEmpty()
-        emit("companion_ui", action.name.lowercase(), result, "action=${action.name}$suffix", error)
+        val tail = if (extra.isBlank()) "" else " $extra"
+        val codeSuffix = (error as? LocalAdbPackageRejectedException)?.failureCode
+            ?.let(LocalAdbPolicy::formatPackageFailureToken)?.takeIf { it.isNotEmpty() }
+            ?.let { " failure_code=$it" }.orEmpty()
+        emit("companion_ui", action.name.lowercase(), result, "action=${action.name}$suffix$tail$codeSuffix", error)
         return failure
+    }
+
+    companion object {
+        /** 只记录安装对象来源、包名摘要与大小/分片数，不落盘包名、文件名或路径。 */
+        fun formatInstallTarget(packageName: String, pickedFiles: Boolean, pieces: Int, totalBytes: Long): String =
+            "source=${if (pickedFiles) "picked_files" else "local_app"} app=${DiagnosticRedactor.digest(packageName.trim())} " +
+                "pieces=${pieces.coerceAtLeast(1)} size_bytes=${totalBytes.coerceAtLeast(0L)}"
     }
 }
 

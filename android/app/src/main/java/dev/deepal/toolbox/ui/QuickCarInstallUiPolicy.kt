@@ -1,5 +1,6 @@
 package dev.deepal.toolbox.ui
 
+import dev.deepal.toolbox.adb.LocalAdbPolicy
 import dev.deepal.toolbox.adb.QuickCarInstallStage
 
 enum class QuickCarProgressMode { HIDDEN, INDETERMINATE, DETERMINATE }
@@ -104,7 +105,9 @@ object QuickCarInstallUiPolicy {
             when (stage.errorType) {
                 "SocketTimeoutException", "TimeoutException" -> "等待车机响应超时，请确认车机屏幕上的调试授权后重试。"
                 "IOException", "SocketException" -> "与车机的连接中断，请检查网络后重试。"
-                "LocalAdbPackageRejectedException" -> "车机未接受安装，请检查已装版本、签名和剩余空间后重试。"
+                "LocalAdbPackageRejectedException" -> LocalAdbPolicy.describePackageFailureForUser(stage.failureCode)
+                    ?.let { "车机未接受安装：$it" }
+                    ?: "车机未接受安装，请检查已装版本、签名和剩余空间后重试。"
                 else -> "安装未完成，请检查网络、完整工具箱安装包和车机状态后重试。"
             }, busy = false, progressMode = QuickCarProgressMode.HIDDEN, retryLabel = "重新一键推送"
         )

@@ -49,22 +49,32 @@ object DiagnosticRedactor {
     private val packageFile = Regex("(?i)\\S+\\.(apk|zip|jar|dex|p12|jks|keystore|key|pem)\\b")
     // 应用包名属于设备上的使用痕迹：只在「包= / 来源= / 跳转目标=」这类字段后脱敏，避免误伤 err=java.lang.XxxException 等诊断信息。
     private val packageName = Regex("(?i)(包|来源[^=\\s]*|跳转目标)=([a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]+)+)")
+    // Android 标准安装错误码是固定诊断标识，不是密钥；先占位保护，避免被 40+ 字符长串规则误隐藏。
+    private val installFailureCode = Regex("\\bINSTALL_[A-Z0-9_]+\\b")
 
-    fun redact(value: String): String = value
-        .let { credential.replace(it, "$1=[已隐藏]") }
-        .let { githubPat.replace(it, "[已隐藏]") }
-        .let { bearerHeader.replace(it, "Bearer [已隐藏]") }
-        .let { longSecret.replace(it, "[已隐藏]") }
-        .let { serial.replace(it, "$1=[已隐藏]") }
-        .let { privatePath.replace(it, "[私有路径]") }
-        .let { uriValue.replace(it, "[地址]") }
-        .let { verificationValue.replace(it, "$1=[已隐藏]") }
-        .let { packageFile.replace(it, "[文件名]") }
-        .let { packageName.replace(it, "$1=[应用]") }
-        .lineSequence()
-        .map { if (it.length > 512) it.take(512) + "…" else it }
-        .joinToString("\n")
-        .take(4096)
+    fun redact(value: String): String {
+        val safeCodes = ArrayList<String>()
+        val protected = installFailureCode.replace(value) { match ->
+            safeCodes.add(match.value)
+            "\u0000${safeCodes.size - 1}\u0000"
+        }
+        var output = protected
+            .let { credential.replace(it, "$1=[已隐藏]") }
+            .let { githubPat.replace(it, "[已隐藏]") }
+            .let { bearerHeader.replace(it, "Bearer [已隐藏]") }
+            .let { longSecret.replace(it, "[已隐藏]") }
+            .let { serial.replace(it, "$1=[已隐藏]") }
+            .let { privatePath.replace(it, "[私有路径]") }
+            .let { uriValue.replace(it, "[地址]") }
+            .let { verificationValue.replace(it, "$1=[已隐藏]") }
+            .let { packageFile.replace(it, "[文件名]") }
+            .let { packageName.replace(it, "$1=[应用]") }
+            .lineSequence()
+            .map { if (it.length > 512) it.take(512) + "…" else it }
+            .joinToString("\n")
+        safeCodes.forEachIndexed { index, code -> output = output.replace("\u0000$index\u0000", code) }
+        return output.take(4096)
+    }
 
     /** 把包名等标识折叠成稳定短摘要：既能在诊断里关联同一条目，又不暴露原值。 */
     fun digest(value: String): String {

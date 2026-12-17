@@ -107,6 +107,21 @@ class QuickCarInstallUiPolicyTest {
         }
     }
 
+    @Test fun rejectedPackageShowsStandardFailureReasonAndKeepsUnknownCodesGeneric() {
+        val rejected = QuickCarInstallUiPolicy.resolve(QuickCarInstallStage.Failed(
+            "", "LocalAdbPackageRejectedException", "INSTALL_FAILED_UPDATE_INCOMPATIBLE"))
+        assertFalse(rejected.busy)
+        assertTrue(rejected.message.contains("车机未接受安装"))
+        assertTrue(rejected.message.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"))
+        assertFalse(rejected.message.contains("检查已装版本、签名和剩余空间"))
+
+        val generic = QuickCarInstallUiPolicy.resolve(QuickCarInstallStage.Failed(
+            "", "LocalAdbPackageRejectedException", "/data/private password=do-not-display"))
+        assertEquals("车机未接受安装，请检查已装版本、签名和剩余空间后重试。", generic.message)
+        assertFalse(generic.message.contains("/data/"))
+        assertFalse(generic.message.contains("do-not-display"))
+    }
+
     @Test fun quickBadgeExplainsEveryStageWithoutLeakingStageDetails() {
         val states = listOf(
             null to "准备中",

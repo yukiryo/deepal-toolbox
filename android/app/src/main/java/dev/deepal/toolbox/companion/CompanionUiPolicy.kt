@@ -147,6 +147,14 @@ object CompanionUiPolicy {
         return if (causes.any { it is IOException || it is TimeoutException }) ConnectionFailure.INTERRUPTED else ConnectionFailure.UNKNOWN
     }
 
+    /** 安装被车机拒绝时给出标准 INSTALL_* 对应的具体原因；非标准码返回 null 由调用方回落通用提示。 */
+    fun installFailureMessage(error: Throwable): String? {
+        val rejected = generateSequence(error) { it.cause }
+            .filterIsInstance<LocalAdbPackageRejectedException>().firstOrNull() ?: return null
+        val reason = LocalAdbPolicy.describePackageFailureForUser(rejected.failureCode) ?: return null
+        return "安装失败：$reason"
+    }
+
     fun localApps(apps: List<LocalInstalledApp>, query: String, includeSystem: Boolean): List<LocalInstalledApp> {
         val key = query.trim()
         return apps.asSequence().filter { includeSystem || !it.isSystem }

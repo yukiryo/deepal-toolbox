@@ -519,6 +519,7 @@ class L06AdbClientProtocolTest {
         val installCommands = CopyOnWriteArrayList<String>()
         val companionCommands = CopyOnWriteArrayList<String>()
         var companionResponse: ((String) -> Pair<Int, String>)? = null
+        @Volatile var installResponse: String = "Success\r\n"
         val remoteFiles = ConcurrentHashMap<String, ByteArray>()
         @Volatile var lastSendPath = ""
         @Volatile var closeNextShellCommand = false
@@ -720,7 +721,7 @@ class L06AdbClientProtocolTest {
                             relaunchEntered.countDown()
                             if (blockOnRelaunch) check(releaseRelaunch.await(5, TimeUnit.SECONDS))
                         }
-                        "Success\r\n"
+                        installResponse
                     }
                     command.startsWith("rm -f") -> { events += "cleanup"; "" }
                     else -> { events += "proof"; "" }

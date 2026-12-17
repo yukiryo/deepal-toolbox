@@ -99,6 +99,18 @@ class DiagnosticsTest {
     }
 
     @Test
+    fun keepsStandardInstallFailureCodesVisibleWhileStillRedactingLongSecrets() {
+        val output = DiagnosticRedactor.redact(
+            "failure_code=INSTALL_FAILED_SHARED_USER_INCOMPATIBLE other=INSTALL_FAILED_UPDATE_INCOMPATIBLE " +
+                "secret=" + "A".repeat(48)
+        )
+        assertTrue(output.contains("failure_code=INSTALL_FAILED_SHARED_USER_INCOMPATIBLE"))
+        assertTrue(output.contains("other=INSTALL_FAILED_UPDATE_INCOMPATIBLE"))
+        assertFalse(output.contains("A".repeat(48)))
+        assertTrue(output.contains("[已隐藏]"))
+    }
+
+    @Test
     fun redactsNamedAuthenticationValuesWithoutMaskingUnrelatedIdentifiers() {
         val output = DiagnosticRedactor.redact(
             "verification=alpha123 pairing_code=123456 shell_password=secret sample_device_123 remains"

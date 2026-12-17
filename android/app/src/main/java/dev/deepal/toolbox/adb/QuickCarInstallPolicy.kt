@@ -70,6 +70,7 @@ object QuickCarInstallDiagnostics {
     private val errors = setOf("IllegalStateException", "IllegalArgumentException", "SecurityException", "IOException",
         "SocketException", "SocketTimeoutException", "TimeoutException", "InterruptedException", "CancellationException",
         "AdbVerificationRequiredException", "AdbVerificationRejectedException", "LocalAdbPackageRejectedException")
+    private val failureCodeRegex = Regex("^INSTALL_[A-Z0-9_]+$")
 
     fun formatDetail(
         stage: String,
@@ -78,7 +79,8 @@ object QuickCarInstallDiagnostics {
         detailCode: String = "",
         count: Int? = null,
         elapsedMs: Long? = null,
-        errorType: String = ""
+        errorType: String = "",
+        failureCode: String = ""
     ): String = buildList {
         // 拒绝整个未知值，不能把路径或凭据去掉标点后拼成可泄露的 token。
         add("stage=${stage.takeIf { it in stages } ?: "unknown"}")
@@ -88,5 +90,6 @@ object QuickCarInstallDiagnostics {
         count?.let { add("count=${it.coerceAtLeast(0)}") }
         elapsedMs?.let { add("elapsed_ms=${it.coerceAtLeast(0)}") }
         if (errorType.isNotEmpty()) add("error_type=${errorType.takeIf { it in errors } ?: "Other"}")
+        if (failureCode.isNotEmpty()) add("failure_code=${failureCode.takeIf { failureCodeRegex.matches(it) } ?: "Other"}")
     }.joinToString(" ")
 }

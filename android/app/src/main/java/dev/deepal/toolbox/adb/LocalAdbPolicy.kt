@@ -51,6 +51,7 @@ object LocalAdbPolicy {
 
     private val validComponentRegex = Regex("^[A-Za-z0-9._]+/[A-Za-z0-9._$]+$")
     private val installCodeRegex = Regex("\\bINSTALL_[A-Z0-9_]+\\b")
+    private val installCodeExactRegex = Regex("^INSTALL_[A-Z0-9_]+$")
 
     fun normalizePort(raw: String): Int? {
         val trimmed = raw.trim()
@@ -198,6 +199,18 @@ object LocalAdbPolicy {
                 "设备拒绝安装此 APK"
         }
     }
+
+    /** 仅用于诊断日志的失败码 token：优先提取标准 INSTALL_* 码，只保留 ASCII 字母数字与下划线。 */
+    fun formatPackageFailureToken(code: String): String {
+        val trimmed = code.trim()
+        if (trimmed.isEmpty()) return ""
+        val token = installCodeRegex.find(trimmed)?.value ?: trimmed
+        return token.take(64).filter { (it.isLetterOrDigit() && it.code < 128) || it == '_' }
+    }
+
+    /** 界面可展示的拒绝原因：只接受标准 INSTALL_* 码，其余交给调用方回落通用提示。 */
+    fun describePackageFailureForUser(code: String): String? =
+        code.trim().takeIf { installCodeExactRegex.matches(it) }?.let(::describePackageFailure)
 
     fun channelLabel(kindLabel: String?): String = when (kindLabel) {
         "ipv6_loopback" -> "本机 IPv6 回环"

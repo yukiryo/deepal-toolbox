@@ -68,7 +68,7 @@ sealed interface QuickCarInstallStage {
     data class Succeeded(val endpoint: AdbEndpoint, val relaunchComponent: String) : QuickCarInstallStage
     data class MissingNetwork(val message: String) : QuickCarInstallStage
     data class NoDeviceFound(val message: String) : QuickCarInstallStage
-    data class Failed(val message: String, val errorType: String) : QuickCarInstallStage
+    data class Failed(val message: String, val errorType: String, val failureCode: String = "") : QuickCarInstallStage
     data class Cancelled(val message: String) : QuickCarInstallStage
 }
 
@@ -210,8 +210,9 @@ class QuickCarInstallCoordinator(
             }
         } catch (error: Throwable) {
             if (!run.cancelled) {
-                record(run, "failure", DiagnosticResult.FAILURE, errorType = error.javaClass.simpleName)
-                terminal = QuickCarInstallStage.Failed(failureMessage(error), safeErrorType(error))
+                val code = packageFailureCode(error)
+                record(run, "failure", DiagnosticResult.FAILURE, errorType = error.javaClass.simpleName, failureCode = code)
+                terminal = QuickCarInstallStage.Failed(failureMessage(error), safeErrorType(error), code)
             }
         } finally {
             Thread.interrupted()
@@ -307,10 +308,11 @@ class QuickCarInstallCoordinator(
     }
 
     private fun record(run: Run, stage: String, result: DiagnosticResult, detail: String = "", count: Int? = null,
-        errorType: String = "") {
+        errorType: String = "", failureCode: String = "") {
         runCatching { diagnostic(stage, result, QuickCarInstallDiagnostics.formatDetail(stage, source,
             detailCode = detail, count = count,
-            elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - run.started), errorType = errorType)) }
+            elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - run.started), errorType = errorType,
+            failureCode = failureCode)) }
     }
 
     private fun candidateList(decision: QuickCarCandidateDecision): List<AdbEndpoint> = when (decision) {
@@ -322,10 +324,15 @@ class QuickCarInstallCoordinator(
     private fun safeErrorType(error: Throwable): String = QuickCarInstallDiagnostics.formatDetail("failure",
         errorType = error.javaClass.simpleName).substringAfter("error_type=", "Other")
 
+    private fun packageFailureCode(error: Throwable): String = (error as? LocalAdbPackageRejectedException)
+        ?.failureCode?.let(LocalAdbPolicy::formatPackageFailureToken).orEmpty()
+
     private fun failureMessage(error: Throwable): String = when (error) {
         is java.net.SocketTimeoutException -> "等待车机响应超时，请确认车机上的调试授权后重试。"
         is java.io.IOException -> "与车机的连接中断，请检查网络后重试。"
-        is LocalAdbPackageRejectedException -> "车机未接受安装，请检查已装版本、签名和剩余空间后重试。"
+        is LocalAdbPackageRejectedException ->
+            LocalAdbPolicy.describePackageFailureForUser(error.failureCode)?.let { "车机未接受安装：$it" }
+                ?: "车机未接受安装，请检查已装版本、签名和剩余空间后重试。"
         else -> "安装未完成，请检查完整安装包、网络和车机调试状态后重试。"
     }
 }

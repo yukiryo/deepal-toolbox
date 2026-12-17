@@ -633,6 +633,45 @@ class CompanionUiPolicyTest {
         assertFalse(vm.contains("getCompleted()"))
     }
 
+    @Test fun installRejectionSurfacesStandardReasonAndKeepsUnknownCodesGeneric() {
+        assertEquals(
+            "安装失败：安装包签名或共享权限与已安装版本冲突（INSTALL_FAILED_UPDATE_INCOMPATIBLE）",
+            CompanionUiPolicy.installFailureMessage(
+                LocalAdbPackageRejectedException("rejected", "INSTALL_FAILED_UPDATE_INCOMPATIBLE"))
+        )
+        assertEquals(
+            "安装失败：设备存储空间不足，无法完成安装（INSTALL_FAILED_INSUFFICIENT_STORAGE）",
+            CompanionUiPolicy.installFailureMessage(
+                RuntimeException("wrap", LocalAdbPackageRejectedException("rejected", "INSTALL_FAILED_INSUFFICIENT_STORAGE")))
+        )
+        assertNull(CompanionUiPolicy.installFailureMessage(
+            LocalAdbPackageRejectedException("rejected", "Failure [CUSTOM_OEM_BLOCK]")))
+        assertNull(CompanionUiPolicy.installFailureMessage(IllegalStateException("未返回 Success 安装标记。")))
+    }
+
+    @Test fun installDiagnosticsRecordFailureCodeAndInstallTargetWithoutLeakingPrivateValues() {
+        record.record(AdbDiagnosticRecord("install", "failure", "l06_compatible", 0, 13929,
+            "LocalAdbPackageRejectedException", "failure_code=INSTALL_FAILED_INVALID_APK"))
+        record(CompanionAction.INSTALL, DiagnosticResult.FAILURE,
+            error = LocalAdbPackageRejectedException("rejected", "INSTALL_FAILED_INVALID_APK"))
+        val local = CompanionDiagnostics.formatInstallTarget(
+            "dev.deepal.toolbox", pickedFiles = false, pieces = 1, totalBytes = 2048L)
+        assertTrue(local.contains("source=local_app"))
+        assertTrue(local.contains("pieces=1 size_bytes=2048"))
+        assertFalse(local.contains("dev.deepal.toolbox"))
+        val picked = CompanionDiagnostics.formatInstallTarget(
+            "/data/private/x.apk", pickedFiles = true, pieces = 2, totalBytes = 10L)
+        assertTrue(picked.contains("source=picked_files"))
+        assertFalse(picked.contains("/data/"))
+        assertFalse(picked.contains("private"))
+        val report = ToolboxDiagnostics.readReportContent(temporary.root, "header\n")
+        val details = report.trim().lines().drop(1).map { org.json.JSONObject(it).getString("detail") }
+        assertTrue(details.contains(
+            "action=TRANSPORT count=0 mode=l06_compatible elapsed_ms=13929 error=LocalAdbPackageRejectedException failure_code=INSTALL_FAILED_INVALID_APK"))
+        assertTrue(details.contains("action=INSTALL failure_code=INSTALL_FAILED_INVALID_APK"))
+        assertFalse(report.contains("dev.deepal.toolbox"))
+    }
+
     private fun blockAfter(source: String, marker: String): String {
         val start = source.indexOf(marker).also { assertTrue("未找到 $marker", it >= 0) } + marker.length
         var depth = 1

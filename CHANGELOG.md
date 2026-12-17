@@ -18,6 +18,13 @@
 
 ### 安全
 
+## [2.1.1] - 2026-12-17
+
+### 修复
+
+- 手机伴侣安装应用到车机被车机拒绝时，界面直接显示车机返回的具体原因（如安装包签名冲突、版本降级、存储空间不足、系统限制或安装包校验失败），不再只显示通用提示。
+- 手机伴侣与「一键安装工具箱到车机」的脱敏诊断日志新增 `failure_code`（标准 `INSTALL_*` 错误码），并记录安装对象来源、包名摘要、APK 数量与大小，便于导出日志后定位安装被拒原因；导出时不再误隐藏标准安装错误码。
+
 ## [2.1.0] - 2026-12-17
 
 ### 新增
@@ -595,7 +602,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.0...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.1...Kotlin
+[2.1.1]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.7...v2.1.0
 [2.0.7]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.6...v2.0.7
 [2.0.6]: https://github.com/yukiryo/deepal-toolbox/compare/v2.0.5...v2.0.6

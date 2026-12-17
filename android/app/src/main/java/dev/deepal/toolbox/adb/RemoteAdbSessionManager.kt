@@ -180,13 +180,29 @@ class RemoteAdbSessionManager(
                         if (total == null || total == 0L) 0 else ((sent * 100) / total).toInt().coerceIn(0, 100)) }, isCancelled) }
                 check(!isCancelled()) { "安装已取消。" }
                 val written = installer.executeShell(MultiApkInstallPolicy.writeCommand(sessionId, remotes[index], index, file.length()))
-                check(written.exitCode == 0) { "车机未能写入第 ${index + 1} 个 APK 分片。" }
+                if (written.exitCode != 0) {
+                    val failureCode = LocalAdbPolicy.extractPackageFailureCode(written.stdout + "\n" + written.stderr)
+                    if (failureCode != null) {
+                        throw LocalAdbPackageRejectedException(
+                            LocalAdbPolicy.describePackageFailure(failureCode),
+                            failureCode
+                        )
+                    }
+                    throw IllegalStateException("车机未能写入第 ${index + 1} 个 APK 分片。")
+                }
                 progress("write", index, files.size, ((index + 1) * 100 / files.size))
             }
             check(!isCancelled()) { "安装已取消。" }
             val committed = installer.executeShell(MultiApkInstallPolicy.commitCommand(sessionId), 180_000)
-            check(committed.exitCode == 0 && committed.stdout.contains("Success", true)) {
-                "车机未能完成安装，请检查安装包、签名和剩余空间。"
+            if (!(committed.exitCode == 0 && committed.stdout.contains("Success", true))) {
+                val failureCode = LocalAdbPolicy.extractPackageFailureCode(committed.stdout + "\n" + committed.stderr)
+                if (failureCode != null) {
+                    throw LocalAdbPackageRejectedException(
+                        LocalAdbPolicy.describePackageFailure(failureCode),
+                        failureCode
+                    )
+                }
+                throw IllegalStateException("车机未能完成安装，请检查安装包、签名和剩余空间。")
             }
             progress("commit", files.size, files.size, 100)
             "Success"
@@ -316,8 +332,15 @@ class RemoteAdbSessionManager(
     private fun elapsedDetail(started: Long): String = "elapsed_ms=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)}"
 
     private fun record(stage: String, result: DiagnosticResult, detail: String = "", error: Throwable? = null) {
-        runCatching { diagnostic(stage, result,
-            "phase=${current.phase.name.lowercase()} mode=${current.mode?.name?.lowercase().orEmpty()} $detail".trim(), error) }
+        val failureCode = (error as? LocalAdbPackageRejectedException)
+            ?.failureCode?.let(LocalAdbPolicy::formatPackageFailureToken).orEmpty()
+        val text = listOf(
+            "phase=${current.phase.name.lowercase()}",
+            "mode=${current.mode?.name?.lowercase().orEmpty()}",
+            detail,
+            if (failureCode.isNotEmpty()) "failure_code=$failureCode" else ""
+        ).filter { it.isNotBlank() }.joinToString(" ")
+        runCatching { diagnostic(stage, result, text, error) }
     }
 
     override fun close() { disconnectSession(close = true); installer.close() }

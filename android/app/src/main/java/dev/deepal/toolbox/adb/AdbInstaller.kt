@@ -421,12 +421,13 @@ class AdbInstaller private constructor(
             diagnostic.record(AdbDiagnosticRecord("install", "success", requestedMode.name.lowercase(), 1, elapsed(started)))
             return output
         } catch (error: Throwable) {
-            val detail = if (error is LocalAdbPackageRejectedException) {
-                "${error.javaClass.simpleName}:${error.failureCode}"
-            } else {
-                error.javaClass.simpleName
-            }
-            diagnostic.record(AdbDiagnosticRecord("install", "failure", requestedMode.name.lowercase(), 0, elapsed(started), detail))
+            val failureCode = (error as? LocalAdbPackageRejectedException)
+                ?.failureCode?.let(LocalAdbPolicy::formatPackageFailureToken).orEmpty()
+            val detail = if (failureCode.isNotEmpty()) "failure_code=$failureCode" else ""
+            diagnostic.record(AdbDiagnosticRecord(
+                "install", "failure", requestedMode.name.lowercase(), 0, elapsed(started),
+                error.javaClass.simpleName, detail
+            ))
             val failedEndpoint = endpoint
             if (failedEndpoint != null && sessionIsCurrent(sessionId, failedEndpoint, requestedMode)) {
                 val keepPasswordSession = autoSubmitDefaultOnPrompt && error is AdbVerificationRejectedException

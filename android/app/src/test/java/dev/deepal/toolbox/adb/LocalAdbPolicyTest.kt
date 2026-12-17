@@ -120,6 +120,16 @@ class LocalAdbPolicyTest {
         assertEquals("CUSTOM_OEM_BLOCK", LocalAdbPolicy.extractPackageFailureCode(genericFailure))
         assertTrue(LocalAdbPolicy.describePackageFailure("CUSTOM_OEM_BLOCK").contains("CUSTOM_OEM_BLOCK"))
         assertNull(LocalAdbPolicy.extractPackageFailureCode("Success"))
+
+        assertEquals("INSTALL_FAILED_UPDATE_INCOMPATIBLE",
+            LocalAdbPolicy.formatPackageFailureToken("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures]"))
+        assertEquals("INSTALL_FAILED_INVALID_APK", LocalAdbPolicy.formatPackageFailureToken("INSTALL_FAILED_INVALID_APK"))
+        assertEquals("", LocalAdbPolicy.formatPackageFailureToken("  "))
+        assertFalse(LocalAdbPolicy.formatPackageFailureToken("D:\\private\\x y").contains("\\"))
+        assertTrue(LocalAdbPolicy.formatPackageFailureToken("A".repeat(100)).length <= 64)
+        assertTrue(LocalAdbPolicy.describePackageFailureForUser("INSTALL_FAILED_UPDATE_INCOMPATIBLE")!!.contains("签名"))
+        assertNull(LocalAdbPolicy.describePackageFailureForUser("CUSTOM_OEM_BLOCK"))
+        assertNull(LocalAdbPolicy.describePackageFailureForUser("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]"))
     }
 
     @Test

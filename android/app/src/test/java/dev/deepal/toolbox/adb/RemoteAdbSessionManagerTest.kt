@@ -434,6 +434,60 @@ class RemoteAdbSessionManagerTest {
         }
     }
 
+    @Test fun rejectedInstallRecordsFailureCodeAndKeepsPackageTextOutOfTheReport() {
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { device ->
+            device.installResponse = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package signatures do not match]\r\n"
+            fixture(device).use { fixture ->
+                fixture.manager.connect(car)
+                val apk = temporary.newFile("toolbox.apk").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+                try {
+                    fixture.manager.install(
+                        apk = apk,
+                        verification = null,
+                        autoSubmitDefaultOnPrompt = true,
+                        relaunchComponent = "dev.deepal.toolbox/dev.deepal.toolbox.MainActivity"
+                    ) { _, _ -> }
+                    fail("被车机拒绝的安装却返回成功")
+                } catch (error: LocalAdbPackageRejectedException) {
+                    assertEquals("INSTALL_FAILED_UPDATE_INCOMPATIBLE", error.failureCode)
+                    assertTrue(error.message.orEmpty().contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"))
+                }
+                val report = ToolboxDiagnostics.readReportContent(fixture.diagnosticDirectory,
+                    ToolboxDiagnostics.formatReportHeader("test", 1, "15", 35, "test", "test"))
+                assertTrue(report.contains("failure_code=INSTALL_FAILED_UPDATE_INCOMPATIBLE"))
+                assertFalse(report.contains("Package signatures"))
+                assertFalse(report.contains("toolbox.apk"))
+                assertTrue(fixture.manager.snapshot.connected)
+            }
+        }
+    }
+
+    @Test fun splitCommitRejectionCarriesFailureCodeAndAbandonsTheSession() {
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true).use { device ->
+            device.companionResponse = { command -> 0 to when {
+                command.contains("pm install-create") -> "Success: created install session [42]\n"
+                command.contains("pm install-write") -> "Success\n"
+                command.contains("pm install-commit") -> "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n"
+                else -> ""
+            } }
+            fixture(device).use { fixture ->
+                fixture.manager.connect(car)
+                val pieces = listOf(temporary.newFile("base.apk"), temporary.newFile("split.apk"))
+                    .onEach { it.writeBytes(byteArrayOf(1, 2, 3)) }
+                try {
+                    fixture.manager.installSplitApks(pieces)
+                    fail("分片提交被拒却返回成功")
+                } catch (error: LocalAdbPackageRejectedException) {
+                    assertEquals("INSTALL_FAILED_VERSION_DOWNGRADE", error.failureCode)
+                }
+                assertTrue(device.companionCommands.any { it.contains("pm install-abandon 42") })
+                val report = ToolboxDiagnostics.readReportContent(fixture.diagnosticDirectory,
+                    ToolboxDiagnostics.formatReportHeader("test", 1, "15", 35, "test", "test"))
+                assertTrue(report.contains("failure_code=INSTALL_FAILED_VERSION_DOWNGRADE"))
+            }
+        }
+    }
+
     private fun assertRejectedPromptly(action: () -> Unit) {
         val failure = AtomicReference<Throwable?>()
         val done = CountDownLatch(1)
