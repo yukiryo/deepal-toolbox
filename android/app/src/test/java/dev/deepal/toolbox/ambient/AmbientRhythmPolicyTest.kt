@@ -1,5 +1,6 @@
 package dev.deepal.toolbox.ambient
 
+import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -50,23 +51,107 @@ class AmbientRhythmPolicyTest {
     fun carAmbientSnapshotSummarizesNumericStateAndOnlyReportsChanges() {
         val initial = AmbientRhythmPolicy.CarAmbientSnapshot(
             sceneMode = 2, alModeReq = 0, normalBright = 101,
-            rhythmCtl = 1, lightModeCtl = -1, colorbarCtl = 9, brightnessCtl = 101
+            rhythmCtl = 1, lightModeCtl = -1, colorbarCtl = 9, brightnessCtl = 101,
+            sceneModeAct = 2, atmoLightOn = 1,
+            zone0Bright = 101, zone1Bright = 101, zone2Bright = 101,
+            atmoLampMode = 1, alModeMusic = 1, rhythmMode = 0,
+            atomAlive = true, propAlive = true, propConnected = true
         )
         assertTrue(initial.rhythmSceneActive)
         val summary = initial.summary()
+        assertEquals(summary, DiagnosticRedactor.redact(summary))
         assertTrue(summary.contains("scene=2"))
+        assertTrue(summary.contains("scene_act=2"))
+        assertTrue(summary.contains("light_on=1"))
+        assertTrue(summary.contains("z_bright=101/101/101"))
+        assertTrue(summary.contains("lamp_mode=1"))
         assertTrue(summary.contains("al_mode=0"))
+        assertTrue(summary.contains("al_music=1"))
         assertTrue(summary.contains("normal_bright=101"))
         assertTrue(summary.contains("rhythm_ctl=1"))
+        assertTrue(summary.contains("rhythm_mode=0"))
         assertTrue(summary.contains("light_mode=-1"))
         assertTrue(summary.contains("colorbar=9"))
         assertTrue(summary.contains("brightness=101"))
+        assertTrue(summary.contains("atom=true"))
+        assertTrue(summary.contains("prop=true/true"))
 
         assertNull(AmbientRhythmPolicy.carAmbientChange(initial, initial.copy()))
-        val off = initial.copy(sceneMode = 1, alModeReq = 1)
-        assertFalse(off.rhythmSceneActive)
-        assertEquals(off.summary(), AmbientRhythmPolicy.carAmbientChange(initial, off))
+        val offByMainSwitch = initial.copy(sceneMode = 1, sceneModeAct = 1, zone0Bright = 1, zone1Bright = 1, zone2Bright = 1)
+        assertFalse(offByMainSwitch.rhythmSceneActive)
+        assertEquals(offByMainSwitch.summary(), AmbientRhythmPolicy.carAmbientChange(initial, offByMainSwitch))
         assertNotNull(AmbientRhythmPolicy.carAmbientChange(null, initial))
+    }
+
+    @Test
+    fun frameWriteClassificationDistinguishesAllStatusesWithoutRedactionLoss() {
+        val ok = AmbientRhythmPolicy.classifyFrameWrite(false, atomOk = true, atomFallbackBright = false, propBrightRet = 0, error = null)
+        assertEquals("ok", ok.signature)
+        assertFalse(ok.isFailure)
+        assertEquals(ok.detail, DiagnosticRedactor.redact(ok.detail))
+
+        val preview = AmbientRhythmPolicy.classifyFrameWrite(true, atomOk = false, atomFallbackBright = false, propBrightRet = Int.MIN_VALUE, error = null)
+        assertEquals("preview_only", preview.signature)
+        assertFalse(preview.isFailure)
+
+        val propOnlyReject = AmbientRhythmPolicy.classifyFrameWrite(false, atomOk = true, atomFallbackBright = true, propBrightRet = -1, error = null)
+        assertEquals("prop_ret=-1", propOnlyReject.signature)
+        assertTrue(propOnlyReject.isFailure)
+        assertEquals(propOnlyReject.detail, DiagnosticRedactor.redact(propOnlyReject.detail))
+
+        val atomOnlyFail = AmbientRhythmPolicy.classifyFrameWrite(false, atomOk = false, atomFallbackBright = false, propBrightRet = 0, error = null)
+        assertEquals("atom_failed", atomOnlyFail.signature)
+        assertTrue(atomOnlyFail.isFailure)
+
+        val bothReject = AmbientRhythmPolicy.classifyFrameWrite(false, atomOk = false, atomFallbackBright = true, propBrightRet = -203, error = null)
+        assertEquals("write_rejected", bothReject.signature)
+        assertTrue(bothReject.isFailure)
+
+        val fallbackOnly = AmbientRhythmPolicy.classifyFrameWrite(false, atomOk = true, atomFallbackBright = true, propBrightRet = 0, error = null)
+        assertEquals("atom_fallback", fallbackOnly.signature)
+        assertTrue(fallbackOnly.isFailure)
+
+        val err = AmbientRhythmPolicy.classifyFrameWrite(false, atomOk = false, atomFallbackBright = false, propBrightRet = Int.MIN_VALUE, error = "DeadObjectException:binder died")
+        assertEquals("error=DeadObjectException", err.signature)
+        assertTrue(err.isFailure)
+        assertEquals(err.detail, DiagnosticRedactor.redact(err.detail))
+    }
+
+    @Test
+    fun serviceLifecycleDecisionsPreventRapidToggleStopRace() {
+        assertEquals(
+            AmbientRhythmPolicy.StopFinalizeAction.COMPLETE_STOP,
+            AmbientRhythmPolicy.decideStopFinalize(stopGeneration = 5L, currentGeneration = 5L, enabledNow = false)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.StopFinalizeAction.ABORT_STALE_STOP,
+            AmbientRhythmPolicy.decideStopFinalize(stopGeneration = 5L, currentGeneration = 6L, enabledNow = true)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.StopFinalizeAction.ABORT_STALE_STOP,
+            AmbientRhythmPolicy.decideStopFinalize(stopGeneration = 5L, currentGeneration = 5L, enabledNow = true)
+        )
+
+        assertEquals(
+            AmbientRhythmPolicy.StartDispatchAction.START_NEW_SESSION,
+            AmbientRhythmPolicy.decideStartDispatch(workerReady = false, started = false, stopping = false, sessionActive = false, refreshOnly = false)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.StartDispatchAction.REINIT_ON_EXISTING_WORKER,
+            AmbientRhythmPolicy.decideStartDispatch(workerReady = true, started = true, stopping = true, sessionActive = false, refreshOnly = false)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.StartDispatchAction.REINIT_ON_EXISTING_WORKER,
+            AmbientRhythmPolicy.decideStartDispatch(workerReady = true, started = true, stopping = false, sessionActive = false, refreshOnly = false)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.StartDispatchAction.RELOAD_CONFIG_ONLY,
+            AmbientRhythmPolicy.decideStartDispatch(workerReady = true, started = true, stopping = false, sessionActive = true, refreshOnly = false)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.StartDispatchAction.RELOAD_CONFIG_ONLY,
+            AmbientRhythmPolicy.decideStartDispatch(workerReady = true, started = true, stopping = false, sessionActive = true, refreshOnly = true)
+        )
     }
 
     @Test

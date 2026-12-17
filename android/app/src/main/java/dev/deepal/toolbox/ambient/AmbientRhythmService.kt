@@ -10,6 +10,7 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import dev.deepal.toolbox.background.ServiceNotifications
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
@@ -54,6 +55,14 @@ class AmbientRhythmService : Service() {
     private var lastFrameWriteIssue = ""
     private var lastCarStatePollMs = 0L
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var sessionGeneration = 0L
+    @Volatile
+    private var stopPending = false
+    @Volatile
+    private var sessionActive = false
+
     override fun onCreate() {
         super.onCreate()
         ToolboxDiagnostics.initialize(applicationContext)
@@ -71,27 +80,52 @@ class AmbientRhythmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            val stopGen = ++sessionGeneration
+            stopPending = true
             AmbientRhythmSettings.writeEnabled(this, false)
             ToolboxDiagnostics.event(MODULE, "stop", DiagnosticResult.START, "收到停止氛围灯音乐律动请求")
             val handler = workerHandler
             if (handler != null && started) {
+                tickRunnable?.let(handler::removeCallbacks)
                 handler.post {
-                    fadeOutAndRestore("用户关闭律动")
-                    AmbientRhythmSettings.markStopped(applicationContext)
-                    shutdownWorker()
-                    stopSelf()
+                    fadeOutAndRestore("用户关闭律动", abortIf = { sessionGeneration != stopGen })
+                    mainHandler.post {
+                        val action = AmbientRhythmPolicy.decideStopFinalize(
+                            stopGeneration = stopGen,
+                            currentGeneration = sessionGeneration,
+                            enabledNow = AmbientRhythmSettings.enabled(applicationContext)
+                        )
+                        if (action == AmbientRhythmPolicy.StopFinalizeAction.ABORT_STALE_STOP) {
+                            ToolboxDiagnostics.event(
+                                MODULE,
+                                "stop_cancelled",
+                                DiagnosticResult.SUCCESS,
+                                "reason=restarted_during_stop"
+                            )
+                            return@post
+                        }
+                        stopPending = false
+                        sessionActive = false
+                        AmbientRhythmSettings.markStopped(applicationContext)
+                        shutdownWorker()
+                        stopSelf(startId)
+                    }
                 }
             } else {
+                stopPending = false
+                sessionActive = false
                 AmbientRhythmSettings.markStopped(applicationContext)
                 shutdownWorker()
-                stopSelf()
+                stopSelf(startId)
             }
             return START_NOT_STICKY
         }
 
         if (!AmbientRhythmSettings.enabled(this)) {
+            stopPending = false
+            sessionActive = false
             shutdownWorker()
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
@@ -99,22 +133,37 @@ class AmbientRhythmService : Service() {
             val message = "缺少音频节拍权限（录音权限），请先在「媒体增强」页允许后再开启。"
             AmbientRhythmSettings.writeError(this, message)
             ToolboxDiagnostics.event(MODULE, "permission", DiagnosticResult.FAILURE, message)
+            stopPending = false
+            sessionActive = false
             shutdownWorker()
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_REFRESH_CONFIG && started) {
+        val refreshOnly = intent?.action == ACTION_REFRESH_CONFIG
+        val dispatchAction = AmbientRhythmPolicy.decideStartDispatch(
+            workerReady = workerHandler != null && workerThread?.isAlive == true,
+            started = started,
+            stopping = stopPending,
+            sessionActive = sessionActive,
+            refreshOnly = refreshOnly
+        )
+        if (dispatchAction == AmbientRhythmPolicy.StartDispatchAction.RELOAD_CONFIG_ONLY) {
             workerHandler?.post { reloadConfigOnWorker() }
             return START_STICKY
         }
 
-        ensureStartedOnWorker()
+        val startGen = ++sessionGeneration
+        stopPending = false
+        ensureStartedOnWorker(startGen, dispatchAction)
         return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
+        stopPending = false
+        sessionActive = false
+        sessionGeneration++
         val handler = workerHandler
         if (handler != null && started) {
             val latch = java.util.concurrent.CountDownLatch(1)
@@ -138,9 +187,13 @@ class AmbientRhythmService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun ensureStartedOnWorker() {
-        if (started && workerHandler != null) {
-            workerHandler?.post { reloadConfigOnWorker() }
+    private fun ensureStartedOnWorker(
+        generation: Long,
+        dispatchAction: AmbientRhythmPolicy.StartDispatchAction
+    ) {
+        if (dispatchAction == AmbientRhythmPolicy.StartDispatchAction.REINIT_ON_EXISTING_WORKER && workerHandler != null) {
+            started = true
+            workerHandler?.post { initSessionOnWorker(generation) }
             return
         }
         val thread = HandlerThread("deepal-ambient-rhythm").also { it.start() }
@@ -148,10 +201,14 @@ class AmbientRhythmService : Service() {
         workerThread = thread
         workerHandler = handler
         started = true
-        handler.post { initSessionOnWorker() }
+        handler.post { initSessionOnWorker(generation) }
     }
 
-    private fun initSessionOnWorker() {
+    private fun initSessionOnWorker(generation: Long) {
+        if (generation != sessionGeneration || stopPending || !AmbientRhythmSettings.enabled(applicationContext)) {
+            return
+        }
+        sessionActive = true
         val state = AmbientRhythmSettings.state(applicationContext)
         takeOverQqMusic = state.takeOverQqMusic
         val snap = C518AmbientClient.readBaseline(applicationContext)
@@ -184,6 +241,7 @@ class AmbientRhythmService : Service() {
             activeYield = initialYield
             carHardwareReady = snap.atomAlive || snap.propAlive
             lightOpened = false
+            captureCarAmbientSnapshot("car_state_open_before", phase = "yield", forceLog = true, updateBaseline = false)
             writeRuntimeThrottled(nowMs, null, initialYield, force = true)
             ToolboxDiagnostics.event(
                 MODULE,
@@ -192,8 +250,10 @@ class AmbientRhythmService : Service() {
                 "启动时命中避让：${initialYield.label}"
             )
         } else {
+            captureCarAmbientSnapshot("car_state_open_before", phase = "start", forceLog = true, updateBaseline = false)
             carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
             lightOpened = carHardwareReady
+            captureCarAmbientSnapshot("car_state_open_after", phase = "start", forceLog = true, updateBaseline = true)
             attachVisualizer()
         }
 
@@ -229,9 +289,34 @@ class AmbientRhythmService : Service() {
     }
 
     private fun tickOnWorker() {
-        if (!started || !AmbientRhythmSettings.enabled(applicationContext)) {
-            fadeOutAndRestore("开关已关闭")
-            stopSelf()
+        if (stopPending || !started) {
+            return
+        }
+        if (!AmbientRhythmSettings.enabled(applicationContext)) {
+            sessionActive = false
+            val tickGen = sessionGeneration
+            fadeOutAndRestore("开关已关闭", abortIf = { sessionGeneration != tickGen })
+            mainHandler.post {
+                val action = AmbientRhythmPolicy.decideStopFinalize(
+                    stopGeneration = tickGen,
+                    currentGeneration = sessionGeneration,
+                    enabledNow = AmbientRhythmSettings.enabled(applicationContext)
+                )
+                if (action == AmbientRhythmPolicy.StopFinalizeAction.ABORT_STALE_STOP) {
+                    ToolboxDiagnostics.event(
+                        MODULE,
+                        "stop_cancelled",
+                        DiagnosticResult.SUCCESS,
+                        "reason=restarted_during_tick_stop"
+                    )
+                    return@post
+                }
+                stopPending = false
+                sessionActive = false
+                AmbientRhythmSettings.markStopped(applicationContext)
+                shutdownWorker()
+                stopSelf()
+            }
             return
         }
 
@@ -303,73 +388,100 @@ class AmbientRhythmService : Service() {
                 fallback = true,
                 nowMs = nowMs
             )
-            carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
-            lightOpened = carHardwareReady
             lastCarAmbient = null
             lastCarRhythmActive = null
             lastFrameWriteIssue = ""
             lastCarStatePollMs = 0L
+            captureCarAmbientSnapshot("car_state_open_before", phase = "resume", forceLog = true, updateBaseline = false)
+            carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
+            lightOpened = carHardwareReady
+            captureCarAmbientSnapshot("car_state_open_after", phase = "resume", forceLog = true, updateBaseline = true)
             attachVisualizer()
             writeRuntimeThrottled(nowMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
         }
     }
 
     private fun pollCarAmbientState() {
+        captureCarAmbientSnapshot("car_state", phase = null, forceLog = false, updateBaseline = true)
+    }
+
+    private fun captureCarAmbientSnapshot(
+        stage: String,
+        phase: String?,
+        forceLog: Boolean,
+        updateBaseline: Boolean
+    ) {
         val current = C518AmbientClient.readCarAmbientState(applicationContext)
-        val change = AmbientRhythmPolicy.carAmbientChange(lastCarAmbient, current)
+        val change = if (forceLog) current.summary() else AmbientRhythmPolicy.carAmbientChange(lastCarAmbient, current)
         if (change != null) {
-            lastCarAmbient = current
-            ToolboxDiagnostics.event(MODULE, "car_state", DiagnosticResult.SUCCESS, change)
-        }
-        val rhythmActive = current.rhythmSceneActive
-        val previous = lastCarRhythmActive
-        if (previous != null && previous != rhythmActive) {
+            if (updateBaseline) {
+                lastCarAmbient = current
+            }
+            val prefix = if (phase.isNullOrBlank()) "" else "phase=$phase "
             ToolboxDiagnostics.event(
                 MODULE,
-                if (rhythmActive) "car_rhythm_resumed" else "car_rhythm_left",
+                stage,
                 DiagnosticResult.SUCCESS,
-                "was=$previous now=$rhythmActive scene=${current.sceneMode} light_opened=$lightOpened yield=${activeYield.name}"
+                "${prefix}$change light_opened=$lightOpened yield=${activeYield.name}"
             )
         }
-        lastCarRhythmActive = rhythmActive
+        if (updateBaseline) {
+            val rhythmActive = current.rhythmSceneActive
+            val previous = lastCarRhythmActive
+            if (previous != null && previous != rhythmActive) {
+                ToolboxDiagnostics.event(
+                    MODULE,
+                    if (rhythmActive) "car_rhythm_resumed" else "car_rhythm_left",
+                    DiagnosticResult.SUCCESS,
+                    "was=$previous now=$rhythmActive scene=${current.sceneMode} scene_act=${current.sceneModeAct} " +
+                        "light_on=${current.atmoLightOn} z_bright=${current.zone0Bright}/${current.zone1Bright}/${current.zone2Bright} " +
+                        "light_opened=$lightOpened yield=${activeYield.name}"
+                )
+            }
+            lastCarRhythmActive = rhythmActive
+        }
     }
 
     private fun logFrameWriteIfChanged(result: C518AmbientClient.FrameWriteResult) {
-        val errorToken = result.error.orEmpty().take(40)
-            .filter { (it.isLetterOrDigit() && it.code < 128) || it == '_' }
-        val issue = when {
-            result.previewOnly -> "preview_only"
-            errorToken.isNotEmpty() -> "error=$errorToken"
-            !result.atomOk && result.propBrightRet != 0 -> "write_rejected"
-            else -> ""
-        }
-        if (issue == lastFrameWriteIssue) return
-        lastFrameWriteIssue = issue
-        val propRet = if (result.propBrightRet == Int.MIN_VALUE) "none" else result.propBrightRet.toString()
+        val diag = AmbientRhythmPolicy.classifyFrameWrite(
+            previewOnly = result.previewOnly,
+            atomOk = result.atomOk,
+            atomFallbackBright = result.atomFallbackBright,
+            propBrightRet = result.propBrightRet,
+            error = result.error
+        )
+        if (diag.signature == lastFrameWriteIssue) return
+        lastFrameWriteIssue = diag.signature
         ToolboxDiagnostics.event(
             MODULE,
             "frame_write",
-            if (issue.isEmpty()) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
-            "issue=${issue.ifEmpty { "ok" }} prop_ret=$propRet atom_ok=${result.atomOk} fallback=${result.atomFallbackBright}"
+            if (diag.isFailure) DiagnosticResult.FAILURE else DiagnosticResult.SUCCESS,
+            diag.detail
         )
     }
 
     private fun fadeOutAndRestore(
         reason: String,
         steps: Int = 10,
-        intervalMs: Long = 45L
+        intervalMs: Long = 45L,
+        abortIf: () -> Boolean = { false }
     ) {
         val base = baseline
         if (lightOpened && base != null) {
+            captureCarAmbientSnapshot("car_state_pre_restore", phase = "restore", forceLog = true, updateBaseline = false)
             for (i in 0 until steps) {
+                if (abortIf()) return
                 val out = engine.computeFadeOutStep(i, steps, base.baseBright, base.baseColor)
                 C518AmbientClient.sendRhythmFrame(out.bright, out.colorToSend)
                 if (i < steps - 1) {
                     runCatching { Thread.sleep(intervalMs) }
+                    if (abortIf()) return
                 }
             }
+            if (abortIf()) return
             C518AmbientClient.restoreBaseline(base, reason)
             lightOpened = false
+            captureCarAmbientSnapshot("car_state_post_restore", phase = "restore", forceLog = true, updateBaseline = false)
         }
     }
 

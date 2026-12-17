@@ -31,6 +31,8 @@ internal object C518AmbientClient {
 
     private const val PROP_NODE_CTRL = 0x317003a5
     private const val PROP_SCENE_MODE = 0x31400374
+    private const val PROP_SCENE_MODE_ACT = 0x31400375
+    private const val PROP_ATMO_LIGHT_ON = 0x31400399
     private const val PROP_ATMO_LIGHT_BRIGHT_NORMAL = 0x3140039a
     private const val PROP_RHYTHM_BRIGHT = 0x314003a7
     private const val PROP_RHYTHM_COLOR = 0x314003a6
@@ -38,7 +40,9 @@ internal object C518AmbientClient {
     private const val PROP_MAIN_COLOR = 0x314006f5
     private const val PROP_SUB_COLOR = 0x3140039b
     private const val PROP_AUX_COLOR = 0x314006f6
+    private const val PROP_ATMO_LAMP_MODE = 0x314003c7
     private const val PROP_AL_MODE_REQ = 0x314006f7
+    private const val PROP_AL_MODE_MUSIC = 0x314008f9
     private const val PROP_OFFLINE_DATA = 0x31700a03
 
     private val NODE_OPEN = byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte())
@@ -491,21 +495,38 @@ internal object C518AmbientClient {
     /** 只读采集车机氛围灯当前数值状态（用于诊断原车氛围灯开关关开后律动失效），不做任何写入。 */
     fun readCarAmbientState(context: Context): AmbientRhythmPolicy.CarAmbientSnapshot {
         ensureHiddenApi()
+        val atom = getAtomBinder(forceRefresh = false)
         val prop = getVcarPropertyBinder(forceRefresh = false)
-        val scene = propGetValue(prop, PROP_SCENE_MODE, 0).let { if (it.ok) it.asInt(-1) else -1 }
-        val alMode = propGetValue(prop, PROP_AL_MODE_REQ, 0).let { if (it.ok) it.asInt(-1) else -1 }
-        val normalBright = propGetValue(prop, PROP_ATMO_LIGHT_BRIGHT_NORMAL, 0).let { if (it.ok) it.asInt(-1) else -1 }
+        val atomAlive = runCatching { atom != null && atom.pingBinder() }.getOrDefault(false)
+        val propAlive = runCatching { prop != null && prop.pingBinder() }.getOrDefault(false)
+        val propConnected = if (propAlive) propIsConnected(prop) else false
+
+        fun readInt(funcId: Int, areaId: Int = 0): Int =
+            if (prop == null) -1 else propGetValue(prop, funcId, areaId).let { if (it.ok) it.asInt(-1) else -1 }
+
         fun global(key: String): Int = runCatching {
             Settings.Global.getInt(context.contentResolver, key, -1)
         }.getOrDefault(-1)
+
         return AmbientRhythmPolicy.CarAmbientSnapshot(
-            sceneMode = scene,
-            alModeReq = alMode,
-            normalBright = normalBright,
+            sceneMode = readInt(PROP_SCENE_MODE),
+            alModeReq = readInt(PROP_AL_MODE_REQ),
+            normalBright = readInt(PROP_ATMO_LIGHT_BRIGHT_NORMAL),
             rhythmCtl = global("chinatsp.global.LIGHT_RHYTHM_CTL"),
             lightModeCtl = global("chinatsp.global.LIGHT_MODE_CTL"),
             colorbarCtl = global("chinatsp.global.LIGHT_COLORBAR_CTL"),
-            brightnessCtl = global("chinatsp.global.LIGHT_BRIGHTNESS_CTL")
+            brightnessCtl = global("chinatsp.global.LIGHT_BRIGHTNESS_CTL"),
+            sceneModeAct = readInt(PROP_SCENE_MODE_ACT),
+            atmoLightOn = readInt(PROP_ATMO_LIGHT_ON),
+            zone0Bright = readInt(PROP_THREE_ZONE_BRIGHT, 0),
+            zone1Bright = readInt(PROP_THREE_ZONE_BRIGHT, 1),
+            zone2Bright = readInt(PROP_THREE_ZONE_BRIGHT, 2),
+            atmoLampMode = readInt(PROP_ATMO_LAMP_MODE),
+            alModeMusic = readInt(PROP_AL_MODE_MUSIC),
+            rhythmMode = global("chinatsp.global.LIGHT_RHYTHM_MODE"),
+            atomAlive = atomAlive,
+            propAlive = propAlive,
+            propConnected = propConnected
         )
     }
 }

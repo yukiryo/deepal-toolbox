@@ -42,7 +42,7 @@ object AmbientRhythmPolicy {
         else -> YieldReason.NONE
     }
 
-    /** 车机端氛围灯状态快照：仅用于诊断原车氛围灯开关/原厂律动关开后律动失效，只含数值状态。 */
+    /** 车机端氛围灯状态快照：仅用于诊断原车氛围灯开关/原厂律动关开后律动失效，只含数值与布尔状态。 */
     data class CarAmbientSnapshot(
         val sceneMode: Int = -1,
         val alModeReq: Int = -1,
@@ -50,18 +50,102 @@ object AmbientRhythmPolicy {
         val rhythmCtl: Int = -1,
         val lightModeCtl: Int = -1,
         val colorbarCtl: Int = -1,
-        val brightnessCtl: Int = -1
+        val brightnessCtl: Int = -1,
+        val sceneModeAct: Int = -1,
+        val atmoLightOn: Int = -1,
+        val zone0Bright: Int = -1,
+        val zone1Bright: Int = -1,
+        val zone2Bright: Int = -1,
+        val atmoLampMode: Int = -1,
+        val alModeMusic: Int = -1,
+        val rhythmMode: Int = -1,
+        val atomAlive: Boolean = false,
+        val propAlive: Boolean = false,
+        val propConnected: Boolean = false
     ) {
-        val rhythmSceneActive: Boolean get() = sceneMode == 2
+        val rhythmSceneActive: Boolean get() = sceneMode == 2 || sceneModeAct == 2
 
         fun summary(): String =
-            "scene=$sceneMode al_mode=$alModeReq normal_bright=$normalBright rhythm_ctl=$rhythmCtl " +
-                "light_mode=$lightModeCtl colorbar=$colorbarCtl brightness=$brightnessCtl"
+            "scene=$sceneMode scene_act=$sceneModeAct light_on=$atmoLightOn " +
+                "z_bright=$zone0Bright/$zone1Bright/$zone2Bright lamp_mode=$atmoLampMode " +
+                "al_mode=$alModeReq al_music=$alModeMusic normal_bright=$normalBright " +
+                "rhythm_ctl=$rhythmCtl rhythm_mode=$rhythmMode light_mode=$lightModeCtl " +
+                "colorbar=$colorbarCtl brightness=$brightnessCtl " +
+                "atom=$atomAlive prop=$propAlive/$propConnected"
     }
 
     /** 返回当前快照摘要；与上一次相同则返回 null，避免高频刷屏。 */
     fun carAmbientChange(previous: CarAmbientSnapshot?, current: CarAmbientSnapshot): String? =
         if (previous == current) null else current.summary()
+
+    data class FrameWriteDiagnostic(
+        val signature: String,
+        val isFailure: Boolean,
+        val detail: String
+    )
+
+    /** 将单帧写入结果归纳为稳定的脱敏诊断状态，确保仅 prop 拒写或仅 atom 失败也会记录。 */
+    fun classifyFrameWrite(
+        previewOnly: Boolean,
+        atomOk: Boolean,
+        atomFallbackBright: Boolean,
+        propBrightRet: Int,
+        error: String?
+    ): FrameWriteDiagnostic {
+        val errorToken = error.orEmpty()
+            .substringBefore(':')
+            .trim()
+            .filter { (it.isLetterOrDigit() && it.code < 128) || it == '_' }
+            .take(32)
+        val propRetText = if (propBrightRet == Int.MIN_VALUE) "none" else propBrightRet.toString()
+        val propRejected = propBrightRet != Int.MIN_VALUE && propBrightRet != 0
+        val issue = when {
+            previewOnly -> "preview_only"
+            errorToken.isNotEmpty() -> "error=$errorToken"
+            !atomOk && propRejected -> "write_rejected"
+            !atomOk -> "atom_failed"
+            propRejected -> "prop_ret=$propRetText"
+            atomFallbackBright -> "atom_fallback"
+            else -> "ok"
+        }
+        val isFailure = issue != "ok" && issue != "preview_only"
+        val detail = "issue=$issue prop_ret=$propRetText atom_ok=$atomOk fallback=$atomFallbackBright"
+        return FrameWriteDiagnostic(
+            signature = issue,
+            isFailure = isFailure,
+            detail = detail
+        )
+    }
+
+    enum class StopFinalizeAction { COMPLETE_STOP, ABORT_STALE_STOP }
+
+    enum class StartDispatchAction { START_NEW_SESSION, REINIT_ON_EXISTING_WORKER, RELOAD_CONFIG_ONLY }
+
+    /** 判定异步停止收尾时是否仍属当前最新代际且开关确实关闭，防止快速关开时旧停止误杀新会话。 */
+    fun decideStopFinalize(
+        stopGeneration: Long,
+        currentGeneration: Long,
+        enabledNow: Boolean
+    ): StopFinalizeAction =
+        if (stopGeneration == currentGeneration && !enabledNow) {
+            StopFinalizeAction.COMPLETE_STOP
+        } else {
+            StopFinalizeAction.ABORT_STALE_STOP
+        }
+
+    /** 判定收到启动请求时是新建线程、复用现有线程重新握手，还是仅热更新配置。 */
+    fun decideStartDispatch(
+        workerReady: Boolean,
+        started: Boolean,
+        stopping: Boolean,
+        sessionActive: Boolean,
+        refreshOnly: Boolean
+    ): StartDispatchAction = when {
+        !workerReady -> StartDispatchAction.START_NEW_SESSION
+        stopping || !started || !sessionActive -> StartDispatchAction.REINIT_ON_EXISTING_WORKER
+        refreshOnly -> StartDispatchAction.RELOAD_CONFIG_ONLY
+        else -> StartDispatchAction.RELOAD_CONFIG_ONLY
+    }
 
     fun badgeFor(
         state: AmbientRhythmState,
