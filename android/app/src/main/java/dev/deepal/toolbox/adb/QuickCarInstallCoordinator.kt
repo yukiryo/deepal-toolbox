@@ -328,7 +328,8 @@ class QuickCarInstallCoordinator(
         ?.failureCode?.let(LocalAdbPolicy::formatPackageFailureToken).orEmpty()
 
     private fun failureMessage(error: Throwable): String = when (error) {
-        is java.net.SocketTimeoutException -> "等待车机响应超时，请确认车机上的调试授权后重试。"
+        is java.net.SocketTimeoutException, is java.util.concurrent.TimeoutException ->
+            "等待车机响应超时，请确认手机与车机仍在同一网络，并检查车机调试授权后重试。"
         is java.io.IOException -> "与车机的连接中断，请检查网络后重试。"
         is LocalAdbPackageRejectedException ->
             LocalAdbPolicy.describePackageFailureForUser(error.failureCode)?.let { "车机未接受安装：$it" }

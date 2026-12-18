@@ -10,6 +10,10 @@ import dev.deepal.toolbox.adb.*
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.installer.ApkFileNamingPolicy
+import dev.deepal.toolbox.installer.ApkInvalidInputException
+import dev.deepal.toolbox.installer.ApkValidationResult
+import dev.deepal.toolbox.ui.queryDisplayName
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +24,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 enum class CompanionAction { CONNECT, DISCONNECT, SCAN, RECENT, LOCAL_APPS, INSTALL, PUSH_FILE, SCREENSHOT, SAVE_SCREENSHOT, CAR_APPS, OPEN_APP, FORCE_STOP, UNINSTALL, SHIZUKU, TRANSPORT }
+
+data class PendingExternalApk(val file: File, val displayName: String, val sizeBytes: Long)
 
 data class CompanionState(
     val session: RemoteAdbSessionSnapshot = RemoteAdbSessionSnapshot(RemoteSessionPhase.DISCONNECTED),
@@ -35,7 +41,8 @@ data class CompanionState(
     val connectionHint: String = "",
     val progress: Int? = null,
     val screenshot: File? = null,
-    val quickInstall: CompanionQuickInstallState = CompanionQuickInstallState()
+    val quickInstall: CompanionQuickInstallState = CompanionQuickInstallState(),
+    val pendingExternalApk: PendingExternalApk? = null
 ) {
     val busy: Boolean get() = action != null || session.operationBusy || quickInstall.busy
 }
@@ -174,12 +181,102 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         installPieces(pieces, packageName = app.packageName)
     }
 
-    fun installDocuments(uris: List<Uri>) = runAction(CompanionAction.INSTALL, "正在读取安装包…", "车机安装完成") {
-        require(uris.isNotEmpty())
-        withTemporaryDirectory { directory ->
-            val pieces = uris.mapIndexed { index, uri -> copyDocument(uri, File(directory, "$index.apk")) }
-            installPieces(pieces, pickedFiles = true)
+    fun installDocuments(uris: List<Uri>) {
+        runAction(CompanionAction.INSTALL, "正在读取安装包…", "车机安装完成") {
+            require(uris.isNotEmpty())
+            val job = currentCoroutineContext()[Job]
+            withTemporaryDirectory { directory ->
+                val pieces = uris.mapIndexed { index, uri ->
+                    val target = File(directory, "$index.apk")
+                    val rawName = uri.queryDisplayName(app, fallback = "")
+                    val kind = ApkFileNamingPolicy.kindLabel(rawName)
+                    when (val validation = ApkFileNamingPolicy.copyStreamAndValidateApk(
+                        openInput = { app.contentResolver.openInputStream(uri) },
+                        destination = target,
+                        checkCancelled = {
+                            if (job?.isActive == false) throw CancellationException("读取安装包已取消")
+                        }
+                    )) {
+                        is ApkValidationResult.Valid -> target
+                        is ApkValidationResult.Invalid -> {
+                            ToolboxDiagnostics.event(
+                                "companion_ui",
+                                "apk_validate",
+                                DiagnosticResult.FAILURE,
+                                ApkFileNamingPolicy.formatDiagnosticDetail("companion_pick", kind, reason = validation.reasonCode)
+                            )
+                            throw ApkInvalidInputException(validation.reasonCode, validation.userMessage)
+                        }
+                    }
+                }
+                val totalBytes = pieces.sumOf { runCatching { it.length() }.getOrDefault(0L) }
+                ToolboxDiagnostics.event(
+                    "companion_ui",
+                    "apk_validate",
+                    DiagnosticResult.SUCCESS,
+                    ApkFileNamingPolicy.formatDiagnosticDetail("companion_pick", "batch_${pieces.size}", sizeBytes = totalBytes)
+                )
+                installPieces(pieces, pickedFiles = true)
+            }
         }
+    }
+
+    fun installExternalApkFile(file: File, displayName: String) {
+        val started = runAction(CompanionAction.INSTALL, "正在将外部安装包安装到车机…", "车机安装完成") {
+            try {
+                when (val validation = ApkFileNamingPolicy.validateApkFile(file)) {
+                    is ApkValidationResult.Valid -> installPieces(listOf(file), pickedFiles = true)
+                    is ApkValidationResult.Invalid -> {
+                        ToolboxDiagnostics.event(
+                            "companion_ui",
+                            "apk_validate",
+                            DiagnosticResult.FAILURE,
+                            ApkFileNamingPolicy.formatDiagnosticDetail("external_car", "apk", reason = validation.reasonCode)
+                        )
+                        throw ApkInvalidInputException(validation.reasonCode, validation.userMessage)
+                    }
+                }
+            } finally {
+                deleteIfExternalCache(file)
+            }
+        }
+        if (!started) {
+            deleteIfExternalCache(file)
+        }
+    }
+
+    fun stagePendingExternalApk(file: File, displayName: String, sizeBytes: Long) {
+        val previous = mutableState.value.pendingExternalApk
+        if (previous != null && previous.file.absolutePath != file.absolutePath) {
+            deleteIfExternalCache(previous.file)
+        }
+        mutableState.update { it.copy(pendingExternalApk = PendingExternalApk(file, displayName, sizeBytes)) }
+    }
+
+    fun installPendingExternalApk() {
+        var taken: PendingExternalApk? = null
+        mutableState.update { current ->
+            taken = current.pendingExternalApk
+            if (taken == null) current else current.copy(pendingExternalApk = null)
+        }
+        taken?.let { pending ->
+            installExternalApkFile(pending.file, pending.displayName)
+        }
+    }
+
+    fun clearPendingExternalApk() {
+        var taken: PendingExternalApk? = null
+        mutableState.update { current ->
+            taken = current.pendingExternalApk
+            if (taken == null) current else current.copy(pendingExternalApk = null)
+        }
+        taken?.let { deleteIfExternalCache(it.file) }
+    }
+
+    private fun deleteIfExternalCache(file: File) {
+        val externalRoot = File(app.cacheDir, "installer/external")
+        val matches = runCatching { file.canonicalFile.parentFile == externalRoot.canonicalFile }.getOrDefault(false)
+        if (matches) runCatching { file.delete() }
     }
 
     private suspend fun CompanionOperations.Operation.installPieces(
@@ -649,9 +746,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun runAction(action: CompanionAction, pending: String, success: String, force: Boolean = false,
-        block: suspend CompanionOperations.Operation.(Job?) -> Unit) {
-        if (!force && (mutableState.value.session.operationBusy || mutableState.value.quickInstall.busy)) return
-        operations.launch(replace = force, prepare = {
+        block: suspend CompanionOperations.Operation.(Job?) -> Unit): Boolean {
+        if (!force && (mutableState.value.session.operationBusy || mutableState.value.quickInstall.busy)) return false
+        return operations.launch(replace = force, prepare = {
             mutableState.update { it.begin(action, pending) }
             record(action, DiagnosticResult.START)
         }) { previous ->
@@ -674,6 +771,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     else -> ""
                 }
                 val message = connectionFailure?.message
+                    ?: (error as? ApkInvalidInputException)?.message
                     ?: (if (action == CompanionAction.INSTALL) CompanionUiPolicy.installFailureMessage(error) else null)
                     ?: failureMessage(action)
                 publish { mutableState.update { it.copy(message = message, connectionHint = hint) } }
@@ -749,7 +847,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         localOperations.close()
         operations.close(interrupt = {
             runCatching { session.close() }.onFailure { record(CompanionAction.DISCONNECT, DiagnosticResult.FAILURE, error = it) }
-        }, cleanup = { mutableState.value.screenshot?.delete() })
+        }, cleanup = {
+            mutableState.value.screenshot?.delete()
+            mutableState.value.pendingExternalApk?.let { deleteIfExternalCache(it.file) }
+        })
         super.onCleared()
     }
 

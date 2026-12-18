@@ -103,7 +103,8 @@ object QuickCarInstallUiPolicy {
         )
         is QuickCarInstallStage.Failed -> QuickCarInstallUiState(
             when (stage.errorType) {
-                "SocketTimeoutException", "TimeoutException" -> "等待车机响应超时，请确认车机屏幕上的调试授权后重试。"
+                "SocketTimeoutException", "TimeoutException" ->
+                    "等待车机响应超时，请确认手机与车机仍在同一网络，并检查车机调试授权后重试。"
                 "IOException", "SocketException" -> "与车机的连接中断，请检查网络后重试。"
                 "LocalAdbPackageRejectedException" -> LocalAdbPolicy.describePackageFailureForUser(stage.failureCode)
                     ?.let { "车机未接受安装：$it" }

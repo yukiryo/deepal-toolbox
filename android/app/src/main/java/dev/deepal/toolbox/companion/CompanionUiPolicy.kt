@@ -4,6 +4,7 @@ import dev.deepal.toolbox.adb.*
 import dev.deepal.toolbox.ui.QuickCarInstallUiPolicy
 import java.io.IOException
 import java.net.Inet6Address
+import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.concurrent.*
 
@@ -147,12 +148,19 @@ object CompanionUiPolicy {
         return if (causes.any { it is IOException || it is TimeoutException }) ConnectionFailure.INTERRUPTED else ConnectionFailure.UNKNOWN
     }
 
-    /** 安装被车机拒绝时给出标准 INSTALL_* 对应的具体原因；非标准码返回 null 由调用方回落通用提示。 */
+    /** 安装失败时按已确认原因给出可操作提示；未识别的异常返回 null 由调用方回落通用提示。 */
     fun installFailureMessage(error: Throwable): String? {
-        val rejected = generateSequence(error) { it.cause }
-            .filterIsInstance<LocalAdbPackageRejectedException>().firstOrNull() ?: return null
-        val reason = LocalAdbPolicy.describePackageFailureForUser(rejected.failureCode) ?: return null
-        return "安装失败：$reason"
+        val causes = generateSequence(error) { it.cause }.take(8).toList()
+        causes.filterIsInstance<LocalAdbPackageRejectedException>().firstOrNull()?.let { rejected ->
+            LocalAdbPolicy.describePackageFailureForUser(rejected.failureCode)?.let { return "安装失败：$it" }
+        }
+        return when {
+            causes.any { it is SocketTimeoutException || it is TimeoutException } ->
+                "安装超时：车机长时间没有响应，请确认手机与车机仍在同一网络后重试。"
+            causes.any { it is IOException } ->
+                "安装中断：与车机的连接已断开，请检查网络后重新连接再试。"
+            else -> null
+        }
     }
 
     fun localApps(apps: List<LocalInstalledApp>, query: String, includeSystem: Boolean): List<LocalInstalledApp> {
@@ -183,6 +191,16 @@ object CompanionUiPolicy {
 
     fun progress(sent: Long, total: Long?): Int? = total?.takeIf { it > 0L }
         ?.let { (sent.coerceAtLeast(0).toDouble() / it * 100).toInt().coerceIn(0, 100) }
+
+    /** Material 3 进度条右侧的百分比标签；不确定进度时返回空串。 */
+    fun progressLabel(percent: Int?): String = percent?.let { "${it.coerceIn(0, 100)}%" }.orEmpty()
+
+    /** 状态区文案：安装等耗时操作带明确百分比，让用户确认仍在推进而不是卡住。 */
+    fun statusDetail(action: CompanionAction?, message: String, progress: Int?): String {
+        val pct = progress?.coerceIn(0, 100) ?: return message
+        val base = if (action == CompanionAction.INSTALL) "正在安装到车机…" else message
+        return if (base.isBlank()) base else "$base $pct%"
+    }
 
     fun shouldReuseConnectedSessionForQuickInstall(snapshot: RemoteAdbSessionSnapshot): Boolean =
         snapshot.connected && snapshot.endpoint != null && !snapshot.operationBusy

@@ -66,6 +66,9 @@ import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
+import dev.deepal.toolbox.installer.ApkFileNamingPolicy
+import dev.deepal.toolbox.installer.ApkInstaller
+import dev.deepal.toolbox.installer.ApkValidationResult
 import dev.deepal.toolbox.island.SceneIslandSettings
 import dev.deepal.toolbox.mediacard.MediaCardSettings
 import dev.deepal.toolbox.prefs.NightModePolicy
@@ -107,6 +110,7 @@ import dev.deepal.toolbox.ui.iconPlate
 import dev.deepal.toolbox.ui.layout.PanePolicy
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.pulseSubtle
+import dev.deepal.toolbox.ui.queryDisplayName
 import dev.deepal.toolbox.ui.roundedRipple
 import dev.deepal.toolbox.ui.scroll
 import dev.deepal.toolbox.ui.setTitleAnimated
@@ -128,6 +132,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -216,6 +221,8 @@ class MainActivity : AppCompatActivity() {
     private var updateCheckJob: Job? = null
     private var updateCheckIsManual = false
     private var activeSnackbar: Snackbar? = null
+    private var externalApkImportJob: Job? = null
+    private var externalApkDialog: AlertDialog? = null
 
     val isExportingDiagnostics: Boolean get() = exportDiagnosticsBusy.value
     lateinit var uiContext: Context
@@ -330,6 +337,12 @@ class MainActivity : AppCompatActivity() {
                 checkSilentUpdate()
             }
         }
+        if (savedInstanceState == null) {
+            externalApkUriFromIntent(intent)?.let { uri ->
+                intent?.action = null
+                handleExternalApkOpen(uri)
+            }
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 previewScreen?.let { it.back(); return }
@@ -368,6 +381,15 @@ class MainActivity : AppCompatActivity() {
             pendingThemeTransition = null
         }
         rebuildShell(crossfade = crossfade)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        externalApkUriFromIntent(intent)?.let { uri ->
+            intent.action = null
+            handleExternalApkOpen(uri)
+        }
     }
 
     override fun onResume() {
@@ -530,6 +552,10 @@ class MainActivity : AppCompatActivity() {
         pendingApkSelection = null
         pendingApkSave = null
         pendingRecordAudioCallback = null
+        externalApkImportJob?.cancel()
+        externalApkImportJob = null
+        externalApkDialog?.dismiss()
+        externalApkDialog = null
         super.onDestroy()
     }
 
@@ -1827,6 +1853,220 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun externalApkUriFromIntent(intent: Intent?): Uri? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.data ?: return null
+        val scheme = data.scheme?.lowercase(Locale.ROOT)
+        return if (scheme == "content" || scheme == "file") data else null
+    }
+
+    private fun handleExternalApkOpen(uri: Uri) {
+        val rawName = uri.queryDisplayName(this, fallback = "")
+        val kind = ApkFileNamingPolicy.kindLabel(rawName)
+        val safeName = ApkFileNamingPolicy.displayNameForUi(rawName, fallback = "外部安装包.apk")
+        externalApkImportJob?.cancel()
+        externalApkDialog?.dismiss()
+        externalApkDialog = null
+        showMessage("正在读取外部安装包…")
+        externalApkImportJob = lifecycleScope.launch {
+            val currentJob = currentCoroutineContext()[Job]
+            var stagedFile: File? = null
+            try {
+                val (file, validation) = withContext(Dispatchers.IO) {
+                    val externalCache = File(cacheDir, "installer/external")
+                    if (!externalCache.exists() && !externalCache.mkdirs()) {
+                        return@withContext null to ApkValidationResult.Invalid(
+                            "cache_unavailable",
+                            "无法创建临时安装目录，请清理存储空间后重试。"
+                        )
+                    }
+                    externalCache.listFiles()
+                        ?.filter { it.isFile }
+                        ?.sortedByDescending(File::lastModified)
+                        ?.drop(1)
+                        ?.forEach { runCatching { it.delete() } }
+                    val target = File(externalCache, "external-${System.currentTimeMillis()}.apk")
+                    val checkResult = ApkFileNamingPolicy.copyStreamAndValidateApk(
+                        openInput = { contentResolver.openInputStream(uri) },
+                        destination = target,
+                        checkCancelled = {
+                            if (currentJob?.isActive == false) throw CancellationException("读取外部安装包已取消")
+                        }
+                    )
+                    target to checkResult
+                }
+                stagedFile = file
+                if (isFinishing || isDestroyed) {
+                    runCatching { stagedFile?.delete() }
+                    return@launch
+                }
+                when (validation) {
+                    is ApkValidationResult.Invalid -> {
+                        ToolboxDiagnostics.event(
+                            "installer",
+                            "external_open",
+                            DiagnosticResult.FAILURE,
+                            ApkFileNamingPolicy.formatDiagnosticDetail("external_view", kind, reason = validation.reasonCode)
+                        )
+                        showError(validation.userMessage)
+                    }
+                    is ApkValidationResult.Valid -> {
+                        val validatedFile = stagedFile ?: return@launch
+                        if (!companionMode) {
+                            if (!canLeaveTool()) {
+                                runCatching { validatedFile.delete() }
+                                ToolboxDiagnostics.event(
+                                    "installer",
+                                    "external_open",
+                                    DiagnosticResult.FAILURE,
+                                    ApkFileNamingPolicy.formatDiagnosticDetail("external_view", kind, reason = "page_busy")
+                                )
+                                return@launch
+                            }
+                            val providerUri = FileProvider.getUriForFile(
+                                this@MainActivity,
+                                "$packageName.fileprovider",
+                                validatedFile
+                            )
+                            val opened = openInstallFromExternal(providerUri, safeName)
+                            if (opened.isSuccess) {
+                                ToolboxDiagnostics.event(
+                                    "installer",
+                                    "external_open",
+                                    DiagnosticResult.SUCCESS,
+                                    ApkFileNamingPolicy.formatDiagnosticDetail(
+                                        "external_view",
+                                        kind,
+                                        sizeBytes = validation.sizeBytes,
+                                        target = "install_page"
+                                    )
+                                )
+                            } else {
+                                runCatching { validatedFile.delete() }
+                                showError(opened.exceptionOrNull()?.message ?: "安装页面暂不可用，请返回工具箱后重试。")
+                            }
+                        } else {
+                            if (companionPreview.active) {
+                                companionPreview.exit()
+                                companionScreen.returnToMore()
+                                rebuildShell()
+                            }
+                            showCompanionExternalApkDialog(validatedFile, safeName, validation.sizeBytes, kind)
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                runCatching { stagedFile?.delete() }
+                throw cancelled
+            } catch (error: Throwable) {
+                runCatching { stagedFile?.delete() }
+                ToolboxDiagnostics.eventChain("installer", "external_open", "处理外部安装包失败", error)
+                if (!isFinishing && !isDestroyed) {
+                    showError("读取外部安装包失败，请检查文件权限后重试。")
+                }
+            } finally {
+                if (externalApkImportJob === currentJob) {
+                    externalApkImportJob = null
+                }
+            }
+        }
+    }
+
+    fun openInstallFromExternal(uri: Uri, name: String): Result<Unit> {
+        mainPageRenderBlockReason(requireToolbar = true)?.let { reason ->
+            logMainPageRenderRejected("external_apk_handoff", reason)
+            return Result.failure(IllegalStateException(splitInstallHandoffMessage(reason)))
+        }
+        return runCatching {
+            val next = AdbInstallPage(
+                this,
+                allowQuickCarInstall = isPhoneQuickInstallEligible(),
+                initialApk = uri,
+                initialName = name,
+                initialSourceLabel = "来自外部打开"
+            )
+            toolPage?.dispose()
+            toolPage = next
+            currentToolId = "adb-install"
+            showingAbout = false
+            toolTitle = "安装 APK"
+            check(renderTool(animate = true)) { "安装页面暂不可用，请返回工具箱后重试。" }
+            logAction("navigation", "tool", "从外部应用打开跳转到安装页", DiagnosticResult.SUCCESS)
+        }.onFailure { error ->
+            ToolboxDiagnostics.eventChain("navigation", "external_apk_handoff", "从外部打开安装页失败", error)
+        }
+    }
+
+    private fun showCompanionExternalApkDialog(stagedFile: File, displayName: String, sizeBytes: Long, kind: String) {
+        if (isFinishing || isDestroyed) {
+            runCatching { stagedFile.delete() }
+            return
+        }
+        externalApkDialog?.dismiss()
+        val connected = companionScreen.isCarConnected()
+        val sizeText = android.text.format.Formatter.formatShortFileSize(this, sizeBytes)
+        val message = "$displayName（$sizeText）\n\n" + if (connected) {
+            "当前已连接车机，可直接推送到车机安装，或还原为标准 APK 安装到本机手机。"
+        } else {
+            "尚未连接车机：可先去连接车机（连上后自动提示安装），或直接安装到本机手机。"
+        }
+        var handled = false
+        val dialog = MaterialAlertDialogBuilder(uiContext)
+            .setTitle("打开外部安装包")
+            .setMessage(message)
+            .setPositiveButton(if (connected) "安装到车机" else "连接车机后安装") { _, _ ->
+                handled = true
+                val targetTag = if (connected) "car" else "pending_car"
+                ToolboxDiagnostics.event(
+                    "installer",
+                    "external_open",
+                    DiagnosticResult.SUCCESS,
+                    ApkFileNamingPolicy.formatDiagnosticDetail("external_view", kind, sizeBytes = sizeBytes, target = targetTag)
+                )
+                companionScreen.installExternalApkToCar(stagedFile, displayName, sizeBytes)
+            }
+            .setNeutralButton("安装到本机") { _, _ ->
+                handled = true
+                ToolboxDiagnostics.event(
+                    "installer",
+                    "external_open",
+                    DiagnosticResult.SUCCESS,
+                    ApkFileNamingPolicy.formatDiagnosticDetail("external_view", kind, sizeBytes = sizeBytes, target = "local")
+                )
+                installExternalApkLocally(stagedFile)
+            }
+            .setNegativeButton("取消") { _, _ ->
+                handled = true
+                runCatching { stagedFile.delete() }
+            }
+            .create()
+        dialog.setOnDismissListener {
+            if (externalApkDialog === dialog) externalApkDialog = null
+            if (!handled) runCatching { stagedFile.delete() }
+        }
+        externalApkDialog = dialog
+        dialog.show()
+        fitDialogWindow(dialog)
+    }
+
+    private fun installExternalApkLocally(stagedFile: File) {
+        showMessage("正在准备安装到本机…")
+        lifecycleScope.launch {
+            val result = ApkInstaller.installFile(
+                context = this@MainActivity,
+                apkFile = stagedFile,
+                allowSystemFallback = true,
+                relaunchSelfOnSuccess = true
+            )
+            if (isFinishing || isDestroyed) return@launch
+            result.onSuccess { outcome ->
+                showMessage(outcome.message)
+            }.onFailure { error ->
+                showError(error.message?.takeIf { it.isNotBlank() } ?: "本机安装未完成，请重试。")
+            }
+        }
+    }
+
     fun openInstallFromUpdate(apkFile: File, versionName: String): Result<Unit> {
         mainPageRenderBlockReason(requireToolbar = true)?.let { reason ->
             logMainPageRenderRejected("update_install_handoff", reason)
@@ -1954,7 +2194,7 @@ class MainActivity : AppCompatActivity() {
         pendingApkSelection = DocumentCallback(onResult)
         logAction("file", "open", "打开 APK 选择器")
         runCatching {
-            openApk.launch(arrayOf("application/vnd.android.package-archive", "application/zip"))
+            openApk.launch(ApkFileNamingPolicy.PICKER_MIME_TYPES)
         }.onFailure { error ->
             pendingApkSelection?.cancel("文件选择器不可用")
             pendingApkSelection = null

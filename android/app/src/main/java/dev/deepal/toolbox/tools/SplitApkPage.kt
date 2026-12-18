@@ -17,6 +17,7 @@ import dev.deepal.toolbox.apk.ApkOptions
 import dev.deepal.toolbox.apk.ApkUserMessageException
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.installer.ApkFileNamingPolicy
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.TextStyles
@@ -273,7 +274,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
                 val inspection = withContext(Dispatchers.IO) { ApkModifier.inspect(activity, uri) }
                 val info = inspection.getOrElse { error -> throw ApkModifyFailedException(error) }
                 inputUri = uri
-                inputName = uri.queryDisplayName(activity)
+                inputName = ApkFileNamingPolicy.displayNameForUi(uri.queryDisplayName(activity, fallback = ""))
                 fileText = "$inputName\n${info.entries} 个条目 · 清单 ${info.manifestBytes} 字节"
                 statusText = if (info.hasRuntimeDex) {
                     "这个 APK 已包含应用内 DPI 组件，可继续修改所选项目。"
@@ -303,7 +304,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
         runOperation("修改并安装") {
             val result = ensureResult(source)
             statusText = "修改后的 APK 已准备好。请在安装页确认安装目标。"
-            val outputName = inputName.removeSuffix(".apk").removeSuffix(".APK") + "-修改.apk"
+            val outputName = ApkFileNamingPolicy.modifiedOutputName(inputName)
             // 安装包此时已改好，跳转失败不应让整个操作失败；给出可见提示即可。
             activity.openInstallFromSplit(result, outputName).onFailure { error ->
                 activity.showMessage(error.message ?: "无法打开安装页，请在「安装 APK」页手动选择安装包。")
@@ -315,7 +316,7 @@ class SplitApkPage(private val activity: MainActivity) : ToolPage {
     private suspend fun ensureResult(source: Uri): Uri {
         if (!hasValidOptions()) throw ApkUserMessageException("invalid_options", "请选择修改项目，并输入有效的初始 DPI。")
         outputUri?.let { return it }
-        val name = inputName.removeSuffix(".apk").removeSuffix(".APK") + "-修改.apk"
+        val name = ApkFileNamingPolicy.modifiedOutputName(inputName)
         statusText = "正在处理并核对安装包…"
         updateControls()
         val dpi = if (includeDpi) dpiText.toIntOrNull() ?: 0 else null

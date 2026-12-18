@@ -488,6 +488,38 @@ class RemoteAdbSessionManagerTest {
         }
     }
 
+    @Test fun installWriteTimeoutRecordsTransferPhaseAndProgressWithoutLeakingPaths() {
+        L06AdbClientProtocolTest.FakeDevice(noPassword = true, delaySyncDataAckMs = 800).use { device ->
+            device.expectClientDisconnect()
+            fixture(device, transferAckTimeoutMs = 200, probeTimeoutMs = 120).use { fixture ->
+                fixture.manager.connect(car)
+                val apk = temporary.newFile("private-toolbox.apk").apply { writeBytes(ByteArray(1024)) }
+                try {
+                    fixture.manager.install(
+                        apk = apk,
+                        verification = null,
+                        autoSubmitDefaultOnPrompt = true,
+                        relaunchComponent = "dev.deepal.toolbox/dev.deepal.toolbox.MainActivity"
+                    ) { _, _ -> }
+                    fail("安装写入确认超时却返回成功")
+                } catch (_: java.net.SocketTimeoutException) {
+                }
+                val failure = fixture.installerDiagnostics.lastOrNull {
+                    it.stage == "install" && it.result == "failure"
+                } ?: throw AssertionError("未记录安装失败诊断")
+                assertEquals("SocketTimeoutException", failure.errorType)
+                val detail = failure.formatExtra()
+                assertTrue("失败诊断缺少阶段与进度：$detail", detail.contains("phase=upload percent=0"))
+                assertFalse(detail.contains("private-toolbox.apk"))
+                assertEquals(RemoteSessionPhase.ERROR, fixture.manager.snapshot.phase)
+                val report = ToolboxDiagnostics.readReportContent(fixture.diagnosticDirectory,
+                    ToolboxDiagnostics.formatReportHeader("test", 1, "15", 35, "test", "test"))
+                assertTrue(report.contains("SocketTimeoutException"))
+                assertFalse(report.contains("private-toolbox.apk"))
+            }
+        }
+    }
+
     private fun assertRejectedPromptly(action: () -> Unit) {
         val failure = AtomicReference<Throwable?>()
         val done = CountDownLatch(1)
@@ -500,26 +532,34 @@ class RemoteAdbSessionManagerTest {
     }
 
     private fun fixture(device: L06AdbClientProtocolTest.FakeDevice?, failDiagnostics: Boolean = false,
-        beforeClientCreation: (() -> Unit)? = null, recentStore: RecentAdbDeviceStore? = null): Fixture =
-        Fixture(temporary.newFolder(), device, failDiagnostics, beforeClientCreation, recentStore)
+        beforeClientCreation: (() -> Unit)? = null, recentStore: RecentAdbDeviceStore? = null,
+        transferAckTimeoutMs: Int = 60_000, probeTimeoutMs: Int = 3_000): Fixture =
+        Fixture(temporary.newFolder(), device, failDiagnostics, beforeClientCreation, recentStore,
+            transferAckTimeoutMs, probeTimeoutMs)
 
     private class Fixture(directory: File, device: L06AdbClientProtocolTest.FakeDevice?, failDiagnostics: Boolean,
-        beforeClientCreation: (() -> Unit)?, recentStore: RecentAdbDeviceStore?) : AutoCloseable {
+        beforeClientCreation: (() -> Unit)?, recentStore: RecentAdbDeviceStore?,
+        transferAckTimeoutMs: Int, probeTimeoutMs: Int) : AutoCloseable {
         val store = recentStore ?: RecentAdbDeviceStore()
         private val keys = File(directory, "keys")
         private var currentDevice = device
         @Volatile var clientCreations = 0
         val cancelObserved = CountDownLatch(1)
+        val installerDiagnostics = CopyOnWriteArrayList<AdbDiagnosticRecord>()
         private val networks = listOf(AdbLanNetwork(1, 7, "wlan0", listOf(AdbLocalAddress("192.0.2.10", 24)), true, false))
         private val installer = AdbInstaller(keys, AdbDiscoveryPort { _, _ -> emptyList() },
             object : AdbSubnetSource { override fun connectedNetworks() = networks },
-            diagnostic = AdbDiagnosticSink { record -> if (record.stage == "disconnect") cancelObserved.countDown() },
+            diagnostic = AdbDiagnosticSink { record ->
+                installerDiagnostics += record
+                if (record.stage == "disconnect") cancelObserved.countDown()
+            },
             l06ClientFactory = { _, selected, generation, onAuth ->
                 clientCreations++
                 beforeClientCreation?.invoke()
                 val target = checkNotNull(currentDevice)
                 L06AdbClient(AdbEndpoint("127.0.0.1", target.port), null, keys,
-                    selected = selected, currentSession = generation, onAwaitingDeviceAuth = onAuth)
+                    selected = selected, currentSession = generation, onAwaitingDeviceAuth = onAuth,
+                    transferAckTimeoutMs = transferAckTimeoutMs, probeTimeoutMs = probeTimeoutMs)
             })
         val diagnosticDirectory = File(directory, "diagnostics").apply { mkdirs() }
         val manager = RemoteAdbSessionManager(installer, store) { stage, result, detail, error ->

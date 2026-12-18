@@ -569,6 +569,46 @@ class CompanionUiPolicyTest {
         assertEquals(0, CompanionUiPolicy.progress(-1, 100))
     }
 
+    @Test fun mdProgressLabelFormatsAndBoundsPercent() {
+        assertEquals("", CompanionUiPolicy.progressLabel(null))
+        assertEquals("0%", CompanionUiPolicy.progressLabel(-5))
+        assertEquals("42%", CompanionUiPolicy.progressLabel(42))
+        assertEquals("100%", CompanionUiPolicy.progressLabel(120))
+    }
+
+    @Test fun statusDetailShowsInstallPercentageOnlyWhenProgressIsKnown() {
+        assertEquals(
+            "正在安装到车机… 42%",
+            CompanionUiPolicy.statusDetail(CompanionAction.INSTALL, "正在读取安装包…", 42)
+        )
+        assertEquals(
+            "正在安装到车机… 0%",
+            CompanionUiPolicy.statusDetail(CompanionAction.INSTALL, "正在安装到车机…", 0)
+        )
+        assertEquals(
+            "正在传送文件… 67%",
+            CompanionUiPolicy.statusDetail(CompanionAction.PUSH_FILE, "正在传送文件…", 67)
+        )
+        assertEquals(
+            "正在安装到车机…",
+            CompanionUiPolicy.statusDetail(CompanionAction.INSTALL, "正在安装到车机…", null)
+        )
+        assertEquals(
+            "正在安装到车机… 42%",
+            CompanionUiPolicy.statusDetail(CompanionAction.INSTALL, "", 42)
+        )
+    }
+
+    @Test fun companionUiShowsMaterialThreeProgressBarWithPercentage() {
+        val companion = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
+        listOf("mdProgressBar", "progressLabel", "progressPercent", "quickSheetPercent",
+            "trackStopIndicatorSize", "indicatorTrackGapSize").forEach {
+            assertTrue("缺少 M3 进度条实现：$it", companion.contains(it))
+        }
+        assertTrue(companion.contains("progressRow?.visibility = if (showProgress) View.VISIBLE else View.GONE"))
+        assertTrue(companion.contains("percentView?.text = CompanionUiPolicy.progressLabel(uiState.percent)"))
+    }
+
     @Test fun companionQuickInstallStateAndSheetDismissFollowBusyRules() {
         assertFalse(CompanionState().busy)
         assertTrue(CompanionUiPolicy.canStartQuickInstall(CompanionState()))
@@ -647,6 +687,23 @@ class CompanionUiPolicyTest {
         assertNull(CompanionUiPolicy.installFailureMessage(
             LocalAdbPackageRejectedException("rejected", "Failure [CUSTOM_OEM_BLOCK]")))
         assertNull(CompanionUiPolicy.installFailureMessage(IllegalStateException("未返回 Success 安装标记。")))
+    }
+
+    @Test fun installTimeoutAndDisconnectSurfaceActionableMessages() {
+        assertEquals(
+            "安装超时：车机长时间没有响应，请确认手机与车机仍在同一网络后重试。",
+            CompanionUiPolicy.installFailureMessage(java.net.SocketTimeoutException("等待车机确认写入超时。"))
+        )
+        assertEquals(
+            "安装超时：车机长时间没有响应，请确认手机与车机仍在同一网络后重试。",
+            CompanionUiPolicy.installFailureMessage(
+                RuntimeException("wrap", java.util.concurrent.TimeoutException("timeout")))
+        )
+        assertEquals(
+            "安装中断：与车机的连接已断开，请检查网络后重新连接再试。",
+            CompanionUiPolicy.installFailureMessage(java.net.SocketException("closed"))
+        )
+        assertNull(CompanionUiPolicy.installFailureMessage(IllegalStateException("设备返回了无效的通道帧。")))
     }
 
     @Test fun installDiagnosticsRecordFailureCodeAndInstallTargetWithoutLeakingPrivateValues() {

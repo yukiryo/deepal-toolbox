@@ -50,7 +50,10 @@ import dev.deepal.toolbox.adb.QuickCarTargetPolicy
 import dev.deepal.toolbox.adb.QuickInstallSource
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.installer.ApkFileNamingPolicy
 import dev.deepal.toolbox.installer.ApkInstaller
+import dev.deepal.toolbox.installer.ApkInvalidInputException
+import dev.deepal.toolbox.installer.ApkValidationResult
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
@@ -106,7 +109,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 
 /**
  * 安装 APK 页面：
@@ -231,10 +233,13 @@ class AdbInstallPage(
         } else if (initialApk != null) {
             selectedApk = initialApk
             fileText = "$initialSourceLabel\n${initialName ?: "安装包.apk"}"
-            statusText = if (initialSourceLabel.startsWith("来自应用更新")) {
-                "更新安装包已准备好。将通过全局所选执行方式安装；尚未提交时可使用系统安装界面。"
-            } else {
-                "修改后的 APK 已准备好。请确认安装目标，再点击安装。"
+            statusText = when {
+                initialSourceLabel.startsWith("来自应用更新") ->
+                    "更新安装包已准备好。将通过全局所选执行方式安装；尚未提交时可使用系统安装界面。"
+                initialSourceLabel.startsWith("来自外部") ->
+                    "已读取外部打开的安装包。请确认安装目标，再点击安装。"
+                else ->
+                    "修改后的 APK 已准备好。请确认安装目标，再点击安装。"
             }
         }
         refreshLayout()
@@ -987,8 +992,22 @@ class AdbInstallPage(
         activity.chooseApk { uri ->
             if (disposed || quickMode) return@chooseApk
             selectedApk = uri
-            fileText = if (uri == null) "尚未选择 APK" else uri.queryDisplayName(activity)
-            statusText = if (uri == null) "已取消选择，可继续处理当前 APK。" else "已选择安装包。请先核对来源，再开始安装。"
+            val rawName = uri?.queryDisplayName(activity, fallback = "")
+            fileText = if (uri == null) "尚未选择 APK" else ApkFileNamingPolicy.displayNameForUi(rawName)
+            statusText = when {
+                uri == null -> "已取消选择，可继续处理当前 APK。"
+                ApkFileNamingPolicy.isNumberedApkName(rawName) ->
+                    "已选择 QQ/微信安装包（安装时将自动按标准 APK 处理）。请先核对来源，再开始安装。"
+                else -> "已选择安装包。请先核对来源，再开始安装。"
+            }
+            if (uri != null) {
+                ToolboxDiagnostics.event(
+                    "installer",
+                    "select_kind",
+                    DiagnosticResult.SUCCESS,
+                    ApkFileNamingPolicy.formatDiagnosticDetail("install_page", ApkFileNamingPolicy.kindLabel(rawName))
+                )
+            }
             updateControls()
         }
     }
@@ -1666,9 +1685,16 @@ class AdbInstallPage(
                     logAction("adb", "verification_dialog", "显示当次验证密码弹窗；窗口适配=true", DiagnosticResult.SUCCESS)
                     return@launch
                 }
-                statusText = "远程安装未完成。请检查设备授权和网络后重试。"
-                logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
-                activity.showError("远程安装未完成，请检查设备授权、连接状态与网络后重试。")
+                if (error is ApkInvalidInputException) {
+                    val msg = error.message ?: "所选文件不是有效的 APK 安装包。"
+                    statusText = msg
+                    logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error=ApkInvalidInputException reason=${error.reasonCode}", DiagnosticResult.FAILURE)
+                    activity.showError(msg)
+                } else {
+                    statusText = "远程安装未完成。请检查设备授权和网络后重试。"
+                    logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
+                    activity.showError("远程安装未完成，请检查设备授权、连接状态与网络后重试。")
+                }
             } finally {
                 temporary?.delete()
                 installJob = null
@@ -1709,9 +1735,16 @@ class AdbInstallPage(
             input.text?.clear()
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            statusText = "当次验证安装未完成。请按设备提示重试。"
-            logAction("adb", "install", "mode=l06_compatible count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
-            activity.showError("当次验证安装未完成，请核对设备提示或重新连接后重试。")
+            if (error is ApkInvalidInputException) {
+                val msg = error.message ?: "所选文件不是有效的 APK 安装包。"
+                statusText = msg
+                logAction("adb", "install", "mode=l06_compatible count=0 error=ApkInvalidInputException reason=${error.reasonCode}", DiagnosticResult.FAILURE)
+                activity.showError(msg)
+            } else {
+                statusText = "当次验证安装未完成。请按设备提示重试。"
+                logAction("adb", "install", "mode=l06_compatible count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
+                activity.showError("当次验证安装未完成，请核对设备提示或重新连接后重试。")
+            }
         } finally {
             verification?.fill('\u0000')
             input.text?.clear()
@@ -1742,9 +1775,16 @@ class AdbInstallPage(
             logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=1")
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            statusText = "当次验证安装未完成。请按设备提示重试。"
-            logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
-            activity.showError("当次验证安装未完成，请核对设备提示或重新连接后重试。")
+            if (error is ApkInvalidInputException) {
+                val msg = error.message ?: "所选文件不是有效的 APK 安装包。"
+                statusText = msg
+                logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error=ApkInvalidInputException reason=${error.reasonCode}", DiagnosticResult.FAILURE)
+                activity.showError(msg)
+            } else {
+                statusText = "当次验证安装未完成。请按设备提示重试。"
+                logAction("adb", "install", "mode=${if (modeCompatible) "l06_compatible" else "standard"} count=0 error_type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
+                activity.showError("当次验证安装未完成，请核对设备提示或重新连接后重试。")
+            }
         } finally {
             verification?.fill('\u0000')
             temporary?.delete()
@@ -1758,13 +1798,30 @@ class AdbInstallPage(
 
     private fun copyUriToPrivateFile(uri: Uri): File {
         val output = File.createTempFile("adb-install-", ".apk", activity.cacheDir)
-        try {
-            val input = activity.contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取所选 APK。")
-            input.use { source -> FileOutputStream(output).use { destination -> source.copyTo(destination) } }
-            return output
-        } catch (error: Throwable) {
-            output.delete()
-            throw error
+        val rawName = uri.queryDisplayName(activity, fallback = "")
+        val kind = ApkFileNamingPolicy.kindLabel(rawName)
+        return when (val validation = ApkFileNamingPolicy.copyStreamAndValidateApk(
+            openInput = { activity.contentResolver.openInputStream(uri) },
+            destination = output
+        )) {
+            is ApkValidationResult.Valid -> {
+                ToolboxDiagnostics.event(
+                    "adb",
+                    "validate",
+                    DiagnosticResult.SUCCESS,
+                    ApkFileNamingPolicy.formatDiagnosticDetail("remote_install", kind, sizeBytes = validation.sizeBytes)
+                )
+                output
+            }
+            is ApkValidationResult.Invalid -> {
+                ToolboxDiagnostics.event(
+                    "adb",
+                    "validate",
+                    DiagnosticResult.FAILURE,
+                    ApkFileNamingPolicy.formatDiagnosticDetail("remote_install", kind, reason = validation.reasonCode)
+                )
+                throw ApkInvalidInputException(validation.reasonCode, validation.userMessage)
+            }
         }
     }
 

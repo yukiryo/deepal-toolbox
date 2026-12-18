@@ -12,6 +12,7 @@ import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.privilege.PrivilegeBackend
 import dev.deepal.toolbox.privilege.PrivilegeOperation
 import dev.deepal.toolbox.privilege.PrivilegeOperationGate
+import dev.deepal.toolbox.ui.queryDisplayName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -137,11 +138,31 @@ object ApkInstaller {
         if (!cache.exists() && !cache.mkdirs()) throw IllegalStateException("无法创建安装缓存")
         pruneOldCache(cache)
         val staged = File(cache, "install-${System.currentTimeMillis()}.apk")
-        context.contentResolver.openInputStream(apk)?.use { input ->
-            staged.outputStream().use { output -> input.copyTo(output) }
-        } ?: throw IllegalStateException("无法读取所选 APK")
-        if (staged.length() == 0L) throw IllegalStateException("所选 APK 是空文件")
-        return staged
+        val rawName = apk.queryDisplayName(context, fallback = "")
+        val kind = ApkFileNamingPolicy.kindLabel(rawName)
+        return when (val validation = ApkFileNamingPolicy.copyStreamAndValidateApk(
+            openInput = { context.contentResolver.openInputStream(apk) },
+            destination = staged
+        )) {
+            is ApkValidationResult.Valid -> {
+                ToolboxDiagnostics.event(
+                    "installer",
+                    "validate",
+                    DiagnosticResult.SUCCESS,
+                    ApkFileNamingPolicy.formatDiagnosticDetail("local_install", kind, sizeBytes = validation.sizeBytes)
+                )
+                staged
+            }
+            is ApkValidationResult.Invalid -> {
+                ToolboxDiagnostics.event(
+                    "installer",
+                    "validate",
+                    DiagnosticResult.FAILURE,
+                    ApkFileNamingPolicy.formatDiagnosticDetail("local_install", kind, reason = validation.reasonCode)
+                )
+                throw ApkInvalidInputException(validation.reasonCode, validation.userMessage)
+            }
+        }
     }
 
     private fun launchSystemInstaller(context: Context, apkFile: File) {

@@ -51,10 +51,12 @@ import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.*
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.installer.ApkFileNamingPolicy
 import dev.deepal.toolbox.tools.UpdateSettingsPanel
 import dev.deepal.toolbox.ui.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.File
 
 internal data class CompanionStatus(val title: String, val message: String, val hint: String)
 
@@ -63,9 +65,21 @@ internal fun CompanionState.status(): CompanionStatus {
     val detail = when {
         action == CompanionAction.SCAN -> message.ifBlank { CompanionUiPolicy.SCAN_PENDING }
         action == CompanionAction.CONNECT && session.operationBusy && session.message.isNotBlank() -> connection.message
-        else -> message.ifBlank { connection.message }
+        else -> if (message.isBlank()) connection.message
+            else CompanionUiPolicy.statusDetail(action, message, progress)
     }
     return CompanionStatus(connection.title, detail, connectionHint)
+}
+
+/** Material 3 线性进度条：4dp 圆角轨道、圆角端点与末端停止指示点。出处：https://m3.material.io/components/progress-indicators/overview */
+private fun Context.mdProgressBar(): LinearProgressIndicator = progress().apply {
+    trackThickness = dp(4f)
+    trackCornerRadius = dp(2f)
+    trackStopIndicatorSize = dp(4f)
+    indicatorTrackGapSize = dp(2f)
+    setIndicatorColor(colorOf(R.color.deepal_primary))
+    setTrackColor(colorOf(R.color.deepal_surface_container_highest))
+    visibility = View.VISIBLE
 }
 
 class CompanionScreen(private val activity: MainActivity, private val enterPreview: () -> Unit) {
@@ -97,6 +111,8 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private lateinit var statusArea: ScrollView
     private lateinit var statusText: MaterialTextView
     private lateinit var progress: LinearProgressIndicator
+    private var progressRow: LinearLayout? = null
+    private var progressPercent: MaterialTextView? = null
     private var connectionScroll: ScrollView? = null
     private var connectionTitle: MaterialTextView? = null
     private var connectionMessage: MaterialTextView? = null
@@ -118,6 +134,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private var quickSheetSpinner: CircularProgressIndicator? = null
     private var quickSheetMessage: MaterialTextView? = null
     private var quickSheetProgress: LinearProgressIndicator? = null
+    private var quickSheetPercent: MaterialTextView? = null
     private var quickSheetCandidates: LinearLayout? = null
     private var quickSheetActions: LinearLayout? = null
     private var renderedQuickStage: QuickCarInstallStage? = null
@@ -130,6 +147,8 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private var renderedQuickCandidatesBusy = false
     private var quickPasswordDialog: AlertDialog? = null
     private var quickPasswordRejected = false
+    private var pendingExternalDialog: AlertDialog? = null
+    private var promptedPendingFile: File? = null
     private val bindings = mutableListOf<(CompanionState) -> Unit>()
 
     // 无论首帧是手机还是车机，都在 Activity STARTED 前注册；旋转后无需重新注册。
@@ -175,8 +194,24 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         }
         statusArea = context.cappedScroll(minOf(96f, context.resources.configuration.screenHeightDp / 5f), statusText)
         column.addView(statusArea, fillWrap())
-        progress = context.progress()
-        column.addView(progress, fillWrap())
+        progress = context.mdProgressBar()
+        val percentText = context.text("", TextStyles.LabelMedium, TextTone.SECONDARY).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minWidth = context.dp(44f)
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_END
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        progressPercent = percentText
+        progressRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dp(16f), context.dp(2f), context.dp(16f), context.dp(8f))
+            visibility = View.GONE
+            // allow-two-column: 进度条与百分比文字同行排布，不是双列面板
+            addView(progress, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = context.dp(12f) })
+            addView(percentText, LinearLayout.LayoutParams(-2, -2))
+        }
+        column.addView(progressRow, fillWrap())
         page = FrameLayout(context)
         column.addView(page, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(column, CoordinatorLayout.LayoutParams(-1, -1))
@@ -269,6 +304,8 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         activity.dismissMessage()
         dismissQuickSheetForDetach()
         dismissQuickPasswordDialog()
+        dismissPendingExternalDialog()
+        promptedPendingFile = null
         if (::root.isInitialized) {
             rootLayoutListener?.let(root::removeOnLayoutChangeListener)
         }
@@ -641,10 +678,10 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         context.addSpace(this, 12)
         val fileCard = context.card(column(16).apply {
             addView(context.text("从文件安装其他应用", TextStyles.TitleMedium, TextTone.PRIMARY))
-            addView(context.text("可多选 APK。安装分片应用时，请选齐主包和全部分片。", TextStyles.BodyMedium, TextTone.SECONDARY))
+            addView(context.text("可多选 APK（含 QQ / 微信保存的 .apk.1、.apk.2 等）。安装分片应用时，请选齐主包和全部分片。", TextStyles.BodyMedium, TextTone.SECONDARY))
             connectShortcut(ButtonStyle.TONAL)
             action("选择 APK 文件", ButtonStyle.TONAL, visible = { it.session.connected }, enabled = ::canOperate) {
-                launchPicker { pickApks.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }
+                launchPicker { pickApks.launch(ApkFileNamingPolicy.PICKER_MIME_TYPES) }
             }
         }, CardStyle.FILLED).apply {
             strokeWidth = context.dp(1f)
@@ -728,8 +765,13 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         moreSection?.bind(state)
         progress.isIndeterminate = state.progress == null
         val pageBusy = state.action != null || (state.session.operationBusy && !state.quickInstall.visible)
-        progress.visibility = if (pageBusy || (localList != null && state.localAppsLoading)) View.VISIBLE else View.GONE
+        val showProgress = pageBusy || (localList != null && state.localAppsLoading)
+        progressRow?.visibility = if (showProgress) View.VISIBLE else View.GONE
         state.progress?.let { progress.setProgressCompat(it, true) }
+        progressPercent?.apply {
+            text = CompanionUiPolicy.progressLabel(state.progress)
+            visibility = if (state.progress == null) View.GONE else View.VISIBLE
+        }
         connectionTitle?.text = status.title
         connectionMessage?.apply { if (text != status.message) text = status.message }
         connectionHint?.apply {
@@ -767,6 +809,59 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         updateLocalList(state)
         updateCarList(state)
         syncQuickInstallSheet(state)
+        maybePromptPendingExternalApk(state)
+    }
+
+    fun isCarConnected(): Boolean = model.state.value.session.connected
+
+    fun installExternalApkToCar(stagedFile: File, displayName: String, sizeBytes: Long) {
+        val current = model.state.value
+        if (canOperate(current)) {
+            if (navState.showingMore || navState.managingApps || navState.tab != CompanionDestination.INSTALL) {
+                select(CompanionDestination.INSTALL)
+            }
+            model.installExternalApkFile(stagedFile, displayName)
+        } else {
+            model.stagePendingExternalApk(stagedFile, displayName, sizeBytes)
+            if (navState.showingMore || navState.managingApps || navState.tab != CompanionDestination.CONNECTION) {
+                select(CompanionDestination.CONNECTION)
+            }
+            activity.showMessage("已暂存外部安装包，连上车机后将自动提示安装")
+        }
+    }
+
+    private fun dismissPendingExternalDialog() {
+        pendingExternalDialog?.dismiss()
+        pendingExternalDialog = null
+    }
+
+    private fun maybePromptPendingExternalApk(state: CompanionState) {
+        val pending = state.pendingExternalApk ?: run {
+            promptedPendingFile = null
+            return
+        }
+        if (!mounted || activity.isFinishing || activity.isDestroyed) return
+        if (!state.session.connected || state.busy || state.quickInstall.busy) return
+        if (promptedPendingFile == pending.file || pendingExternalDialog?.isShowing == true) return
+        promptedPendingFile = pending.file
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle("安装已暂存的外部安装包")
+            .setMessage("车机已连接，是否立即将「${pending.displayName}」（${size(pending.sizeBytes)}）安装到车机？")
+            .setPositiveButton("立即安装") { _, _ ->
+                if (!mounted) return@setPositiveButton
+                select(CompanionDestination.INSTALL)
+                model.installPendingExternalApk()
+            }
+            .setNegativeButton("暂不安装") { _, _ ->
+                model.clearPendingExternalApk()
+            }
+            .create()
+        dialog.setOnDismissListener {
+            if (pendingExternalDialog === dialog) pendingExternalDialog = null
+        }
+        pendingExternalDialog = dialog
+        dialog.show()
+        activity.fitDialogWindow(dialog)
     }
 
     private fun syncQuickInstallSheet(state: CompanionState) {
@@ -844,11 +939,24 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         sheetContent.addView(statusRow, fillWrap())
         context.addSpace(sheetContent, 12)
 
-        val bar = context.progress().apply {
+        val bar = context.mdProgressBar().apply {
             showAnimationBehavior = LinearProgressIndicator.SHOW_NONE
             hideAnimationBehavior = LinearProgressIndicator.HIDE_NONE
         }.also { quickSheetProgress = it }
-        sheetContent.addView(bar, fillWrap())
+        val barPercent = context.text("", TextStyles.LabelMedium, TextTone.SECONDARY).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minWidth = context.dp(44f)
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_END
+            visibility = View.GONE
+        }.also { quickSheetPercent = it }
+        val barRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // allow-two-column: 进度条与百分比文字同行排布，不是双列面板
+            addView(bar, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = context.dp(12f) })
+            addView(barPercent, LinearLayout.LayoutParams(-2, -2))
+        }
+        sheetContent.addView(barRow, fillWrap())
 
         val candidates = column(0).also { quickSheetCandidates = it }
         sheetContent.addView(candidates, fillWrap().apply { topMargin = context.dp(12f) })
@@ -919,14 +1027,20 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         quickSheetSpinner?.visibility = if (showSpinner) View.VISIBLE else View.GONE
 
         quickSheetProgress?.let { bar ->
+            val percentView = quickSheetPercent
             when {
                 quick.cancelling || quick.commandPending -> setQuickProgressIndeterminate(bar)
                 uiState == null -> setQuickProgressIndeterminate(bar)
-                uiState.progressMode == QuickCarProgressMode.HIDDEN -> bar.visibility = View.GONE
+                uiState.progressMode == QuickCarProgressMode.HIDDEN -> {
+                    bar.visibility = View.GONE
+                    percentView?.visibility = View.GONE
+                }
                 uiState.progressMode == QuickCarProgressMode.INDETERMINATE -> setQuickProgressIndeterminate(bar)
                 else -> {
                     bar.visibility = View.VISIBLE
                     bar.setProgressCompat(uiState.percent, true)
+                    percentView?.text = CompanionUiPolicy.progressLabel(uiState.percent)
+                    percentView?.visibility = View.VISIBLE
                 }
             }
         }
@@ -1030,6 +1144,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         }
         bar.isIndeterminate = true
         bar.visibility = View.VISIBLE
+        quickSheetPercent?.visibility = View.GONE
     }
 
     private fun dismissQuickSheetForDetach() {
@@ -1046,6 +1161,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         quickSheetSpinner = null
         quickSheetMessage = null
         quickSheetProgress = null
+        quickSheetPercent = null
         quickSheetCandidates = null
         quickSheetActions = null
         hasRenderedQuickSheetState = false

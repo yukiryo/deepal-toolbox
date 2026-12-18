@@ -359,6 +359,8 @@ class AdbInstaller private constructor(
         var sessionId = -1L
         var requestedMode = connectionMode
         val started = System.nanoTime()
+        var lastPhase = "prepare"
+        var lastPercent = 0
         try {
             val commandGeneration = if (requestedMode == AdbMode.STANDARD) server.commandGeneration() else null
             endpoint = connected ?: throw IllegalStateException("请先选择自己的设备并完成配对或主机授权。")
@@ -393,6 +395,11 @@ class AdbInstaller private constructor(
                 "Success"
             } else {
                 val session = l06Session ?: throw IllegalStateException("L06 兼容连接已断开，请重新连接。")
+                val trackedProgress: (String, Int) -> Unit = { message, percent ->
+                    lastPhase = installPhase(message)
+                    lastPercent = percent.coerceIn(0, 100)
+                    progress(message, percent)
+                }
                 try {
                     session.install(
                         apk = apk,
@@ -400,7 +407,7 @@ class AdbInstaller private constructor(
                         autoSubmitDefaultOnPrompt = autoSubmitDefaultOnPrompt,
                         relaunchComponentOnSelfUpdate = relaunchComponent,
                         onBeforeInstallCommand = null,
-                        progress = progress
+                        progress = trackedProgress
                     ).also {
                         requireCurrentSession(sessionId, endpoint, requestedMode)
                         if (session.isShellAuthorized()) verificationScope.authorize(endpoint, requestedMode)
@@ -423,7 +430,11 @@ class AdbInstaller private constructor(
         } catch (error: Throwable) {
             val failureCode = (error as? LocalAdbPackageRejectedException)
                 ?.failureCode?.let(LocalAdbPolicy::formatPackageFailureToken).orEmpty()
-            val detail = if (failureCode.isNotEmpty()) "failure_code=$failureCode" else ""
+            val detail = buildList {
+                if (failureCode.isNotEmpty()) add("failure_code=$failureCode")
+                add("phase=$lastPhase")
+                if (lastPhase == "upload") add("percent=$lastPercent")
+            }.joinToString(" ")
             diagnostic.record(AdbDiagnosticRecord(
                 "install", "failure", requestedMode.name.lowercase(), 0, elapsed(started),
                 error.javaClass.simpleName, detail
@@ -589,6 +600,16 @@ class AdbInstaller private constructor(
     }
 
     fun canReuseVerification(endpoint: AdbEndpoint): Boolean = verificationScope.canReuse(endpoint, connectionMode)
+
+    /** 只把内部安装进度文案归类为稳定的脱敏阶段名，供失败诊断定位卡点。 */
+    private fun installPhase(message: String): String = when {
+        message == "sync_opened" -> "sync_opened"
+        message.contains("确认设备文件传输") -> "detect_sync"
+        message.contains("传送") -> "upload"
+        message.contains("安装") -> "install_command"
+        message == "Success" -> "done"
+        else -> "prepare"
+    }
 }
 
 internal class AdbVerificationScope {

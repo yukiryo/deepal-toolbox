@@ -18,6 +18,21 @@
 
 ### 安全
 
+## [2.2.0] - 2026-12-18
+
+### 新增
+
+- 支持在 QQ / 微信 / 文件管理里点击 `.apk` 或 QQ、微信保存的 `.apk.1`、`.apk.2` 等安装包时，选择「深蓝L06工具箱」直接打开：车机形态会校验安装包后进入「安装 APK」页并预选；手机伴侣形态会弹出「打开外部安装包」对话框，可直接安装到本机、安装到已连接车机，或暂存后连接车机再提示安装。
+- 手机伴侣新增 Material 3 风格线性进度条（圆角轨道、圆角端点与末端停止指示点），右侧显示百分比数字，统一用于「安装」页顶部状态区与一键安装底部工作表。
+
+### 修复
+
+- 修复手机伴侣安装应用到车机时安装中途偶发超时失败（`SocketTimeoutException`）的问题：上传通道不再继承探测残留的约 3 秒读超时，控制帧、写入确认与上传结束确认改为显式超时（30 秒 / 60 秒），手机热点或无线网络 3～60 秒短时抖动可继续等待而不再立即失败。
+- 安装超时或连接中断时显示准确原因（「安装超时：…」「安装中断：…」），不再误报为安装包、签名或存储空间问题；一键安装超时提示同步补充网络原因。
+- 安装失败脱敏诊断日志补充安装阶段（`phase=`）与上传进度（`percent=`）；建议优先使用车机热点或稳定 Wi-Fi，手机热点省电或降频可能导致短时断流。
+- 修复 QQ / 微信保存的 `xxx.apk.1`（及 `.apk.2`、`.apk.1.1` 等）安装包在工具箱「安装 APK」「修改 APK」「手机伴侣」选择文件时因系统把未知扩展名判为 `application/octet-stream` 而选不到的问题：文件选择器改为可选任意文件并在安装前校验 ZIP 与 `AndroidManifest.xml` 结构，选到非 APK 会明确提示；选中后沿用原有复制为 `.apk` 再安装或修改的流程。
+- 「修改 APK」导出文件名对 `.apk.1` 等输入统一归一为 `xxx-修改.apk`，不再出现 `xxx.apk.1-修改.apk`。
+
 ## [2.1.4] - 2026-12-18
 
 ### 修复
@@ -626,7 +641,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.4...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.2.0...Kotlin
+[2.2.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.4...v2.2.0
 [2.1.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.3...v2.1.4
 [2.1.3]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.1...v2.1.2

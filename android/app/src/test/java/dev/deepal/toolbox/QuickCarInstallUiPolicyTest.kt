@@ -122,6 +122,15 @@ class QuickCarInstallUiPolicyTest {
         assertFalse(generic.message.contains("do-not-display"))
     }
 
+    @Test fun timeoutFailureMentionsNetworkAndCarAuthorization() {
+        val state = QuickCarInstallUiPolicy.resolve(QuickCarInstallStage.Failed("", "SocketTimeoutException"))
+        assertEquals(
+            "等待车机响应超时，请确认手机与车机仍在同一网络，并检查车机调试授权后重试。",
+            state.message
+        )
+        assertFalse(state.busy)
+    }
+
     @Test fun quickBadgeExplainsEveryStageWithoutLeakingStageDetails() {
         val states = listOf(
             null to "准备中",

@@ -206,6 +206,44 @@ class L06AdbClientProtocolTest {
     }
 
     @Test
+    fun slowSyncDataAcknowledgementUsesTransferTimeoutInsteadOfProbeTimeoutLeftover() {
+        FakeDevice(noPassword = true, delaySyncDataAckMs = 400).use { device ->
+            withClient(device, transferAckTimeoutMs = 2_000, probeTimeoutMs = 120) { client, apk ->
+                apk.writeBytes(ByteArray(128 * 1024) { (it % 127).toByte() })
+                client.connect(1)
+                val progress = mutableListOf<Pair<String, Int>>()
+                assertEquals("Success", client.install(apk, charArrayOf()) { message, percent ->
+                    progress += message to percent
+                })
+                assertEquals(apk.length().toInt(), device.uploadedBytes)
+                assertTrue(progress.contains("正在传送 APK…" to 0))
+            }
+        }
+    }
+
+    @Test
+    fun syncDataAcknowledgementTimeoutFailsWithExplicitTransferTimeout() {
+        FakeDevice(noPassword = true, delaySyncDataAckMs = 800).use { device ->
+            device.expectClientDisconnect()
+            withClient(device, transferAckTimeoutMs = 200, probeTimeoutMs = 120) { client, apk ->
+                client.connect(1)
+                val started = System.nanoTime()
+                try {
+                    client.install(apk, charArrayOf()) { _, _ -> }
+                    throw AssertionError("Expected a write acknowledgement timeout.")
+                } catch (error: java.net.SocketTimeoutException) {
+                    assertTrue(
+                        "超时消息应指出写入确认超时：${error.message}",
+                        error.message.orEmpty().contains("等待车机确认写入超时")
+                    )
+                }
+                val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                assertTrue("写入确认应按注入的传输超时快速失败：${elapsed}ms", elapsed < 4_000)
+            }
+        }
+    }
+
+    @Test
     fun blankInputUsesActualBuiltInValueAndShellProofBeforeAnySyncUpload() {
         FakeDevice().use { device ->
             withClient(device) { client, apk ->
@@ -464,6 +502,8 @@ class L06AdbClientProtocolTest {
         currentSession: () -> Long = { 1L },
         authConfirmTimeoutMs: Int = 60_000,
         onAwaitingDeviceAuth: (() -> Unit)? = null,
+        transferAckTimeoutMs: Int = 60_000,
+        probeTimeoutMs: Int = 3_000,
         action: (L06AdbClient, File) -> Unit
     ) {
         val directory = Files.createTempDirectory("l06-adb-protocol-").toFile()
@@ -476,7 +516,8 @@ class L06AdbClientProtocolTest {
         val client = L06AdbClient(
             AdbEndpoint("127.0.0.1", device.port), null, keys,
             selected = { true }, currentSession = currentSession,
-            authConfirmTimeoutMs = authConfirmTimeoutMs, onAwaitingDeviceAuth = onAwaitingDeviceAuth
+            authConfirmTimeoutMs = authConfirmTimeoutMs, onAwaitingDeviceAuth = onAwaitingDeviceAuth,
+            transferAckTimeoutMs = transferAckTimeoutMs, probeTimeoutMs = probeTimeoutMs
         )
         try {
             action(client, apk)
@@ -495,6 +536,7 @@ class L06AdbClientProtocolTest {
         private val asciiSync: Boolean = false,
         private val peerMaxData: Int = 262144,
         private val blockOnFirstSyncWrite: Boolean = false,
+        private val delaySyncDataAckMs: Long = 0L,
         private val promptDelayMs: Long = 0L,
         private val noPassword: Boolean = false,
         private val holdAuthorization: Boolean = false,
@@ -538,6 +580,7 @@ class L06AdbClientProtocolTest {
         private val services = mutableMapOf<Int, String>()
         private val syncBuffers = mutableMapOf<Int, ByteArray>()
         private val syncTargets = mutableMapOf<Int, String>()
+        private val delayedFirstSyncData = AtomicBoolean(false)
         @Volatile private var authenticated = permissionDenied || noPassword
         @Volatile private var promptSent = false
         private val token = ByteArray(20) { (it * 13 + 7).toByte() }
@@ -575,6 +618,10 @@ class L06AdbClientProtocolTest {
                                     if (!releaseSyncWrite.await(5, TimeUnit.SECONDS)) {
                                         throw java.net.SocketTimeoutException("Test sync write was not released.")
                                     }
+                                }
+                                if (delaySyncDataAckMs > 0 && services[frame.arg0] == "sync:" &&
+                                    isSyncDataFrame(frame) && delayedFirstSyncData.compareAndSet(false, true)) {
+                                    Thread.sleep(delaySyncDataAckMs)
                                 }
                                 send(AdbWireCodec.OKAY, frame.arg1, frame.arg0)
                                 if (services[frame.arg0] == "shell:") shell(frame.arg0, frame.payload)
@@ -808,6 +855,17 @@ class L06AdbClientProtocolTest {
         }
 
         private fun write(channel: Int, payload: ByteArray) = send(AdbWireCodec.WRTE, channel + 100, channel, payload)
+
+        private fun isSyncDataFrame(frame: AdbWireFrame): Boolean {
+            if (frame.payload.size < 8) return false
+            return if (asciiSync) {
+                frame.payload[0] == 'D'.code.toByte() && frame.payload[1] == 'A'.code.toByte() &&
+                    frame.payload[2] == 'T'.code.toByte() && frame.payload[3] == 'A'.code.toByte()
+            } else {
+                frame.payload[0] == 6.toByte() && frame.payload[1] == 0.toByte() &&
+                    frame.payload[2] == 0.toByte() && frame.payload[3] == 0.toByte()
+            }
+        }
 
         private fun send(command: Int, arg0: Int, arg1: Int, payload: ByteArray = byteArrayOf()) {
             synchronized(sendLock) {

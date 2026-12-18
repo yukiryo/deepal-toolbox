@@ -203,7 +203,9 @@ internal class L06AdbClient(
     private val localBindAddress: InetAddress? = null,
     private val connectTimeoutMs: Int = 8_000,
     private val authConfirmTimeoutMs: Int = 60_000,
-    private val onAwaitingDeviceAuth: (() -> Unit)? = null
+    private val onAwaitingDeviceAuth: (() -> Unit)? = null,
+    private val transferAckTimeoutMs: Int = TRANSFER_ACK_TIMEOUT_MS,
+    private val probeTimeoutMs: Int = PROBE_TIMEOUT_MS
 ) : AutoCloseable {
     private val socket = Socket()
     private lateinit var input: DataInputStream
@@ -384,6 +386,7 @@ internal class L06AdbClient(
                 progress("sync_opened", 0)
                 try {
                     checkCurrentSession("设备连接已取消，未上传 APK。")
+                    progress("正在传送 APK…", 0)
                     upload(sync, apk, temporary, syncCodec) { percent -> progress("正在传送 APK…", percent) }
                 } finally { closeChannel(sync) }
                 progress("正在安装应用…", 100)
@@ -722,7 +725,7 @@ internal class L06AdbClient(
                 if (count == 0) continue
                 require(totalBytes == null || count <= totalBytes - sent) { "待上传文件超过预期大小。" }
                 val packet = syncPacket(codec.data, buffer.copyOf(count))
-                writeChannel(channel, packet) { check(!isCancelled()) }
+                writeChannel(channel, packet, transferAckTimeoutMs) { check(!isCancelled()) }
                 packet.fill(0)
                 sent += count
                 progress(sent, totalBytes)
@@ -730,12 +733,12 @@ internal class L06AdbClient(
             check(!isCancelled()) { "文件传输已取消。" }
             require(totalBytes == null || sent == totalBytes) { "待上传文件不完整。" }
             writeChannel(channel, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(codec.done).putInt((System.currentTimeMillis() / 1000).toInt()).array())
-            val reply = readChannelUInt32(channel, 15_000)
-            val size = readChannelUInt32(channel, 15_000)
+                .putInt(codec.done).putInt((System.currentTimeMillis() / 1000).toInt()).array(), transferAckTimeoutMs)
+            val reply = readChannelUInt32(channel, transferAckTimeoutMs)
+            val size = readChannelUInt32(channel, transferAckTimeoutMs)
             if (reply == codec.fail) {
                 val errorSize = size.coerceAtMost(64 * 1024)
-                if (errorSize > 0) readChannelBytes(channel, errorSize, 15_000)
+                if (errorSize > 0) readChannelBytes(channel, errorSize, transferAckTimeoutMs)
                 throw IllegalStateException("设备拒绝接收文件。")
             }
             check(reply == codec.okay && size == 0) { "设备未确认文件传送完成。" }
@@ -746,17 +749,30 @@ internal class L06AdbClient(
     private fun openChannel(service: String): Int {
         val local = nextLocalId++
         writeFrame(AdbWireCodec.OPEN, local, 0, (service + '\u0000').toByteArray())
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CONTROL_ACK_TIMEOUT_MS.toLong())
         while (true) {
-            readOneFrameIntoQueues()
             if (local in closedChannels) throw java.io.IOException("设备拒绝打开调试通道。")
             if (local in acknowledgedChannels) {
                 acknowledgedChannels.remove(local)
                 return local
             }
+            val remaining = ((deadline - System.nanoTime()) / 1_000_000).toInt()
+            if (remaining <= 0) throw java.net.SocketTimeoutException("等待车机打开调试通道超时。")
+            socket.soTimeout = remaining
+            try {
+                readOneFrameIntoQueues()
+            } catch (_: java.net.SocketTimeoutException) {
+                if (System.nanoTime() >= deadline) throw java.net.SocketTimeoutException("等待车机打开调试通道超时。")
+            }
         }
     }
 
-    private fun writeChannel(local: Int, bytes: ByteArray, beforeEachChunk: (() -> Unit)? = null) {
+    private fun writeChannel(
+        local: Int,
+        bytes: ByteArray,
+        ackTimeoutMs: Int = CONTROL_ACK_TIMEOUT_MS,
+        beforeEachChunk: (() -> Unit)? = null
+    ) {
         if (local in closedChannels) throw java.io.IOException("设备关闭了调试通道。")
         val chunkSize = AdbWireCodec.maxFramePayload(peerMaxData)
         var offset = 0
@@ -764,15 +780,23 @@ internal class L06AdbClient(
             beforeEachChunk?.invoke()
             val end = minOf(offset + chunkSize, bytes.size)
             writeFrame(AdbWireCodec.WRTE, local, remoteIds[local] ?: 0, bytes.copyOfRange(offset, end))
-            awaitWriteAcknowledgement(local)
+            awaitWriteAcknowledgement(local, ackTimeoutMs)
             offset = end
         } while (offset < bytes.size)
     }
 
-    private fun awaitWriteAcknowledgement(local: Int) {
+    private fun awaitWriteAcknowledgement(local: Int, timeoutMs: Int) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
         while (local !in acknowledgedChannels) {
             if (local in closedChannels) throw java.io.IOException("设备关闭了调试通道。")
-            readOneFrameIntoQueues()
+            val remaining = ((deadline - System.nanoTime()) / 1_000_000).toInt()
+            if (remaining <= 0) throw java.net.SocketTimeoutException("等待车机确认写入超时。")
+            socket.soTimeout = remaining
+            try {
+                readOneFrameIntoQueues()
+            } catch (_: java.net.SocketTimeoutException) {
+                if (System.nanoTime() >= deadline) throw java.net.SocketTimeoutException("等待车机确认写入超时。")
+            }
         }
         acknowledgedChannels.remove(local)
     }
@@ -842,10 +866,10 @@ internal class L06AdbClient(
             val channel = openChannel("sync:")
             try {
                 writeChannel(channel, syncPacket(codec.stat, "/data/local/tmp".toByteArray()))
-                val responseId = readChannelUInt32(channel, 3000)
+                val responseId = readChannelUInt32(channel, probeTimeoutMs)
                 if (responseId == codec.fail) throw IllegalStateException("sync stat returned failure")
                 if (responseId == codec.stat) {
-                    readChannelBytes(channel, 12, 3000)
+                    readChannelBytes(channel, 12, probeTimeoutMs)
                     return codec
                 }
                 throw IllegalStateException("sync stat response did not match")
@@ -860,7 +884,7 @@ internal class L06AdbClient(
 
     private fun upload(channel: Int, apk: File, remote: String, codec: L06SyncCodec, progress: (Int) -> Unit) {
         checkCurrentSession("设备选择已改变，未上传 APK。")
-        writeChannel(channel, syncPacket(codec.send, "$remote,33206".toByteArray()))
+        writeChannel(channel, syncPacket(codec.send, "$remote,33206".toByteArray()), transferAckTimeoutMs)
         apk.inputStream().buffered().use { input ->
             val bytes = ByteArray(65536)
             var sent = 0L
@@ -869,7 +893,7 @@ internal class L06AdbClient(
                 if (size < 0) break
                 checkCurrentSession("设备选择已改变，已停止 APK 上传。")
                 val frame = syncPacket(codec.data, bytes.copyOf(size))
-                writeChannel(channel, frame) {
+                writeChannel(channel, frame, transferAckTimeoutMs) {
                     checkCurrentSession("设备连接已取消，已停止 APK 上传。")
                     checkCurrentSession("设备选择已改变，已停止 APK 上传。")
                 }
@@ -880,12 +904,12 @@ internal class L06AdbClient(
         }
         checkCurrentSession("设备选择已改变，已停止 APK 上传。")
         writeChannel(channel, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(codec.done)
-            .putInt((System.currentTimeMillis() / 1000).toInt()).array())
-        val replyId = readChannelUInt32(channel, 15_000)
-        val replySize = readChannelUInt32(channel, 15_000)
+            .putInt((System.currentTimeMillis() / 1000).toInt()).array(), transferAckTimeoutMs)
+        val replyId = readChannelUInt32(channel, transferAckTimeoutMs)
+        val replySize = readChannelUInt32(channel, transferAckTimeoutMs)
         if (replyId == codec.fail) {
             val errorSize = replySize.coerceAtMost(64 * 1024)
-            readChannelBytes(channel, errorSize, 15_000)
+            readChannelBytes(channel, errorSize, transferAckTimeoutMs)
             throw IllegalStateException("设备拒绝接收 APK 文件。")
         }
         if (replyId != codec.okay || replySize != 0) {
@@ -976,5 +1000,11 @@ internal class L06AdbClient(
         pendingPayloads.clear()
         acknowledgedChannels.clear()
         closedChannels.clear()
+    }
+
+    private companion object {
+        const val CONTROL_ACK_TIMEOUT_MS = 30_000
+        const val TRANSFER_ACK_TIMEOUT_MS = 60_000
+        const val PROBE_TIMEOUT_MS = 3_000
     }
 }
