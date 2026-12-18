@@ -47,6 +47,7 @@ object AmbientRhythmSettings {
     const val OUTCOME_YIELD_QQ = "yield_qq"
     const val OUTCOME_YIELD_CALL = "yield_call"
     const val OUTCOME_PREVIEW = "preview"
+    const val OUTCOME_CAR_LIGHT_OFF = "car_light_off"
     const val OUTCOME_STOPPED = "stopped"
     const val OUTCOME_ERROR = "error"
 

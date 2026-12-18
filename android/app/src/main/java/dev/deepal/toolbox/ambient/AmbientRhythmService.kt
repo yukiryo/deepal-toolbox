@@ -54,6 +54,10 @@ class AmbientRhythmService : Service() {
     private var lastCarRhythmActive: Boolean? = null
     private var lastFrameWriteIssue = ""
     private var lastCarStatePollMs = 0L
+    private var waitingForCarLightOn = false
+    private var lastOpenOrReopenMs = 0L
+    private var reopenAttempts = 0
+    private var reopenExhaustedLogged = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
@@ -82,6 +86,7 @@ class AmbientRhythmService : Service() {
         if (intent?.action == ACTION_STOP) {
             val stopGen = ++sessionGeneration
             stopPending = true
+            stopRequestedByAction = false
             AmbientRhythmSettings.writeEnabled(this, false)
             ToolboxDiagnostics.event(MODULE, "stop", DiagnosticResult.START, "收到停止氛围灯音乐律动请求")
             val handler = workerHandler
@@ -121,6 +126,7 @@ class AmbientRhythmService : Service() {
             return START_NOT_STICKY
         }
 
+        stopRequestedByAction = false
         if (!AmbientRhythmSettings.enabled(this)) {
             stopPending = false
             sessionActive = false
@@ -162,6 +168,7 @@ class AmbientRhythmService : Service() {
     override fun onDestroy() {
         isRunning = false
         stopPending = false
+        stopRequestedByAction = false
         sessionActive = false
         sessionGeneration++
         val handler = workerHandler
@@ -233,6 +240,10 @@ class AmbientRhythmService : Service() {
         lastCarRhythmActive = null
         lastFrameWriteIssue = ""
         lastCarStatePollMs = 0L
+        waitingForCarLightOn = false
+        lastOpenOrReopenMs = nowMs
+        reopenAttempts = 0
+        reopenExhaustedLogged = false
         visualizerDegradedLogged = false
         lastVisualizerRetryMs = nowMs
 
@@ -250,11 +261,7 @@ class AmbientRhythmService : Service() {
                 "启动时命中避让：${initialYield.label}"
             )
         } else {
-            captureCarAmbientSnapshot("car_state_open_before", phase = "start", forceLog = true, updateBaseline = false)
-            carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
-            lightOpened = carHardwareReady
-            captureCarAmbientSnapshot("car_state_open_after", phase = "start", forceLog = true, updateBaseline = true)
-            attachVisualizer()
+            startOrPauseForCarLight(snap, phase = "start", nowMs = nowMs)
         }
 
         scheduleNextTick(0L)
@@ -289,7 +296,7 @@ class AmbientRhythmService : Service() {
     }
 
     private fun tickOnWorker() {
-        if (stopPending || !started) {
+        if (stopPending || stopRequestedByAction || !started) {
             return
         }
         if (!AmbientRhythmSettings.enabled(applicationContext)) {
@@ -330,11 +337,17 @@ class AmbientRhythmService : Service() {
         }
         if (nowMs - lastCarStatePollMs >= CAR_STATE_POLL_MS) {
             lastCarStatePollMs = nowMs
-            pollCarAmbientState()
+            pollCarAmbientState(nowMs)
         }
 
         if (activeYield != AmbientRhythmPolicy.YieldReason.NONE) {
             writeRuntimeThrottled(nowMs, null, activeYield, force = false)
+            scheduleNextTick(YIELD_IDLE_TICK_MS)
+            return
+        }
+
+        if (waitingForCarLightOn) {
+            writeRuntimeThrottled(nowMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = false)
             scheduleNextTick(YIELD_IDLE_TICK_MS)
             return
         }
@@ -365,6 +378,9 @@ class AmbientRhythmService : Service() {
         val previous = activeYield
         activeYield = nextYield
         if (nextYield != AmbientRhythmPolicy.YieldReason.NONE) {
+            waitingForCarLightOn = false
+            reopenAttempts = 0
+            reopenExhaustedLogged = false
             ToolboxDiagnostics.event(
                 MODULE,
                 "yield",
@@ -392,17 +408,164 @@ class AmbientRhythmService : Service() {
             lastCarRhythmActive = null
             lastFrameWriteIssue = ""
             lastCarStatePollMs = 0L
-            captureCarAmbientSnapshot("car_state_open_before", phase = "resume", forceLog = true, updateBaseline = false)
-            carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
-            lightOpened = carHardwareReady
-            captureCarAmbientSnapshot("car_state_open_after", phase = "resume", forceLog = true, updateBaseline = true)
-            attachVisualizer()
-            writeRuntimeThrottled(nowMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
+            startOrPauseForCarLight(snap, phase = "resume", nowMs = nowMs)
+            if (!waitingForCarLightOn) {
+                writeRuntimeThrottled(nowMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
+            }
         }
     }
 
-    private fun pollCarAmbientState() {
-        captureCarAmbientSnapshot("car_state", phase = null, forceLog = false, updateBaseline = true)
+    private fun startOrPauseForCarLight(
+        snap: C518AmbientClient.BaselineSnapshot,
+        phase: String,
+        nowMs: Long
+    ) {
+        waitingForCarLightOn = false
+        reopenAttempts = 0
+        reopenExhaustedLogged = false
+        val beforeSnap = captureCarAmbientSnapshot("car_state_open_before", phase = phase, forceLog = true, updateBaseline = false)
+        if ((snap.atomAlive || snap.propAlive) &&
+            beforeSnap.carLightPowerState == AmbientRhythmPolicy.CarLightPowerState.OFF
+        ) {
+            carHardwareReady = true
+            lightOpened = false
+            waitingForCarLightOn = true
+            lastCarAmbient = beforeSnap
+            lastCarRhythmActive = beforeSnap.rhythmSceneActive
+            lastOpenOrReopenMs = nowMs
+            ToolboxDiagnostics.event(
+                MODULE,
+                "car_light_off",
+                DiagnosticResult.SUCCESS,
+                "phase=$phase z_bright=${beforeSnap.zone0Bright}/${beforeSnap.zone1Bright}/${beforeSnap.zone2Bright} scene=${beforeSnap.sceneMode}"
+            )
+            writeRuntimeThrottled(nowMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
+            return
+        }
+        carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
+        lightOpened = carHardwareReady
+        lastOpenOrReopenMs = SystemClock.elapsedRealtime()
+        captureCarAmbientSnapshot("car_state_open_after", phase = phase, forceLog = true, updateBaseline = true)
+        attachVisualizer()
+    }
+
+    private fun pollCarAmbientState(nowMs: Long) {
+        val current = captureCarAmbientSnapshot("car_state", phase = null, forceLog = false, updateBaseline = true)
+        val decision = AmbientRhythmPolicy.decideCarLightRecovery(
+            carHardwareReady = carHardwareReady,
+            inYield = activeYield != AmbientRhythmPolicy.YieldReason.NONE,
+            waitingForCarLightOn = waitingForCarLightOn,
+            snapshot = current,
+            nowMs = nowMs,
+            lastOpenOrReopenMs = lastOpenOrReopenMs,
+            reopenAttempts = reopenAttempts,
+            exhaustedLogged = reopenExhaustedLogged
+        )
+        when (decision.action) {
+            AmbientRhythmPolicy.CarLightRecoveryAction.PAUSE_CAR_LIGHT_OFF -> {
+                waitingForCarLightOn = true
+                lightOpened = false
+                reopenAttempts = 0
+                reopenExhaustedLogged = false
+                releaseVisualizer()
+                ToolboxDiagnostics.event(
+                    MODULE,
+                    "car_light_off",
+                    DiagnosticResult.SUCCESS,
+                    "phase=poll z_bright=${current.zone0Bright}/${current.zone1Bright}/${current.zone2Bright} scene=${current.sceneMode}"
+                )
+                writeRuntimeThrottled(nowMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
+            }
+            AmbientRhythmPolicy.CarLightRecoveryAction.REOPEN_CAR_LIGHT_ON -> {
+                reopenAttempts = decision.nextAttempts
+                reopenExhaustedLogged = false
+                reopenRhythmOnWorker("car_light_reopened", decision.nextAttempts)
+            }
+            AmbientRhythmPolicy.CarLightRecoveryAction.REOPEN_SCENE_DROPPED -> {
+                reopenAttempts = decision.nextAttempts
+                reopenRhythmOnWorker("scene_dropped", decision.nextAttempts)
+            }
+            AmbientRhythmPolicy.CarLightRecoveryAction.EXHAUSTED -> {
+                reopenExhaustedLogged = true
+                ToolboxDiagnostics.event(
+                    MODULE,
+                    "reopen_exhausted",
+                    DiagnosticResult.FAILURE,
+                    "attempts=$reopenAttempts scene=${current.sceneMode} z_bright=${current.zone0Bright}/${current.zone1Bright}/${current.zone2Bright}"
+                )
+            }
+            AmbientRhythmPolicy.CarLightRecoveryAction.NONE -> {
+                if (decision.resetAttempts) {
+                    reopenAttempts = decision.nextAttempts
+                    reopenExhaustedLogged = false
+                }
+            }
+        }
+    }
+
+    private fun reopenRhythmOnWorker(reason: String, attempt: Int) {
+        if (stopPending || stopRequestedByAction || !started || !AmbientRhythmSettings.enabled(applicationContext)) {
+            return
+        }
+        if (reason == "car_light_reopened") {
+            ToolboxDiagnostics.event(
+                MODULE,
+                "car_light_on",
+                DiagnosticResult.SUCCESS,
+                "reason=$reason attempt=$attempt"
+            )
+        }
+        val snap = C518AmbientClient.readBaseline(applicationContext)
+        baseline = snap
+        val resetNowMs = SystemClock.elapsedRealtime()
+        val state = AmbientRhythmSettings.state(applicationContext)
+        engine.reset(
+            baseColorValue = snap.baseColor,
+            initialBright = snap.baseBright,
+            style = state.style,
+            brightness = state.brightnessMode,
+            colorTransition = state.colorTransitionMode,
+            fallback = true,
+            nowMs = resetNowMs
+        )
+        captureCarAmbientSnapshot("car_state_open_before", phase = "reopen", forceLog = true, updateBaseline = false)
+        val resetRes = C518AmbientClient.resetRhythmHold(forceRefresh = false)
+        val settleMs = if (attempt <= 1) 150L else 250L
+        runCatching { Thread.sleep(settleMs) }
+        if (stopPending || stopRequestedByAction || !started || !AmbientRhythmSettings.enabled(applicationContext)) {
+            return
+        }
+        val checkSnap = C518AmbientClient.readCarAmbientState(applicationContext)
+        if (checkSnap.carLightPowerState == AmbientRhythmPolicy.CarLightPowerState.OFF) {
+            waitingForCarLightOn = true
+            lightOpened = false
+            reopenAttempts = 0
+            reopenExhaustedLogged = false
+            ToolboxDiagnostics.event(
+                MODULE,
+                "reopen",
+                DiagnosticResult.SUCCESS,
+                "reason=$reason attempt=$attempt result=aborted_light_off"
+            )
+            writeRuntimeThrottled(SystemClock.elapsedRealtime(), null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
+            return
+        }
+        carHardwareReady = C518AmbientClient.openRhythm(snap.baseBright, snap.baseColor, snap)
+        lightOpened = carHardwareReady
+        waitingForCarLightOn = false
+        lastFrameWriteIssue = ""
+        lastOpenOrReopenMs = SystemClock.elapsedRealtime()
+        captureCarAmbientSnapshot("car_state_open_after", phase = "reopen", forceLog = true, updateBaseline = true)
+        attachVisualizer()
+        val errPart = resetRes.error?.let { " error=$it" }.orEmpty()
+        ToolboxDiagnostics.event(
+            MODULE,
+            "reopen",
+            if (carHardwareReady && resetRes.error == null) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "reason=$reason attempt=$attempt settle_ms=$settleMs reset_scene=${resetRes.sceneResetOk} " +
+                "reset_node=${resetRes.nodeCloseOk} opened=$carHardwareReady base_c=${snap.baseColor} base_b=${snap.baseBright}$errPart"
+        )
+        writeRuntimeThrottled(lastOpenOrReopenMs, null, AmbientRhythmPolicy.YieldReason.NONE, force = true)
     }
 
     private fun captureCarAmbientSnapshot(
@@ -410,7 +573,7 @@ class AmbientRhythmService : Service() {
         phase: String?,
         forceLog: Boolean,
         updateBaseline: Boolean
-    ) {
+    ): AmbientRhythmPolicy.CarAmbientSnapshot {
         val current = C518AmbientClient.readCarAmbientState(applicationContext)
         val change = if (forceLog) current.summary() else AmbientRhythmPolicy.carAmbientChange(lastCarAmbient, current)
         if (change != null) {
@@ -440,6 +603,7 @@ class AmbientRhythmService : Service() {
             }
             lastCarRhythmActive = rhythmActive
         }
+        return current
     }
 
     private fun logFrameWriteIfChanged(result: C518AmbientClient.FrameWriteResult) {
@@ -583,6 +747,7 @@ class AmbientRhythmService : Service() {
             yieldReason == AmbientRhythmPolicy.YieldReason.CALL -> AmbientRhythmSettings.OUTCOME_YIELD_CALL
             yieldReason == AmbientRhythmPolicy.YieldReason.QQ_MUSIC -> AmbientRhythmSettings.OUTCOME_YIELD_QQ
             !carHardwareReady -> AmbientRhythmSettings.OUTCOME_PREVIEW
+            waitingForCarLightOn -> AmbientRhythmSettings.OUTCOME_CAR_LIGHT_OFF
             stepOutput?.modeTag == "真声跟拍" -> AmbientRhythmSettings.OUTCOME_ACTIVE
             else -> AmbientRhythmSettings.OUTCOME_FALLBACK
         }
@@ -614,6 +779,9 @@ class AmbientRhythmService : Service() {
 
     private fun shutdownWorker() {
         started = false
+        waitingForCarLightOn = false
+        reopenAttempts = 0
+        reopenExhaustedLogged = false
         val handler = workerHandler
         workerHandler = null
         if (handler != null) {
@@ -653,19 +821,28 @@ class AmbientRhythmService : Service() {
         var isRunning: Boolean = false
             private set
 
-        fun start(context: Context): Boolean = sendAction(context, ACTION_START)
+        @Volatile
+        private var stopRequestedByAction: Boolean = false
+
+        fun start(context: Context): Boolean {
+            stopRequestedByAction = false
+            return sendAction(context, ACTION_START)
+        }
 
         fun refreshConfig(context: Context): Boolean = sendAction(context, ACTION_REFRESH_CONFIG)
 
         fun stop(context: Context) {
             val app = context.applicationContext
             if (isRunning) {
+                stopRequestedByAction = true
                 runCatching {
                     app.startForegroundService(Intent(app, AmbientRhythmService::class.java).setAction(ACTION_STOP))
                 }.onFailure {
+                    stopRequestedByAction = false
                     runCatching { app.stopService(Intent(app, AmbientRhythmService::class.java)) }
                 }
             } else {
+                stopRequestedByAction = false
                 AmbientRhythmSettings.markStopped(app)
             }
         }

@@ -69,6 +69,13 @@ internal object C518AmbientClient {
         val error: String? = null
     )
 
+    data class ResetHoldResult(
+        val atomPresent: Boolean,
+        val sceneResetOk: Boolean,
+        val nodeCloseOk: Boolean,
+        val error: String? = null
+    )
+
     private data class PropReadResult(
         val ok: Boolean,
         val status: Int,
@@ -280,12 +287,14 @@ internal object C518AmbientClient {
 
         if (prop == null) {
             // 兜底读系统全局条亮/色号
-            val gColor = runCatching {
+            val gColorRaw = runCatching {
                 Settings.Global.getInt(context.contentResolver, "chinatsp.global.LIGHT_COLORBAR_CTL", 9)
-            }.getOrDefault(9).let { if (it in 1..256) it else 9 }
-            val gBright = runCatching {
-                Settings.Global.getInt(context.contentResolver, "chinatsp.global.LIGHT_BRIGHTNESS_CTL", 100)
-            }.getOrDefault(100).coerceIn(10, 100)
+            }.getOrDefault(9)
+            val gColor = AmbientRhythmEngine.normalizeColor(if (gColorRaw in 1..256) gColorRaw else 9)
+            val gBrightRaw = runCatching {
+                Settings.Global.getInt(context.contentResolver, "chinatsp.global.LIGHT_BRIGHTNESS_CTL", -1)
+            }.getOrDefault(-1)
+            val gBright = AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(-1, -1, -1, gBrightRaw)
             return BaselineSnapshot(
                 baseBright = gBright,
                 baseColor = gColor,
@@ -296,24 +305,26 @@ internal object C518AmbientClient {
             )
         }
 
-        val b0 = propGetValue(prop, PROP_THREE_ZONE_BRIGHT, 0).asInt(0)
-        val b1 = propGetValue(prop, PROP_THREE_ZONE_BRIGHT, 1).asInt(0)
-        val b2 = propGetValue(prop, PROP_THREE_ZONE_BRIGHT, 2).asInt(0)
-        val baseBright = when {
-            b0 >= 1 -> b0
-            b1 >= 1 -> b1
-            b2 >= 1 -> b2
-            else -> 100
-        }.coerceIn(5, 100)
+        val b0 = propGetValue(prop, PROP_THREE_ZONE_BRIGHT, 0).asInt(-1)
+        val b1 = propGetValue(prop, PROP_THREE_ZONE_BRIGHT, 1).asInt(-1)
+        val b2 = propGetValue(prop, PROP_THREE_ZONE_BRIGHT, 2).asInt(-1)
+        val gBrightRaw = runCatching {
+            Settings.Global.getInt(context.contentResolver, "chinatsp.global.LIGHT_BRIGHTNESS_CTL", -1)
+        }.getOrDefault(-1)
+        val gColorRaw = runCatching {
+            Settings.Global.getInt(context.contentResolver, "chinatsp.global.LIGHT_COLORBAR_CTL", -1)
+        }.getOrDefault(-1)
+        val baseBright = AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(b0, b1, b2, gBrightRaw)
 
         val cMain = propGetValue(prop, PROP_MAIN_COLOR, 0).asInt(0)
         val cSub = propGetValue(prop, PROP_SUB_COLOR, 1).asInt(0)
         val cAux = propGetValue(prop, PROP_AUX_COLOR, 0).asInt(0)
         val baseColor = when {
-            b0 >= 1 && cMain > 0 -> cMain
-            b1 >= 1 && cSub > 0 -> cSub
-            b2 >= 1 && cAux > 0 -> cAux
+            b0 >= 2 && cMain > 0 -> cMain
+            b1 >= 2 && cSub > 0 -> cSub
+            b2 >= 2 && cAux > 0 -> cAux
             cMain > 0 -> cMain
+            gColorRaw in 1..256 -> gColorRaw
             else -> 9
         }.let { AmbientRhythmEngine.normalizeColor(it) }
 
@@ -457,6 +468,24 @@ internal object C518AmbientClient {
                 error = error.javaClass.simpleName + (error.message?.let { ":$it" } ?: "")
             )
         }
+    }
+
+    /** 仅释放律动场景与节点占位，不触碰原车亮度或色号，用于重新握手前制造干净的 1→2 切换沿。 */
+    fun resetRhythmHold(forceRefresh: Boolean = true): ResetHoldResult {
+        val atom = getAtomBinder(forceRefresh = forceRefresh)
+            ?: return ResetHoldResult(atomPresent = false, sceneResetOk = false, nodeCloseOk = false)
+        var sceneOk = false
+        var nodeOk = false
+        val err = runCatching {
+            sceneOk = atomSetValue(atom, PROP_SCENE_MODE, 0, 1)
+            nodeOk = atomSetValue(atom, PROP_NODE_CTRL, 0, NODE_CLOSE)
+        }.exceptionOrNull()
+        return ResetHoldResult(
+            atomPresent = true,
+            sceneResetOk = sceneOk,
+            nodeCloseOk = nodeOk,
+            error = err?.javaClass?.simpleName?.take(32)
+        )
     }
 
     fun restoreBaseline(snapshot: BaselineSnapshot?, reason: String) {

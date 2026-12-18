@@ -194,4 +194,147 @@ class AmbientRhythmPolicyTest {
         assertEquals("已避让", AmbientRhythmPolicy.badgeFor(yieldQqState, true, true).label)
         assertTrue(AmbientRhythmPolicy.statusSummary(yieldQqState, true, true).contains("接管 QQ 音乐"))
     }
+
+    @Test
+    fun carLightPowerClassificationDistinguishesOnOffAndUnknown() {
+        assertEquals(
+            AmbientRhythmPolicy.CarLightPowerState.ON,
+            AmbientRhythmPolicy.classifyCarLightPower(101, 101, 101)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.CarLightPowerState.ON,
+            AmbientRhythmPolicy.classifyCarLightPower(1, 2, 1)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.CarLightPowerState.OFF,
+            AmbientRhythmPolicy.classifyCarLightPower(1, 1, 1)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.CarLightPowerState.OFF,
+            AmbientRhythmPolicy.classifyCarLightPower(0, -1, -1)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.CarLightPowerState.UNKNOWN,
+            AmbientRhythmPolicy.classifyCarLightPower(-1, -1, -1)
+        )
+        assertEquals(
+            AmbientRhythmPolicy.CarLightPowerState.UNKNOWN,
+            AmbientRhythmPolicy.classifyCarLightPower(-65535, -65535, -65535)
+        )
+    }
+
+    @Test
+    fun threeZoneBaseBrightnessDecodesOffsetAndFallsBackWhenLightOff() {
+        assertEquals(100, AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(101, 101, 101, 101))
+        assertEquals(50, AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(51, 51, 51, 51))
+        assertEquals(5, AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(2, 2, 2, 2))
+        assertEquals(80, AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(1, 81, 1, 1))
+        assertEquals(72, AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(1, 1, 1, 73))
+        assertEquals(100, AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(1, 1, 1, 1))
+        assertEquals(100, AmbientRhythmPolicy.decodeThreeZoneBaseBrightness(-1, -1, -1, -1))
+    }
+
+    @Test
+    fun carLightRecoveryPausesOnOffReopensOnRestoreAndBacksOffOnSceneDrop() {
+        val onScene2 = AmbientRhythmPolicy.CarAmbientSnapshot(
+            sceneMode = 2,
+            zone0Bright = 101,
+            zone1Bright = 101,
+            zone2Bright = 101
+        )
+        val onScene1 = onScene2.copy(sceneMode = 1)
+        val offSnap = onScene1.copy(zone0Bright = 1, zone1Bright = 1, zone2Bright = 1)
+        val unknownSnap = AmbientRhythmPolicy.CarAmbientSnapshot()
+
+        // 1) 非车机硬件与避让状态下不做任何干预
+        assertEquals(
+            AmbientRhythmPolicy.CarLightRecoveryAction.NONE,
+            AmbientRhythmPolicy.decideCarLightRecovery(false, false, false, offSnap, 5_000L, 0L, 0, false).action
+        )
+        assertEquals(
+            AmbientRhythmPolicy.CarLightRecoveryAction.NONE,
+            AmbientRhythmPolicy.decideCarLightRecovery(true, true, false, offSnap, 5_000L, 0L, 0, false).action
+        )
+
+        // 2) 模拟器 / 读不到三区属性时不误判为关灯
+        assertEquals(
+            AmbientRhythmPolicy.CarLightRecoveryAction.NONE,
+            AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, unknownSnap, 5_000L, 0L, 0, false).action
+        )
+
+        // 3) 检测到原车灯关灯 -> 首次静默暂停并重置尝试次数；持续关灯不重复触发
+        val pause = AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, offSnap, 5_000L, 0L, 2, true)
+        assertEquals(AmbientRhythmPolicy.CarLightRecoveryAction.PAUSE_CAR_LIGHT_OFF, pause.action)
+        assertEquals(0, pause.nextAttempts)
+        assertTrue(pause.resetAttempts)
+        assertEquals(
+            AmbientRhythmPolicy.CarLightRecoveryAction.NONE,
+            AmbientRhythmPolicy.decideCarLightRecovery(true, false, true, offSnap, 6_000L, 0L, 0, false).action
+        )
+
+        // 4) 原车灯重新打开 -> 立即重握手
+        val reopenOnLight = AmbientRhythmPolicy.decideCarLightRecovery(true, false, true, onScene1, 7_000L, 0L, 0, false)
+        assertEquals(AmbientRhythmPolicy.CarLightRecoveryAction.REOPEN_CAR_LIGHT_ON, reopenOnLight.action)
+        assertEquals(1, reopenOnLight.nextAttempts)
+        assertTrue(reopenOnLight.resetAttempts)
+
+        // 5) 原车灯亮着但 scene=1 处于 2.5s 观察窗内不误重连，超出退避窗口后按 1->2->3 次补救，达上限仅记一次 EXHAUSTED
+        assertEquals(
+            AmbientRhythmPolicy.CarLightRecoveryAction.NONE,
+            AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, onScene1, 9_000L, 7_000L, 0, false).action
+        )
+        val drop1 = AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, onScene1, 9_500L, 7_000L, 0, false)
+        assertEquals(AmbientRhythmPolicy.CarLightRecoveryAction.REOPEN_SCENE_DROPPED, drop1.action)
+        assertEquals(1, drop1.nextAttempts)
+        assertEquals(
+            AmbientRhythmPolicy.CarLightRecoveryAction.NONE,
+            AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, onScene1, 14_499L, 9_500L, 1, false).action
+        )
+        val drop2 = AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, onScene1, 14_500L, 9_500L, 1, false)
+        assertEquals(AmbientRhythmPolicy.CarLightRecoveryAction.REOPEN_SCENE_DROPPED, drop2.action)
+        assertEquals(2, drop2.nextAttempts)
+        val drop3 = AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, onScene1, 24_500L, 14_500L, 2, false)
+        assertEquals(AmbientRhythmPolicy.CarLightRecoveryAction.REOPEN_SCENE_DROPPED, drop3.action)
+        assertEquals(3, drop3.nextAttempts)
+        assertEquals(
+            AmbientRhythmPolicy.CarLightRecoveryAction.EXHAUSTED,
+            AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, onScene1, 40_000L, 24_500L, 3, false).action
+        )
+        assertEquals(
+            AmbientRhythmPolicy.CarLightRecoveryAction.NONE,
+            AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, onScene1, 45_000L, 24_500L, 3, true).action
+        )
+
+        // 6) 一旦 scene=2 稳定生效，清零尝试次数与上限标记
+        val steady = AmbientRhythmPolicy.decideCarLightRecovery(true, false, false, onScene2, 12_000L, 9_500L, 2, true)
+        assertEquals(AmbientRhythmPolicy.CarLightRecoveryAction.NONE, steady.action)
+        assertEquals(0, steady.nextAttempts)
+        assertTrue(steady.resetAttempts)
+    }
+
+    @Test
+    fun carLightOffBadgeStatusAndDiagnosticLogsPreserveAllFields() {
+        val carOffState = AmbientRhythmState(
+            enabled = true,
+            lastOutcome = AmbientRhythmSettings.OUTCOME_CAR_LIGHT_OFF,
+            lastCarModel = "C518",
+            lastHeartbeat = System.currentTimeMillis()
+        )
+        val offBadge = AmbientRhythmPolicy.badgeFor(carOffState, hasAudioPermission = true, serviceRunning = true)
+        assertEquals("原车灯关", offBadge.label)
+        assertEquals(AmbientRhythmPolicy.AmbientBadgeTone.NEUTRAL, offBadge.tone)
+        val offSummary = AmbientRhythmPolicy.statusSummary(carOffState, hasAudioPermission = true, serviceRunning = true)
+        assertTrue(offSummary.contains("原车氛围灯已关闭"))
+
+        val samples = listOf(
+            "phase=poll z_bright=1/1/1 scene=1",
+            "reason=car_light_reopened attempt=1",
+            "reason=car_light_reopened attempt=1 result=aborted_light_off",
+            "reason=scene_dropped attempt=2 settle_ms=250 reset_scene=true reset_node=true opened=true base_c=17 base_b=100 error=DeadObjectException",
+            "attempts=3 scene=1 z_bright=101/101/101"
+        )
+        samples.forEach { sample ->
+            assertEquals("日志字段不应被脱敏误伤: $sample", sample, DiagnosticRedactor.redact(sample))
+        }
+    }
 }

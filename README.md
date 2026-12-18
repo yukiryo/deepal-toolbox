@@ -8,7 +8,7 @@
 
 应用自动缩放 · 强制锁定横屏 · 媒体增强（HUD 歌词 / 主页媒体卡片 / 氛围灯律动 / 桌面灵动岛）· APK 适配与安装
 
-[![稳定版](https://img.shields.io/badge/稳定版-v2.1.3-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
+[![稳定版](https://img.shields.io/badge/稳定版-v2.1.4-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
 [![预发布](https://img.shields.io/badge/预发布-暂无-f0a030?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases)
 [![Stars](https://img.shields.io/github/stars/yukiryo/deepal-toolbox?style=flat-square&label=Stars)](https://github.com/yukiryo/deepal-toolbox/stargazers)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
@@ -75,7 +75,7 @@
 
 ## 功能一览
 
-表中「可用」列为 **2.1.3 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
+表中「可用」列为 **2.1.4 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
 
 | 模块 | 能做什么 | 可用 | 前提 |
 | --- | --- | :---: | :---: |
@@ -84,7 +84,7 @@
 | **媒体增强 · HUD 歌词** | 自动识别主流播放器的歌名、歌手与进度；歌词源自动竞速或指定（网易云 / QQ / 酷狗 / LRCLIB，未命中自动回退）；按源隔离缓存；通过 TINNOVE / InCall DSI 协议推送 HUD | ✅ | 车机 HUD；读取媒体会话需通知使用权 |
 | **媒体增强 · 桌面灵动岛** | 通过车机系统场景窗把歌曲信息推送到桌面顶栏胶囊，点击可拉起对应音乐应用；可显示歌名或实时歌词，播放器图标为各应用真实原版图标 | ✅ | 无需 Shizuku；读取媒体会话需通知使用权，发送顶栏通知需通知显示权限 |
 | **媒体增强 · 主页媒体卡片** | 从 26 个车机主页卡片来源中选择空闲槽位并安装桥接；播放中把歌名、歌手、专辑、封面与播放状态发布到主页卡片，卡片控件操作回传工具箱 | ✅ | 需安装桥接包（走所选执行方式）；读取媒体会话需通知使用权 |
-| **媒体增强 · 氛围灯律动** | 系统混音实时采集节奏（无需 ROOT）；6 套渐变风格、5 种亮度方式、3 种换色过渡；无音源温和呼吸、淡出恢复原色、通话避让；快速关开不误停服务并支持完整只读状态诊断 | ✅ | L06 氛围灯；需录音权限用于混音采集 |
+| **媒体增强 · 氛围灯律动** | 系统混音实时采集节奏（无需 ROOT）；6 套渐变风格、5 种亮度方式、3 种换色过渡；无音源温和呼吸、淡出恢复原色、通话避让；关开原车氛围灯后自动静默待机并重连恢复律动 | ✅ | L06 氛围灯；需录音权限用于混音采集 |
 | **修改 APK** | 本地离线解除分屏限制、注入应用内 DPI 悬浮球、重签名导出；统一中央目录校验、中文错误提示与脱敏诊断，原包保持不变 | ✅ | 无需额外权限 |
 | **安装 APK** | 本机 ADB / Shizuku 安装、系统安装器、远端 ADB（IPv4/IPv6）搜索安装、应用内检测更新与多节点加速下载 | ✅ | 本机安装与自更新需所选执行方式就绪；系统安装器与远端 ADB 独立 |
 | **全局执行方式**（2.0 新增） | 在「关于」页统一选择本机 ADB 或 Shizuku，缩放、横屏、安装、更新与开机恢复共同跟随；不再逐页切换、不静默回退 | ✅ | — |
@@ -142,8 +142,8 @@
 
 | 通道 | 版本 | 说明 |
 | --- | --- | --- |
-| **正式版** | [v2.1.3](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
-| **上一正式版** | [v2.1.2](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.2) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
+| **正式版** | [v2.1.4](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
+| **上一正式版** | [v2.1.3](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.3) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
 
 ### 安装步骤
 
@@ -178,11 +178,11 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 当前正式版 | `2.1.3` / versionCode 94（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
-| 上一正式版 | `2.1.2` / versionCode 93（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.2)） |
-| 已发布版本 | 52 个 Release（含 Pre-release） |
-| 代码规模 | 150 个 Kotlin 源文件，约 4.7 万行非空代码 |
-| 单元测试 | 61 个测试文件、743 项 `@Test` |
+| 当前正式版 | `2.1.4` / versionCode 95（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
+| 上一正式版 | `2.1.3` / versionCode 94（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.3)） |
+| 已发布版本 | 53 个 Release（含 Pre-release） |
+| 代码规模 | 150 个 Kotlin 源文件，约 4.8 万行非空代码 |
+| 单元测试 | 61 个测试文件、747 项 `@Test` |
 | 支持系统 | Android 8.0（API 26）及以上，targetSdk 36 |
 | 开源协议 | GNU GPL-3.0 |
 

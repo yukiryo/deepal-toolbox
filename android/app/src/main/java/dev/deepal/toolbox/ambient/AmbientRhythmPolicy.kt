@@ -13,11 +13,30 @@ object AmbientRhythmPolicy {
     const val AUDIO_MODE_IN_COMMUNICATION = 3
     const val AUDIO_MODE_CALL_SCREENING = 4
 
+    const val REOPEN_MAX_ATTEMPTS = 3
+    val REOPEN_BACKOFF_MS = longArrayOf(2_500L, 5_000L, 10_000L)
+
     enum class YieldReason(val label: String) {
         NONE(""),
         CALL("通话或语音占用中，已自动恢复原车灯"),
         QQ_MUSIC("检测到车机 QQ 音乐播放，已自动避让")
     }
+
+    enum class CarLightPowerState { ON, OFF, UNKNOWN }
+
+    enum class CarLightRecoveryAction {
+        NONE,
+        PAUSE_CAR_LIGHT_OFF,
+        REOPEN_CAR_LIGHT_ON,
+        REOPEN_SCENE_DROPPED,
+        EXHAUSTED
+    }
+
+    data class CarLightRecoveryDecision(
+        val action: CarLightRecoveryAction,
+        val nextAttempts: Int,
+        val resetAttempts: Boolean = false
+    )
 
     enum class AmbientBadgeTone { NEUTRAL, ACTIVE, SUCCESS, WARNING, ERROR }
 
@@ -65,6 +84,9 @@ object AmbientRhythmPolicy {
     ) {
         val rhythmSceneActive: Boolean get() = sceneMode == 2 || sceneModeAct == 2
 
+        val carLightPowerState: CarLightPowerState
+            get() = classifyCarLightPower(zone0Bright, zone1Bright, zone2Bright)
+
         fun summary(): String =
             "scene=$sceneMode scene_act=$sceneModeAct light_on=$atmoLightOn " +
                 "z_bright=$zone0Bright/$zone1Bright/$zone2Bright lamp_mode=$atmoLampMode " +
@@ -77,6 +99,90 @@ object AmbientRhythmPolicy {
     /** 返回当前快照摘要；与上一次相同则返回 null，避免高频刷屏。 */
     fun carAmbientChange(previous: CarAmbientSnapshot?, current: CarAmbientSnapshot): String? =
         if (previous == current) null else current.summary()
+
+    /**
+     * 依据 256 色三区亮度（0x314027fd，原厂采用 亮度+1 编码，关灯写 1、100% 写 101）
+     * 识别原车氛围灯电源状态；非车机或读不到时返回 UNKNOWN，避免误拦截模拟器或非三区车型。
+     */
+    fun classifyCarLightPower(zone0: Int, zone1: Int, zone2: Int): CarLightPowerState = when {
+        zone0 >= 2 || zone1 >= 2 || zone2 >= 2 -> CarLightPowerState.ON
+        zone0 in 0..1 || zone1 in 0..1 || zone2 in 0..1 -> CarLightPowerState.OFF
+        else -> CarLightPowerState.UNKNOWN
+    }
+
+    /** 将原厂「亮度+1」编码的三区亮度和系统总亮度解码为 5..100 的真实基线亮度，关灯时回退 100。 */
+    fun decodeThreeZoneBaseBrightness(
+        zone0: Int,
+        zone1: Int,
+        zone2: Int,
+        globalBrightnessCtl: Int = -1
+    ): Int {
+        val raw = when {
+            zone0 >= 2 -> zone0 - 1
+            zone1 >= 2 -> zone1 - 1
+            zone2 >= 2 -> zone2 - 1
+            globalBrightnessCtl >= 2 -> globalBrightnessCtl - 1
+            else -> 100
+        }
+        return raw.coerceIn(5, 100)
+    }
+
+    /**
+     * 运行中判定原车灯关开及场景异常退出的恢复动作：
+     * - 关灯时静默暂停发帧；
+     * - 原车灯重开时立即重读基线并释放占位重握手；
+     * - 原车灯亮着但场景意外退回普通灯时，按 2.5s/5s/10s 观察退避最多补救 3 次。
+     */
+    fun decideCarLightRecovery(
+        carHardwareReady: Boolean,
+        inYield: Boolean,
+        waitingForCarLightOn: Boolean,
+        snapshot: CarAmbientSnapshot,
+        nowMs: Long,
+        lastOpenOrReopenMs: Long,
+        reopenAttempts: Int,
+        exhaustedLogged: Boolean
+    ): CarLightRecoveryDecision {
+        if (!carHardwareReady || inYield) {
+            return CarLightRecoveryDecision(CarLightRecoveryAction.NONE, reopenAttempts)
+        }
+        return when (snapshot.carLightPowerState) {
+            CarLightPowerState.OFF -> CarLightRecoveryDecision(
+                action = if (!waitingForCarLightOn) CarLightRecoveryAction.PAUSE_CAR_LIGHT_OFF else CarLightRecoveryAction.NONE,
+                nextAttempts = 0,
+                resetAttempts = true
+            )
+            CarLightPowerState.UNKNOWN -> CarLightRecoveryDecision(CarLightRecoveryAction.NONE, reopenAttempts)
+            CarLightPowerState.ON -> when {
+                waitingForCarLightOn -> CarLightRecoveryDecision(
+                    action = CarLightRecoveryAction.REOPEN_CAR_LIGHT_ON,
+                    nextAttempts = 1,
+                    resetAttempts = true
+                )
+                snapshot.rhythmSceneActive -> CarLightRecoveryDecision(
+                    action = CarLightRecoveryAction.NONE,
+                    nextAttempts = 0,
+                    resetAttempts = reopenAttempts > 0 || exhaustedLogged
+                )
+                snapshot.sceneMode < 0 -> CarLightRecoveryDecision(CarLightRecoveryAction.NONE, reopenAttempts)
+                reopenAttempts >= REOPEN_MAX_ATTEMPTS -> CarLightRecoveryDecision(
+                    action = if (!exhaustedLogged) CarLightRecoveryAction.EXHAUSTED else CarLightRecoveryAction.NONE,
+                    nextAttempts = reopenAttempts
+                )
+                else -> {
+                    val waitMs = REOPEN_BACKOFF_MS[reopenAttempts.coerceIn(0, REOPEN_BACKOFF_MS.lastIndex)]
+                    if (nowMs - lastOpenOrReopenMs >= waitMs) {
+                        CarLightRecoveryDecision(
+                            action = CarLightRecoveryAction.REOPEN_SCENE_DROPPED,
+                            nextAttempts = reopenAttempts + 1
+                        )
+                    } else {
+                        CarLightRecoveryDecision(CarLightRecoveryAction.NONE, reopenAttempts)
+                    }
+                }
+            }
+        }
+    }
 
     data class FrameWriteDiagnostic(
         val signature: String,
@@ -163,6 +269,8 @@ object AmbientRhythmPolicy {
         state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_CALL ||
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_QQ ->
             BadgeSpec("已避让", AmbientBadgeTone.ACTIVE)
+        state.lastOutcome == AmbientRhythmSettings.OUTCOME_CAR_LIGHT_OFF ->
+            BadgeSpec("原车灯关", AmbientBadgeTone.NEUTRAL)
         state.lastOutcome == AmbientRhythmSettings.OUTCOME_ACTIVE ->
             BadgeSpec("跟拍中", AmbientBadgeTone.SUCCESS)
         state.lastOutcome == AmbientRhythmSettings.OUTCOME_FALLBACK ->
@@ -194,6 +302,8 @@ object AmbientRhythmPolicy {
                 "已避让：${state.lastYieldReason.ifBlank { YieldReason.CALL.label }}。"
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_QQ ->
                 "已避让：${state.lastYieldReason.ifBlank { YieldReason.QQ_MUSIC.label }}（如需统一接管，可打开下方「接管 QQ 音乐」）。"
+            state.lastOutcome == AmbientRhythmSettings.OUTCOME_CAR_LIGHT_OFF ->
+                "原车氛围灯已关闭：已自动暂停律动，重新打开原车氛围灯后将自动恢复。"
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_PREVIEW -> {
                 val live = if (state.lastBright > 0) " · 预览 亮${state.lastBright}/色${state.lastColor}" else ""
                 "非车机硬件环境（仅预览状态：$styleTitle · $brightLabel$live）。"

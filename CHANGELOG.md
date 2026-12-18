@@ -18,6 +18,14 @@
 
 ### 安全
 
+## [2.1.4] - 2026-12-18
+
+### 修复
+
+- 修复关开原车氛围灯总开关（或开机自启时原车灯处于关闭状态、随后手动打开原车灯）后，需要重新开关一次工具箱「氛围灯音乐律动」才能恢复律动的问题；现自动识别原车灯关灯状态并静默待机，原车灯重新亮起时自动重读最新原车颜色与亮度、释放占位并重新执行完整律动握手，车机意外退出律动场景时也会按观察退避（最多 3 次）自动补救恢复。
+- 修复原车氛围灯关闭时读取基线亮度可能误将关灯标记当作 5% 亮度、导致关闭律动还原时把原车写成 5% 暗亮的问题，现按原车三区亮度编码精确还原并在关灯时安全回退。
+- 修复正常单次关闭「氛围灯音乐律动」开关时，后台定时线程与异步停止指令之间偶发抢跑产生多余取消停止诊断记录的问题。
+
 ## [2.1.3] - 2026-12-17
 
 ### 变更
@@ -618,7 +626,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.3...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.4...Kotlin
+[2.1.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.3...v2.1.4
 [2.1.3]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.0...v2.1.1
