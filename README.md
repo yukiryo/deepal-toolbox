@@ -8,7 +8,7 @@
 
 应用自动缩放 · 强制锁定横屏 · 媒体增强（HUD 歌词 / 主页媒体卡片 / 氛围灯律动 / 桌面灵动岛）· APK 适配与安装
 
-[![稳定版](https://img.shields.io/badge/稳定版-v2.2.0-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
+[![稳定版](https://img.shields.io/badge/稳定版-v2.3.0-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
 [![预发布](https://img.shields.io/badge/预发布-暂无-f0a030?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases)
 [![Stars](https://img.shields.io/github/stars/yukiryo/deepal-toolbox?style=flat-square&label=Stars)](https://github.com/yukiryo/deepal-toolbox/stargazers)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
@@ -75,7 +75,7 @@
 
 ## 功能一览
 
-表中「可用」列为 **2.2.0 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
+表中「可用」列为 **2.3.0 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
 
 | 模块 | 能做什么 | 可用 | 前提 |
 | --- | --- | :---: | :---: |
@@ -86,7 +86,7 @@
 | **媒体增强 · 主页媒体卡片** | 从 26 个车机主页卡片来源中选择空闲槽位并安装桥接；播放中把歌名、歌手、专辑、封面与播放状态发布到主页卡片，卡片控件操作回传工具箱 | ✅ | 需安装桥接包（走所选执行方式）；读取媒体会话需通知使用权 |
 | **媒体增强 · 氛围灯律动** | 系统混音实时采集节奏（无需 ROOT）；6 套渐变风格、5 种亮度方式、3 种换色过渡；无音源温和呼吸、淡出恢复原色、通话避让；关开原车氛围灯后自动静默待机并重连恢复律动 | ✅ | L06 氛围灯；需录音权限用于混音采集 |
 | **修改 APK** | 本地离线解除分屏限制、注入应用内 DPI 悬浮球、重签名导出；统一中央目录校验、中文错误提示与脱敏诊断，原包保持不变 | ✅ | 无需额外权限 |
-| **安装 APK** | 本机 ADB / Shizuku 安装、系统安装器、远端 ADB（IPv4/IPv6）搜索安装、应用内检测更新与多节点加速下载；支持直接选择 QQ / 微信保存的 `.apk.1`、`.apk.2` 等安装包，也可在 QQ / 微信 / 文件管理里选择用工具箱打开并校验安装 | ✅ | 本机安装与自更新需所选执行方式就绪；系统安装器与远端 ADB 独立 |
+| **安装 APK** | 本机 ADB / Shizuku 安装、系统安装器、远端 ADB（IPv4/IPv6）搜索安装、应用内检测更新（优先更新清单与 Atom 备用通道，不依赖 API 限流）与真实速度测速多节点下载（下载慢自动切换节点、节点列表可在线刷新）；支持直接选择 QQ / 微信保存的 `.apk.1`、`.apk.2` 等安装包，也可在 QQ / 微信 / 文件管理里选择用工具箱打开并校验安装 | ✅ | 本机安装与自更新需所选执行方式就绪；系统安装器与远端 ADB 独立 |
 | **全局执行方式**（2.0 新增） | 在「关于」页统一选择本机 ADB 或 Shizuku，缩放、横屏、安装、更新与开机恢复共同跟随；不再逐页切换、不静默回退 | ✅ | — |
 | **手机一键装到车机**（2.0 新增） | 手机与车机同一 Wi-Fi 或热点时，手机离线取用自身安装包，自动发现车机、处理调试授权，一键推送并自动打开；伴侣「连接」页与「安装」页顶部均提供醒目直达入口，底部工作表展示 4 步进度，已连接车机时直接复用当前会话推送并保持不断开 | ✅ | 车机 ADB 可连接并允许调试，无需预装工具箱 |
 | **手机端伴侣**（2.0 新增） | 手机竖屏自动进入伴侣形态，底部采用连接 / 安装 / 工具三项悬浮胶囊导航，右上角 `i` 图标进入独立「更多」页，支持连接页快捷跳转与安装页置顶一键装到车机（工作表承载多设备选择与 M3 进度条百分比）、搜索进度与失败提示、推送本机应用与分片 APK（含 QQ / 微信 `.apk.1` 等）、外部打开的安装包可选择安装到本机或车机、传文件、截车机屏、管理车机应用、远程激活 Shizuku、配置 GitHub 令牌与下载加速节点 | ✅ | 手机与车机同一 Wi-Fi 或热点，车机已开启调试授权 |
@@ -109,7 +109,7 @@
 <td width="25%"><img src="docs/screenshots/07-phone-connect.png" alt="连接"><br><sub><b>连接</b>：状态卡片、一键安装快捷入口、搜索网络与手动输入</sub></td>
 <td width="25%"><img src="docs/screenshots/08-phone-install.png" alt="安装"><br><sub><b>安装</b>：置顶一键安装到车机主卡、从文件安装与本机应用</sub></td>
 <td width="25%"><img src="docs/screenshots/09-phone-tools.png" alt="工具"><br><sub><b>工具</b>：传文件、截车机屏、车机应用管理、激活 Shizuku</sub></td>
-<td width="25%"><img src="docs/screenshots/10-phone-more.png" alt="更多"><br><sub><b>更多</b>：右上角 <code>i</code> 进入；车机界面预览、下载节点测速、更新与 GitHub 令牌</sub></td>
+<td width="25%"><img src="docs/screenshots/10-phone-more.png" alt="更多"><br><sub><b>更多</b>：右上角 <code>i</code> 进入；车机界面预览、按真实速度测速下载节点、更新与 GitHub 令牌</sub></td>
 </tr>
 </table>
 
@@ -120,7 +120,7 @@
 | **连接** | 搜索并查看进度和设备数，点选结果时沿用搜索时的网络。状态卡下方提供「一键安装工具箱到车机 → 去安装」醒目快捷卡，点击直达「安装」页顶部；也可展开手动输入车机地址（IPv4 / IPv6）与端口，或点最近设备重连 |
 | **安装** | 顶部置顶「一键安装工具箱到车机」高亮主卡：未连接时点击在底部工作表内完成 4 步自动搜连、多设备选择与推送，已连接时直接复用当前连接直推并自动打开工具箱，装完不断开。下方支持选择 APK（支持分片与 QQ / 微信保存的 `.apk.1`、`.apk.2` 等）或从本机已装应用列表推送到车机安装；安装页与一键安装工作表带 M3 风格进度条与百分比；被车机拒绝时直接显示具体原因（如签名冲突、版本降级、空间不足），超时或断线显示准确网络原因并写入阶段诊断 |
 | **工具** | 传送文件到车机（存到车机 `Download`，同名文件保留两份）；截取车机屏幕并保存到手机；查看、启动、停止与卸载车机应用；远程激活车机 Shizuku |
-| **更多**（右上角 `i` 图标） | 离线「车机界面预览」开关；配置 GitHub 访问令牌 (PAT)、下载加速节点测速与自定义代理、启动与定时检查更新开关；手动检查更新、导出脱敏诊断报告与开源声明；返回时回到进入前主标签 |
+| **更多**（右上角 `i` 图标） | 离线「车机界面预览」开关；配置 GitHub 访问令牌 (PAT)、按真实下载速度测速下载加速节点（节点列表在线刷新、含自定义代理）、启动与定时检查更新开关；手动检查更新、导出脱敏诊断报告与开源声明；返回时回到进入前主标签 |
 
 **离线体验**
 
@@ -144,8 +144,8 @@
 
 | 通道 | 版本 | 说明 |
 | --- | --- | --- |
-| **正式版** | [v2.2.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
-| **上一正式版** | [v2.1.4](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.4) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
+| **正式版** | [v2.3.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
+| **上一正式版** | [v2.2.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.2.0) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
 
 ### 安装步骤
 
@@ -180,11 +180,11 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 当前正式版 | `2.2.0` / versionCode 96（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
-| 上一正式版 | `2.1.4` / versionCode 95（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.1.4)） |
-| 已发布版本 | 55 个 Release（含 Pre-release） |
-| 代码规模 | 151 个 Kotlin 源文件，约 4.8 万行非空代码 |
-| 单元测试 | 62 个测试文件、760 项 `@Test` |
+| 当前正式版 | `2.3.0` / versionCode 97（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
+| 上一正式版 | `2.2.0` / versionCode 96（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.2.0)） |
+| 已发布版本 | 56 个 Release（含 Pre-release） |
+| 代码规模 | 154 个 Kotlin 源文件，约 5.0 万行非空代码 |
+| 单元测试 | 63 个测试文件、769 项 `@Test` |
 | 支持系统 | Android 8.0（API 26）及以上，targetSdk 36 |
 | 开源协议 | GNU GPL-3.0 |
 
@@ -232,7 +232,7 @@ cd android
 <details>
 <summary><b>提示「GitHub 请求触发限流」怎么办？</b></summary>
 
-正常情况下无需任何令牌即可直接检查与下载更新。若车机或当前出口 IP 与他人共享导致 GitHub 匿名 API 限流（HTTP 403/429），可进入左上角菜单 **「关于」→ 展开「GitHub 访问令牌（可选）」**，填入无需特殊仓库权限的只读 Personal Access Token 即可恢复配额。
+2.3.0 起检查更新优先读取随正式版发布的更新清单（`update.json`）与 Atom 备用源，不经过 GitHub API 的匿名限额，正常情况下无需任何令牌。仅当两条通道都不可用、回退到 GitHub API 且当前出口 IP 与他人共享导致限流（HTTP 403/429）时，才需要进入左上角菜单 **「关于」→ 展开「GitHub 访问令牌（可选）」** 填入无需特殊仓库权限的只读 Personal Access Token。下载节点测速按真实 APK 下载速度计算并排序，下载中遇到持续过慢的节点会自动切换下一节点；节点列表会在线刷新（离线时沿用缓存或内置节点）。
 </details>
 
 <details>
@@ -284,7 +284,7 @@ cd android
 ### 本地隐私保护
 
 - 核心功能全部在本地运行，**不包含任何行为统计、广告推送或个人隐私采集组件**；诊断报告只在用户主动导出时生成，工具箱不会自行上传任何报告或统计。
-- 联网场景仅限以下几项：查询歌词（按所选歌词源发送**歌名与歌手**，部分来源还会带上专辑名与歌曲时长用于匹配）、歌词源延迟测速、GitHub 版本检测与安装包下载、下载加速节点测速。本机 ADB 只连接本机端口；使用远端 ADB 或手机一键安装时，会连接局域网内目标设备的 ADB 端口并传输安装包。
+- 联网场景仅限以下几项：查询歌词（按所选歌词源发送**歌名与歌手**，部分来源还会带上专辑名与歌曲时长用于匹配）、歌词源延迟测速、GitHub 版本检测（更新清单 / Atom / API）与安装包下载、在线节点列表刷新、下载加速节点测速。本机 ADB 只连接本机端口；使用远端 ADB 或手机一键安装时，会连接局域网内目标设备的 ADB 端口并传输安装包。
 - 诊断日志在应用运行过程中于本地**限量轮转记录**（保留当前与上一份滚动文件）；用户可在「关于 → 诊断与反馈」主动导出为诊断报告，报告不上传，并对已识别的凭据、本机路径与应用包名等敏感字段做脱敏处理。
 
 ### 安全与车机免责

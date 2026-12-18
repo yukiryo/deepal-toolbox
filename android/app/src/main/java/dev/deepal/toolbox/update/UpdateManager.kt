@@ -295,95 +295,326 @@ object UpdateManager {
                 "update",
                 "check",
                 DiagnosticResult.START,
-                "开始检测 GitHub Release 更新；手动=$forceManual；最大尝试=${UpdateCheckPolicy.DEFAULT_MAX_ATTEMPTS}"
+                "开始检测更新；手动=$forceManual；通道顺序=更新清单/Atom/GitHub API"
             )
-            val token = UpdatePreferences.getToken(context)
-            val apiUrl = "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/latest"
             try {
-                val outcome = runWithRetry(
-                    maxAttempts = UpdateCheckPolicy.DEFAULT_MAX_ATTEMPTS,
-                    onRetry = { attempt, maxAttempts, reason, error, nextDelayMs ->
-                        logRetryEvent("check_retry", "检查更新", attempt, maxAttempts, reason, error, nextDelayMs)
-                    }
-                ) { spec ->
-                    var conn: HttpsURLConnection? = null
-                    try {
-                        conn = (URL(apiUrl).openConnection() as HttpsURLConnection).apply {
-                            requestMethod = "GET"
-                            useCaches = false
-                            setRequestProperty("Accept", "application/vnd.github.v3+json")
-                            setRequestProperty("User-Agent", "DeepalToolbox-Updater/${BuildConfig.VERSION_NAME}")
-                            if (token.isNotBlank()) {
-                                setRequestProperty("Authorization", "Bearer $token")
-                            }
-                            connectTimeout = spec.connectTimeoutMs
-                            readTimeout = spec.readTimeoutMs
-                        }
-
-                        val responseCode = conn.responseCode
-                        when {
-                            responseCode == 200 -> {
-                                val responseBody = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                                parseReleaseAttempt(context, responseBody, forceManual, spec.attempt)
-                            }
-                            responseCode == 401 || responseCode == 403 || responseCode == 404 -> {
-                                val remaining = conn.getHeaderField("X-RateLimit-Remaining")
-                                val errorBody = readErrorBodySnippet(conn)
-                                val msg = UpdateCheckPolicy.formatApiFailureMessage(
-                                    statusCode = responseCode,
-                                    hasToken = token.isNotBlank(),
-                                    rateLimitRemaining = remaining,
-                                    responseBody = errorBody
-                                )
-                                ToolboxDiagnostics.event(
-                                    "update",
-                                    "check",
-                                    DiagnosticResult.FAILURE,
-                                    "$msg；已配Token=${token.isNotBlank()}；剩余配额=${remaining?.trim().orEmpty().ifEmpty { "未知" }}"
-                                )
-                                RetryStep.Terminal(UpdateCheckResult.Error(msg))
-                            }
-                            UpdateCheckPolicy.isRetryableHttpStatus(responseCode) -> {
-                                RetryStep.Retryable(
-                                    reason = "GitHub 返回 HTTP $responseCode",
-                                    httpStatus = responseCode
-                                )
-                            }
-                            else -> {
-                                val msg = "GitHub 请求失败 (HTTP $responseCode)"
-                                ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
-                                RetryStep.Terminal(UpdateCheckResult.Error(msg))
-                            }
-                        }
-                    } finally {
-                        runCatching { conn?.disconnect() }
-                    }
+                val token = UpdatePreferences.getToken(context)
+                val channels = listOf<Pair<String, suspend () -> ReleaseInfo?>>(
+                    "更新清单" to { fetchReleaseFromManifest(context) },
+                    "Atom 备用" to { fetchReleaseFromAtom(context) },
+                    "GitHub API" to { fetchReleaseFromApi(context, token) }
+                )
+                val (hit, failures) = firstChannelSuccess(channels) { channel, error ->
+                    ToolboxDiagnostics.event(
+                        "update",
+                        "check_channel",
+                        DiagnosticResult.FAILURE,
+                        "通道 [$channel] 失败：${error.message ?: UpdateCheckPolicy.describeFailureReason(error)}"
+                    )
                 }
-
-                when (outcome) {
-                    is RetryOutcome.Succeeded -> outcome.value
-                    is RetryOutcome.Terminal -> outcome.value
-                    is RetryOutcome.Exhausted -> {
-                        val error = outcome.error
-                        if (error != null) {
-                            val msg = UpdateCheckPolicy.formatCheckErrorMessage(error, outcome.attemptsUsed)
-                            ToolboxDiagnostics.eventChain("update", "check", msg, error)
-                            UpdateCheckResult.Error(msg, error)
-                        } else {
-                            val msg = UpdateCheckPolicy.formatHttpErrorMessage(
-                                statusCode = outcome.httpStatus,
-                                attemptsUsed = outcome.attemptsUsed,
-                                hasToken = token.isNotBlank()
-                            )
-                            ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
-                            UpdateCheckResult.Error(msg)
-                        }
-                    }
+                if (hit != null) {
+                    val (channel, release) = hit
+                    ToolboxDiagnostics.event(
+                        "update",
+                        "check_channel",
+                        DiagnosticResult.SUCCESS,
+                        "通道 [$channel] 成功获取版本 ${release.tagName}"
+                    )
+                    evaluateFetchedRelease(context, release, forceManual, channel)
+                } else {
+                    val lastError = failures.lastOrNull()?.second
+                    val baseMsg = lastError?.message?.takeIf { it.isNotBlank() }
+                        ?: UpdateCheckPolicy.describeFailureReason(lastError ?: IOException("所有更新通道均失败"))
+                    val tried = failures.joinToString("、") { it.first }
+                    val msg = "$baseMsg（已尝试通道：$tried）"
+                    ToolboxDiagnostics.eventChain("update", "check", msg, lastError ?: IOException(msg))
+                    UpdateCheckResult.Error(msg, lastError)
                 }
             } finally {
                 checkingInFlight.set(false)
             }
         }
+
+    private fun evaluateFetchedRelease(
+        context: Context,
+        release: ReleaseInfo,
+        forceManual: Boolean,
+        channel: String
+    ): UpdateCheckResult {
+        UpdatePreferences.setLastCheckTime(context, System.currentTimeMillis())
+        val cleanVersion = release.versionName.ifBlank {
+            release.tagName.removePrefix("v").removePrefix("V").trim()
+        }
+        val hasNewer = isNewerVersion(release.tagName, BuildConfig.VERSION_NAME)
+        if (!hasNewer) {
+            ToolboxDiagnostics.event(
+                "update",
+                "check",
+                DiagnosticResult.SUCCESS,
+                "当前已是最新版本 (${BuildConfig.VERSION_NAME})；通道=$channel"
+            )
+            return UpdateCheckResult.NoUpdate
+        }
+        if (!forceManual) {
+            val ignored = UpdatePreferences.getIgnoredVersion(context)
+            if (isVersionIgnored(ignored, release.tagName)) {
+                ToolboxDiagnostics.event(
+                    "update",
+                    "check",
+                    DiagnosticResult.SUCCESS,
+                    "发现新版本 $cleanVersion，但已被用户忽略；通道=$channel"
+                )
+                return UpdateCheckResult.NoUpdate
+            }
+        }
+        ToolboxDiagnostics.event(
+            "update",
+            "check",
+            DiagnosticResult.SUCCESS,
+            "发现新版本: $cleanVersion；通道=$channel；资产=${release.assetName}；大小=${release.assetSize}；SHA256=${if (release.assetSha256 != null) "有" else "缺失"}"
+        )
+        return UpdateCheckResult.HasUpdate(release)
+    }
+
+    private suspend fun fetchReleaseFromManifest(context: Context): ReleaseInfo? {
+        val body = try {
+            UpdateHttp.getText(
+                url = UpdateSources.LATEST_MANIFEST_URL,
+                connectTimeoutMs = UpdateSources.META_CONNECT_TIMEOUT_MS,
+                readTimeoutMs = UpdateSources.META_READ_TIMEOUT_MS,
+                accept = "application/json",
+                userAgent = UpdateSources.userAgent(BuildConfig.VERSION_NAME)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val detail = if (e is HttpStatusException) {
+                "更新清单请求失败 (HTTP ${e.statusCode})"
+            } else {
+                "更新清单不可用：${UpdateCheckPolicy.describeFailureReason(e)}"
+            }
+            throw UpdateChannelException(detail, e)
+        }
+        val manifest = UpdateManifest.parse(body) ?: throw UpdateChannelException("更新清单格式无效")
+        UpdatePreferences.setLastManifest(context, body)
+        return manifest.toReleaseInfo()
+    }
+
+    private suspend fun fetchReleaseFromAtom(context: Context): ReleaseInfo? {
+        val xml = try {
+            UpdateHttp.getText(
+                url = UpdateSources.ATOM_URL,
+                connectTimeoutMs = UpdateSources.META_CONNECT_TIMEOUT_MS,
+                readTimeoutMs = UpdateSources.META_READ_TIMEOUT_MS,
+                maxChars = 512 * 1024,
+                accept = "application/atom+xml, application/xml;q=0.9, */*;q=0.8",
+                userAgent = UpdateSources.userAgent(BuildConfig.VERSION_NAME)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val detail = if (e is HttpStatusException) {
+                "备用通道请求失败 (HTTP ${e.statusCode})"
+            } else {
+                "备用通道不可用：${UpdateCheckPolicy.describeFailureReason(e)}"
+            }
+            throw UpdateChannelException(detail, e)
+        }
+        val latest = ReleaseAtomParser.parseLatestStable(xml)
+            ?: throw UpdateChannelException("备用通道未找到正式版本")
+        val tagManifestBody = runCatching {
+            UpdateHttp.getText(
+                url = UpdateSources.tagManifestUrl(latest.tagName),
+                connectTimeoutMs = 5_000,
+                readTimeoutMs = 6_000,
+                accept = "application/json",
+                userAgent = UpdateSources.userAgent(BuildConfig.VERSION_NAME)
+            )
+        }.getOrNull()
+        val tagManifest = tagManifestBody?.let { UpdateManifest.parse(it) }
+        if (tagManifest != null && tagManifest.tagName.equals(latest.tagName, ignoreCase = true)) {
+            UpdatePreferences.setLastManifest(context, tagManifestBody!!)
+            return tagManifest.toReleaseInfo()
+        }
+        val version = latest.tagName.removePrefix("v").removePrefix("V").trim()
+        if (version.isBlank()) throw UpdateChannelException("备用通道版本号无效")
+        return ReleaseInfo(
+            tagName = latest.tagName,
+            versionName = version,
+            title = latest.title.ifBlank { latest.tagName },
+            body = latest.body,
+            htmlUrl = latest.htmlUrl,
+            assetId = 0L,
+            assetName = UpdateSources.conventionalAssetName(version),
+            assetSize = 0L,
+            browserDownloadUrl = UpdateSources.conventionalApkUrl(latest.tagName, version),
+            assetSha256 = null
+        )
+    }
+
+    private suspend fun fetchReleaseFromApi(context: Context, token: String): ReleaseInfo? {
+        val apiUrl = UpdateSources.LATEST_API_URL
+        val cachedEtag = UpdatePreferences.getApiEtag(context)
+        val cachedBody = UpdatePreferences.getApiCachedBody(context)
+        val useConditional = cachedEtag.isNotBlank() && cachedBody.isNotBlank()
+        val outcome = runWithRetry(
+            maxAttempts = UpdateCheckPolicy.DEFAULT_MAX_ATTEMPTS,
+            onRetry = { attempt, maxAttempts, reason, error, nextDelayMs ->
+                logRetryEvent("check_retry", "检查更新", attempt, maxAttempts, reason, error, nextDelayMs)
+            }
+        ) { spec ->
+            var conn: HttpsURLConnection? = null
+            try {
+                conn = (URL(apiUrl).openConnection() as HttpsURLConnection).apply {
+                    requestMethod = "GET"
+                    useCaches = false
+                    setRequestProperty("Accept", "application/vnd.github.v3+json")
+                    setRequestProperty("User-Agent", UpdateSources.userAgent(BuildConfig.VERSION_NAME))
+                    if (token.isNotBlank()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                    if (useConditional) {
+                        setRequestProperty("If-None-Match", cachedEtag)
+                    }
+                    connectTimeout = spec.connectTimeoutMs
+                    readTimeout = spec.readTimeoutMs
+                }
+                val responseCode = conn.responseCode
+                when {
+                    responseCode == 304 && cachedBody.isNotBlank() -> RetryStep.Success(cachedBody)
+                    responseCode == 200 -> {
+                        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val etag = conn.getHeaderField("ETag").orEmpty()
+                        if (etag.isNotBlank()) UpdatePreferences.setApiCache(context, etag, body)
+                        RetryStep.Success(body)
+                    }
+                    responseCode == 401 || responseCode == 403 || responseCode == 404 -> {
+                        val remaining = conn.getHeaderField("X-RateLimit-Remaining")
+                        val errorBody = readErrorBodySnippet(conn)
+                        val msg = UpdateCheckPolicy.formatApiFailureMessage(
+                            statusCode = responseCode,
+                            hasToken = token.isNotBlank(),
+                            rateLimitRemaining = remaining,
+                            responseBody = errorBody
+                        )
+                        ToolboxDiagnostics.event(
+                            "update",
+                            "check",
+                            DiagnosticResult.FAILURE,
+                            "$msg；已配Token=${token.isNotBlank()}；剩余配额=${remaining?.trim().orEmpty().ifEmpty { "未知" }}"
+                        )
+                        RetryStep.Terminal(msg)
+                    }
+                    UpdateCheckPolicy.isRetryableHttpStatus(responseCode) -> {
+                        RetryStep.Retryable(
+                            reason = "GitHub 返回 HTTP $responseCode",
+                            httpStatus = responseCode
+                        )
+                    }
+                    else -> {
+                        RetryStep.Terminal("GitHub 请求失败 (HTTP $responseCode)")
+                    }
+                }
+            } finally {
+                runCatching { conn?.disconnect() }
+            }
+        }
+        return when (outcome) {
+            is RetryOutcome.Succeeded -> {
+                runCatching { parseApiRelease(outcome.value) }.getOrNull()
+                    ?: throw UpdateChannelException("最新 Release 未找到可安装的 APK 产物")
+            }
+            is RetryOutcome.Terminal -> throw UpdateChannelException(outcome.value)
+            is RetryOutcome.Exhausted -> {
+                val error = outcome.error
+                val msg = if (error != null) {
+                    UpdateCheckPolicy.formatCheckErrorMessage(error, outcome.attemptsUsed)
+                } else {
+                    UpdateCheckPolicy.formatHttpErrorMessage(
+                        statusCode = outcome.httpStatus,
+                        attemptsUsed = outcome.attemptsUsed,
+                        hasToken = token.isNotBlank()
+                    )
+                }
+                ToolboxDiagnostics.eventChain(
+                    "update",
+                    "check_channel",
+                    "GitHub API 通道失败：$msg",
+                    error ?: IOException(msg)
+                )
+                throw UpdateChannelException(msg, error)
+            }
+        }
+    }
+
+    internal fun parseApiRelease(responseBody: String): ReleaseInfo? {
+        val json = JSONObject(responseBody)
+        val tagName = json.optString("tag_name", "").trim()
+        if (tagName.isEmpty()) return null
+        val name = json.optString("name", tagName)
+        val body = json.optString("body", "暂无更新说明")
+        val htmlUrl = json.optString("html_url", UpdateSources.GITHUB_RELEASES_WEB)
+        val assetsArray = json.optJSONArray("assets")
+
+        var chosenAssetId = 0L
+        var chosenAssetName = ""
+        var chosenAssetSize = 0L
+        var chosenSha256: String? = null
+        var chosenAssetUrl = ""
+
+        if (assetsArray != null) {
+            for (i in 0 until assetsArray.length()) {
+                val asset = assetsArray.optJSONObject(i) ?: continue
+                val assetName = asset.optString("name", "")
+                if (assetName.endsWith(".apk", ignoreCase = true)) {
+                    val id = asset.optLong("id", 0L)
+                    val size = asset.optLong("size", 0L)
+                    val url = asset.optString("browser_download_url", "")
+                    val preferred = isPreferredApkAsset(assetName)
+                    if (chosenAssetName.isEmpty() || preferred) {
+                        chosenAssetId = id
+                        chosenAssetName = assetName
+                        chosenAssetSize = size
+                        chosenSha256 = parseSha256(asset.optString("digest", ""))
+                        chosenAssetUrl = url
+                        if (preferred) break
+                    }
+                }
+            }
+        }
+
+        if (chosenAssetName.isEmpty()) return null
+        val cleanVersion = tagName.removePrefix("v").removePrefix("V").trim()
+        return ReleaseInfo(
+            tagName = tagName,
+            versionName = cleanVersion,
+            title = name,
+            body = body,
+            htmlUrl = htmlUrl,
+            assetId = chosenAssetId,
+            assetName = chosenAssetName,
+            assetSize = chosenAssetSize,
+            assetSha256 = chosenSha256,
+            browserDownloadUrl = chosenAssetUrl
+        )
+    }
+
+    /** 测速样本地址：优先最近一次成功清单里的 APK 直链，取不到时短超时拉一次清单，最后回退历史正式版资产。 */
+    suspend fun resolveSpeedTestSampleUrl(context: Context): String {
+        UpdateManifest.parse(UpdatePreferences.getLastManifest(context))
+            ?.downloadUrls?.firstOrNull()?.let { return it }
+        val fetched = runCatching {
+            val body = UpdateHttp.getText(
+                url = UpdateSources.LATEST_MANIFEST_URL,
+                connectTimeoutMs = 4_000,
+                readTimeoutMs = 4_000,
+                accept = "application/json",
+                userAgent = UpdateSources.userAgent(BuildConfig.VERSION_NAME)
+            )
+            UpdateManifest.parse(body)
+        }.getOrNull()
+        return fetched?.downloadUrls?.firstOrNull() ?: UpdateSources.FALLBACK_SPEED_TEST_URL
+    }
 
     suspend fun resolveDownloadUrl(context: Context, release: ReleaseInfo): String = withContext(Dispatchers.IO) {
         val token = UpdatePreferences.getToken(context)
@@ -518,86 +749,6 @@ object UpdateManager {
         (fileName.startsWith("深蓝L06工具箱-") || fileName.startsWith("深蓝工具箱-")) &&
             (fileName.endsWith(".apk") || fileName.endsWith(".tmp"))
 
-    private fun parseReleaseAttempt(
-        context: Context,
-        responseBody: String,
-        forceManual: Boolean,
-        attempt: Int
-    ): RetryStep<UpdateCheckResult> {
-        val json = JSONObject(responseBody)
-        val tagName = json.optString("tag_name", "")
-        val name = json.optString("name", tagName)
-        val body = json.optString("body", "暂无更新说明")
-        val htmlUrl = json.optString("html_url", "https://github.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases")
-        val assetsArray = json.optJSONArray("assets")
-
-        var chosenAssetId = 0L
-        var chosenAssetName = ""
-        var chosenAssetSize = 0L
-        var chosenSha256: String? = null
-        var chosenAssetUrl = ""
-
-        if (assetsArray != null) {
-            for (i in 0 until assetsArray.length()) {
-                val asset = assetsArray.optJSONObject(i) ?: continue
-                val assetName = asset.optString("name", "")
-                if (assetName.endsWith(".apk", ignoreCase = true)) {
-                    val id = asset.optLong("id", 0L)
-                    val size = asset.optLong("size", 0L)
-                    val url = asset.optString("browser_download_url", "")
-                    val preferred = isPreferredApkAsset(assetName)
-                    if (chosenAssetName.isEmpty() || preferred) {
-                        chosenAssetId = id
-                        chosenAssetName = assetName
-                        chosenAssetSize = size
-                        chosenSha256 = parseSha256(asset.optString("digest", ""))
-                        chosenAssetUrl = url
-                        if (preferred) break
-                    }
-                }
-            }
-        }
-
-        if (chosenAssetName.isEmpty()) {
-            val msg = "最新 Release 未找到可安装的 APK 产物"
-            ToolboxDiagnostics.event("update", "check", DiagnosticResult.FAILURE, msg)
-            return RetryStep.Terminal(UpdateCheckResult.Error(msg))
-        }
-
-        val cleanVersion = tagName.removePrefix("v").removePrefix("V").trim()
-        UpdatePreferences.setLastCheckTime(context, System.currentTimeMillis())
-        val releaseInfo = ReleaseInfo(
-            tagName = tagName,
-            versionName = cleanVersion,
-            title = name,
-            body = body,
-            htmlUrl = htmlUrl,
-            assetId = chosenAssetId,
-            assetName = chosenAssetName,
-            assetSize = chosenAssetSize,
-            assetSha256 = chosenSha256,
-            browserDownloadUrl = chosenAssetUrl
-        )
-
-        val attemptSuffix = if (attempt > 1) "（第 $attempt 次尝试成功）" else ""
-        val hasNewer = isNewerVersion(tagName, BuildConfig.VERSION_NAME)
-        if (!hasNewer) {
-            ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "当前已是最新版本 (${BuildConfig.VERSION_NAME})$attemptSuffix")
-            return RetryStep.Success(UpdateCheckResult.NoUpdate)
-        }
-
-        if (!forceManual) {
-            val ignored = UpdatePreferences.getIgnoredVersion(context)
-            if (isVersionIgnored(ignored, tagName)) {
-                ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "发现新版本 $cleanVersion，但已被用户忽略$attemptSuffix")
-                return RetryStep.Success(UpdateCheckResult.NoUpdate)
-            }
-        }
-
-        ToolboxDiagnostics.event("update", "check", DiagnosticResult.SUCCESS, "发现新版本: $cleanVersion$attemptSuffix")
-        return RetryStep.Success(UpdateCheckResult.HasUpdate(releaseInfo))
-    }
-
     private fun logRetryEvent(
         stage: String,
         stageLabel: String,
@@ -621,7 +772,7 @@ object UpdateManager {
         onProgress: (bytesRead: Long, totalBytes: Long, speedBps: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         ToolboxDiagnostics.event("update", "download", DiagnosticResult.START, "开始下载新版本: v${release.versionName}")
-        downloadFromNodes(release, GitHubProxyManager.getCandidateNodesToTry(context),
+        downloadFromNodes(release, GitHubProxyManager.getCandidateNodesToTry(context, sampleUrl = release.browserDownloadUrl),
             File(context.cacheDir, "updates").apply { mkdirs() }, onProgress,
             resolveRaw = { resolveDownloadUrl(context, release) },
             isSelfPackage = context::isSelfPackageApk)
@@ -632,7 +783,8 @@ object UpdateManager {
         onProgress: (Long, Long, Long) -> Unit,
         resolveRaw: suspend () -> String,
         isSelfPackage: (File) -> Boolean,
-        openConnection: (String) -> HttpURLConnection = { URL(it).openConnection() as HttpURLConnection }
+        openConnection: (String) -> HttpURLConnection = { URL(it).openConnection() as HttpURLConnection },
+        nowMs: () -> Long = { System.currentTimeMillis() }
     ): Result<File> {
         updatesDir.listFiles()?.forEach { file ->
             if (isManagedUpdateCacheFile(file.name)) {
@@ -676,9 +828,11 @@ object UpdateManager {
 
                 val buffer = ByteArray(32 * 1024)
                 var bytesReadTotal = 0L
-                var lastTime = System.currentTimeMillis()
+                var lastTime = nowMs()
                 var lastBytes = 0L
                 var currentSpeed = 0L
+                var firstByteAtMs = -1L
+                val slowCheckTotal = if (contentLength > 0L) contentLength else release.assetSize
 
                 while (true) {
                     currentCoroutineContext().ensureActive()
@@ -687,7 +841,13 @@ object UpdateManager {
                     fos.write(buffer, 0, count)
                     bytesReadTotal += count
 
-                    val now = System.currentTimeMillis()
+                    val now = nowMs()
+                    if (firstByteAtMs < 0L) firstByteAtMs = now
+                    val readElapsedMs = now - firstByteAtMs
+                    if (UpdateDownloadPolicy.isTooSlow(bytesReadTotal, readElapsedMs, slowCheckTotal)) {
+                        stage = UpdateDownloadPolicy.slowNodeStage(bytesReadTotal, readElapsedMs)
+                        throw IOException(stage)
+                    }
                     val elapsed = now - lastTime
                     if (elapsed >= 500) {
                         val bytesDelta = bytesReadTotal - lastBytes
@@ -736,8 +896,8 @@ object UpdateManager {
             }
         }
 
-        val finalErr = IOException("所有可用下载节点均失败，请检查网络或代理设置")
-        ToolboxDiagnostics.eventChain("update", "download", "所有下载节点均失败", finalErr)
+        val finalErr = IOException("所有可用下载节点均失败或速度过慢，请检查网络或代理设置")
+        ToolboxDiagnostics.eventChain("update", "download", "所有下载节点均失败或速度过慢", finalErr)
         return Result.failure(finalErr)
     }
 

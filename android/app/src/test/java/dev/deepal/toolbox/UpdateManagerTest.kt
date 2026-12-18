@@ -8,10 +8,16 @@ import dev.deepal.toolbox.installer.InstallOutcome
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import dev.deepal.toolbox.tools.CustomProxyUrlPolicy
 import dev.deepal.toolbox.tools.TokenDisplayPolicy
+import dev.deepal.toolbox.update.ReleaseAtomParser
+import dev.deepal.toolbox.update.ReleaseInfo
 import dev.deepal.toolbox.update.RetryOutcome
 import dev.deepal.toolbox.update.RetryStep
+import dev.deepal.toolbox.update.UpdateChannelException
 import dev.deepal.toolbox.update.UpdateCheckPolicy
+import dev.deepal.toolbox.update.UpdateDownloadPolicy
 import dev.deepal.toolbox.update.UpdateManager
+import dev.deepal.toolbox.update.UpdateManifest
+import dev.deepal.toolbox.update.firstChannelSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -481,5 +487,181 @@ class UpdateManagerTest {
         assertTrue(source.contains("日志框内滚动=true"))
         assertFalse(source.contains("val contentScroll"))
         assertFalse(source.contains("scrollToLatestStatus"))
+    }
+
+    @Test
+    fun testUpdateManifestParsesValidPayloadAndRejectsMalformedFields() {
+        val sha = "ab".repeat(32)
+        val valid = """
+            {
+              "schema": 1,
+              "tag": "v2.3.0",
+              "version": "2.3.0",
+              "title": "v2.3.0",
+              "notes": "### 新增\n- 更新清单通道",
+              "htmlUrl": "https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.3.0",
+              "assetName": "deepal-l06-toolbox-2.3.0.apk",
+              "assetSize": 12345678,
+              "sha256": "$sha",
+              "downloadUrls": [
+                "https://github.com/yukiryo/deepal-toolbox/releases/download/v2.3.0/deepal-l06-toolbox-2.3.0.apk",
+                "http://insecure.example/app.apk"
+              ]
+            }
+        """.trimIndent()
+        val manifest = UpdateManifest.parse(valid) ?: error("expected valid manifest")
+        assertEquals("v2.3.0", manifest.tagName)
+        assertEquals("2.3.0", manifest.versionName)
+        assertEquals(1, manifest.downloadUrls.size)
+        assertEquals(sha, manifest.sha256)
+        val release = manifest.toReleaseInfo()
+        assertEquals(0L, release.assetId)
+        assertEquals(12345678L, release.assetSize)
+        assertEquals(manifest.downloadUrls.first(), release.browserDownloadUrl)
+        assertEquals(sha, release.assetSha256)
+        assertEquals("v2.3.0", release.title)
+
+        // 只有 tag 时也能从 tag 推导版本号与默认 htmlUrl
+        val minimal = """
+            {"tag":"v2.3.0","assetName":"deepal-l06-toolbox-2.3.0.apk","assetSize":100,
+             "downloadUrls":["https://github.com/yukiryo/deepal-toolbox/releases/download/v2.3.0/deepal-l06-toolbox-2.3.0.apk"]}
+        """.trimIndent()
+        val minimalManifest = UpdateManifest.parse(minimal) ?: error("expected minimal manifest")
+        assertEquals("2.3.0", minimalManifest.versionName)
+        assertEquals(
+            "https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.3.0",
+            minimalManifest.htmlUrl
+        )
+        assertEquals(null, minimalManifest.sha256)
+
+        assertTrue(UpdateManifest.parse("").let { it == null })
+        assertTrue(UpdateManifest.parse("{bad json").let { it == null })
+        assertTrue(UpdateManifest.parse(valid.replace("\"schema\": 1", "\"schema\": 2")).let { it == null })
+        assertTrue(UpdateManifest.parse(valid.replace(sha, "not-a-sha")).let { it == null })
+        assertTrue(
+            UpdateManifest.parse(valid.replace("deepal-l06-toolbox-2.3.0.apk", "deepal-l06-toolbox-2.3.0-source.zip"))
+                .let { it == null }
+        )
+        assertTrue(UpdateManifest.parse(valid.replace("12345678", "0")).let { it == null })
+        assertTrue(
+            UpdateManifest.parse(
+                valid.replace(
+                    "https://github.com/yukiryo/deepal-toolbox/releases/download/v2.3.0/deepal-l06-toolbox-2.3.0.apk",
+                    "http://insecure.example/app.apk"
+                )
+            ).let { it == null }
+        )
+    }
+
+    @Test
+    fun testAtomParserSkipsPrereleaseAndConvertsReleaseNotes() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/123/v2.4.0-beta.1</id>
+                <link rel="alternate" type="text/html" href="https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.4.0-beta.1" />
+                <title>v2.4.0-beta.1</title>
+                <content type="html">&lt;p&gt;beta&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/123/v2.3.0</id>
+                <link rel="alternate" type="text/html" href="https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.3.0" />
+                <title>v2.3.0</title>
+                <content type="html">&lt;h3&gt;新增&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;更新清单通道&lt;/li&gt;&lt;li&gt;真实下载测速 &amp;amp; 慢速切换&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val release = ReleaseAtomParser.parseLatestStable(xml) ?: error("expected atom release")
+        assertEquals("v2.3.0", release.tagName)
+        assertEquals("v2.3.0", release.title)
+        assertEquals("https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.3.0", release.htmlUrl)
+        assertTrue(release.body.contains("新增"))
+        assertTrue(release.body.contains("- 更新清单通道"))
+        assertTrue(release.body.contains("- 真实下载测速 & 慢速切换"))
+        assertTrue(ReleaseAtomParser.parseLatestStable("<feed></feed>") == null)
+        assertEquals("a&b<c", ReleaseAtomParser.decodeXmlEntities("a&amp;b&lt;c"))
+        assertEquals("中文", ReleaseAtomParser.decodeXmlEntities("&#x4E2D;&#25991;"))
+    }
+
+    @Test
+    fun testChannelFallbackStopsAtFirstSuccessAndCollectsFailures() = runBlocking {
+        val expected = ReleaseInfo(
+            tagName = "v2.3.0",
+            versionName = "2.3.0",
+            title = "v2.3.0",
+            body = "notes",
+            htmlUrl = "https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.3.0",
+            assetId = 0L,
+            assetName = "deepal-l06-toolbox-2.3.0.apk",
+            assetSize = 123L,
+            browserDownloadUrl = "https://github.com/yukiryo/deepal-toolbox/releases/download/v2.3.0/deepal-l06-toolbox-2.3.0.apk",
+            assetSha256 = "00".repeat(32)
+        )
+        val calls = mutableListOf<String>()
+        val channels: List<Pair<String, suspend () -> ReleaseInfo?>> = listOf(
+            "清单" to { calls += "清单"; throw UpdateChannelException("更新清单请求失败 (HTTP 404)") },
+            "Atom" to { calls += "Atom"; null },
+            "API" to { calls += "API"; expected }
+        )
+        val (hit, failures) = firstChannelSuccess(channels)
+        assertEquals(listOf("清单", "Atom", "API"), calls)
+        assertEquals("API" to expected, hit)
+        assertEquals(listOf("清单", "Atom"), failures.map { it.first })
+        assertTrue(failures[0].second is UpdateChannelException)
+        assertTrue(failures[1].second is UpdateChannelException)
+
+        var cancelled = false
+        try {
+            firstChannelSuccess(
+                listOf<Pair<String, suspend () -> ReleaseInfo?>>(
+                    "清单" to { throw CancellationException("用户关闭") },
+                    "API" to { expected }
+                )
+            )
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+    }
+
+    @Test
+    fun testApiReleaseJsonParsingPrefersToolboxApkAndReadsDigest() {
+        val digest = "CD".repeat(32)
+        val json = """
+            {
+              "tag_name": "v2.3.0",
+              "name": "v2.3.0",
+              "body": "### 新增",
+              "html_url": "https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.3.0",
+              "assets": [
+                {"id": 7, "name": "deepal-l06-toolbox-2.3.0-source.zip", "size": 10, "browser_download_url": "https://example/source.zip"},
+                {"id": 8, "name": "deepal-l06-toolbox-2.3.0.apk", "size": 12345,
+                 "browser_download_url": "https://github.com/yukiryo/deepal-toolbox/releases/download/v2.3.0/deepal-l06-toolbox-2.3.0.apk",
+                 "digest": "sha256:$digest"}
+              ]
+            }
+        """.trimIndent()
+        val release = UpdateManager.parseApiRelease(json) ?: error("expected api release")
+        assertEquals("2.3.0", release.versionName)
+        assertEquals(8L, release.assetId)
+        assertEquals(12345L, release.assetSize)
+        assertEquals("deepal-l06-toolbox-2.3.0.apk", release.assetName)
+        assertEquals(digest, release.assetSha256)
+        assertTrue(UpdateManager.parseApiRelease("""{"tag_name":"v2.3.0","assets":[]}""") == null)
+    }
+
+    @Test
+    fun testDownloadSlowPolicyThresholds() {
+        val total = 11_000_000L
+        assertFalse(UpdateDownloadPolicy.isTooSlow(0L, 5_000L, total))
+        assertFalse(UpdateDownloadPolicy.isTooSlow(2_000_000L, 2_999L, total))
+        assertTrue(UpdateDownloadPolicy.isTooSlow(100_000L, 3_000L, total))
+        assertFalse(UpdateDownloadPolicy.isTooSlow(300_000L, 3_000L, total))
+        assertTrue(UpdateDownloadPolicy.isTooSlow(800_000L, 15_000L, total))
+        assertFalse(UpdateDownloadPolicy.isTooSlow(1_500_000L, 15_000L, total))
+        assertFalse(UpdateDownloadPolicy.isTooSlow(4_096L, 10_000L, 4_096L))
+        assertEquals(100_000L, UpdateDownloadPolicy.averageBytesPerSecond(300_000L, 3_000L))
+        assertTrue(UpdateDownloadPolicy.slowNodeStage(100_000L, 3_000L).contains("节点速度过慢"))
     }
 }

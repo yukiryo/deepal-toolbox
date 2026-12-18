@@ -20,6 +20,7 @@ import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.*
 import dev.deepal.toolbox.update.GitHubProxyManager
 import dev.deepal.toolbox.update.ProxyNode
+import dev.deepal.toolbox.update.SpeedTextPolicy
 import dev.deepal.toolbox.update.UpdatePreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -57,8 +58,8 @@ internal class UpdateSettingsPanel(
 
     fun addTo(parent: LinearLayout) {
         val card = context.addPaneCard(parent, "版本更新与 GitHub 仓库")
-        val description = if (compact) "从 GitHub Release 检查更新，可测速选择下载节点。"
-            else "支持从 GitHub Release 检测更新，并通过并发测速自动选择最快代理节点。"
+        val description = if (compact) "从 GitHub Release 检查更新；按真实下载速度测速选择节点，节点列表可在线刷新。"
+            else "支持从 GitHub Release 检测更新，按真实下载速度并发测速选择最快节点，并在线刷新节点列表。"
         context.addCardInset(card, context.text(description, TextStyles.BodyMedium))
         speedButton.minimumHeight = context.dp(48f)
         if (compact) {
@@ -69,6 +70,13 @@ internal class UpdateSettingsPanel(
         }
         context.addCardInset(card, proxySummary)
         bindProxyOptions()
+        scope.launch {
+            val refreshed = runCatching {
+                GitHubProxyManager.refreshRemoteProxyNodes(activity.applicationContext, force = false)
+            }.getOrDefault(false)
+            ensureActive()
+            if (refreshed && !disposed) bindProxyOptions()
+        }
         context.addCardInset(card, proxyOption)
         addSwitch(card, "启动时检查更新", UpdatePreferences.isCheckOnStartup(activity)) { enabled ->
             UpdatePreferences.setCheckOnStartup(activity, enabled)
@@ -98,7 +106,7 @@ internal class UpdateSettingsPanel(
     private fun testSpeed() {
         if (disposed || !speedButton.isEnabled) return
         speedButton.isEnabled = false
-        proxySummary.setTextAnimated("正在并发测速中…")
+        proxySummary.setTextAnimated("正在按真实下载速度测速…")
         scope.launch {
             try {
                 val results = GitHubProxyManager.testAllProxies(activity.applicationContext, force = true)
@@ -106,7 +114,7 @@ internal class UpdateSettingsPanel(
                 bindProxyOptions()
                 val fastest = results.firstOrNull { it.isAvailable }
                 val message = if (fastest == null) "测速完成，节点响应超时，已回退直连"
-                    else "测速完成，最优节点：${fastest.node.name} (${fastest.latencyMs}ms)"
+                    else "测速完成，最快节点：${fastest.node.name}（${SpeedTextPolicy.formatSpeedDetail(fastest.speedBps, fastest.latencyMs)}）"
                 activity.showMessage(message)
             } catch (cancelled: CancellationException) {
                 logAction("update", "speed_test", "页面已关闭，取消测速", DiagnosticResult.FAILURE)
@@ -125,26 +133,34 @@ internal class UpdateSettingsPanel(
     }
 
     private fun bindProxyOptions() {
-        val latencies = UpdatePreferences.getCachedSpeedTest(activity)?.latencies.orEmpty()
-        fun withLatency(label: String, id: String): String {
+        val nodes = configuredNodes()
+        val cached = UpdatePreferences.getCachedSpeedTest(activity)
+        val latencies = cached?.latencies.orEmpty()
+        val speeds = cached?.speeds.orEmpty()
+        fun withSpeed(label: String, id: String): String {
             val latency = latencies[id] ?: return label
-            return if (latency > 0L) "$label · ${latency}ms" else "$label · 超时"
+            if (latency <= 0L) return "$label · 超时"
+            return "$label · ${SpeedTextPolicy.formatSpeedDetail(speeds[id] ?: 0L, latency)}"
         }
         val items = buildList {
             add("自动测速选择（推荐）")
-            add(withLatency("直连 GitHub (raw)", ProxyNode.RAW.id))
-            GitHubProxyManager.BUILTIN_PROXIES.forEach { node -> add(withLatency(node.name, node.id)) }
+            add(withSpeed("直连 GitHub (raw)", ProxyNode.RAW.id))
+            nodes.forEach { node -> add(withSpeed(node.name, node.id)) }
             add("自定义代理地址…")
         }
-        proxyOption.setItems(items, selectedIndex(), ::selectProxy)
+        proxyOption.setItems(items, selectedIndex(nodes), ::selectProxy)
         updateProxyHeader()
     }
 
-    private fun selectedIndex() = ProxySelectionPolicy.selectedIndex(
-        UpdatePreferences.getProxyMode(activity), UpdatePreferences.getSelectedProxyId(activity)
+    private fun configuredNodes(): List<ProxyNode> =
+        GitHubProxyManager.getConfiguredProxyNodes(activity)
+
+    private fun selectedIndex(nodes: List<ProxyNode> = configuredNodes()) = ProxySelectionPolicy.selectedIndex(
+        UpdatePreferences.getProxyMode(activity), UpdatePreferences.getSelectedProxyId(activity), nodes
     )
 
     private fun selectProxy(index: Int) {
+        val nodes = configuredNodes()
         when (index) {
             0 -> {
                 UpdatePreferences.setProxyMode(activity, UpdatePreferences.PROXY_MODE_AUTO)
@@ -154,9 +170,9 @@ internal class UpdateSettingsPanel(
                 UpdatePreferences.setProxyMode(activity, UpdatePreferences.PROXY_MODE_RAW)
                 logAction("update", "proxy_mode", "切换代理策略=直连", DiagnosticResult.SUCCESS)
             }
-            ProxySelectionPolicy.customIndex -> return promptCustomProxyUrl()
+            ProxySelectionPolicy.customIndex(nodes) -> return promptCustomProxyUrl()
             else -> {
-                val node = GitHubProxyManager.BUILTIN_PROXIES.getOrNull(index - 2) ?: return
+                val node = nodes.getOrNull(index - 2) ?: return
                 UpdatePreferences.setProxyMode(activity, UpdatePreferences.PROXY_MODE_SPECIFIC)
                 UpdatePreferences.setSelectedProxyId(activity, node.id)
                 logAction("update", "proxy_mode", "切换代理策略=指定节点(${node.id})", DiagnosticResult.SUCCESS)
@@ -166,12 +182,13 @@ internal class UpdateSettingsPanel(
     }
 
     private fun updateProxyHeader() {
-        val index = selectedIndex()
+        val nodes = configuredNodes()
+        val index = selectedIndex(nodes)
         val summary = if (compact) when (index) {
             0 -> "自动测速（推荐）"
             1 -> "直连 GitHub"
-            ProxySelectionPolicy.customIndex -> "自定义代理"
-            else -> GitHubProxyManager.BUILTIN_PROXIES[index - 2].name
+            ProxySelectionPolicy.customIndex(nodes) -> "自定义代理"
+            else -> nodes.getOrNull(index - 2)?.name ?: "自动测速（推荐）"
         } else "当前策略：${GitHubProxyManager.getProxySummary(activity)}"
         proxyOption.setHeaderText(summary)
         proxyOption.setSelectedIndex(index)
@@ -180,8 +197,8 @@ internal class UpdateSettingsPanel(
     private fun speedSummary(): String {
         val cached = UpdatePreferences.getCachedSpeedTest(activity)
         return when {
-            cached == null -> if (compact) "测速后显示各节点延迟" else "点击右侧测试各节点延迟"
-            cached.bestLatency > 0L -> "最快节点：${cached.bestName} (${cached.bestLatency}ms)"
+            cached == null -> if (compact) "测速后显示各节点下载速度" else "点击右侧按真实下载速度测速"
+            cached.bestLatency > 0L -> "最快节点：${cached.bestName}（${SpeedTextPolicy.formatSpeedDetail(cached.bestSpeed, cached.bestLatency)}）"
             else -> "最近测速超时，下载时自动回退直连"
         }
     }
@@ -239,7 +256,7 @@ internal class UpdateSettingsPanel(
 
     private fun addTokenSettings(card: LinearLayout) {
         val title = "GitHub 访问令牌（可选）"
-        val subtitle = "正常更新无需填写；遇 GitHub 限流时展开填写可提升配额。"
+        val subtitle = "正常更新无需填写；仅当检查更新回退到 GitHub API 遇限流时展开填写可提升配额。"
         val savedToken = UpdatePreferences.getToken(activity)
         val configured = savedToken.isNotBlank()
         patBadge = context.statusBadge(patLabel(configured), patTone(configured))
@@ -354,15 +371,19 @@ internal class UpdateSettingsPanel(
 }
 
 internal object ProxySelectionPolicy {
-    val customIndex: Int get() = GitHubProxyManager.BUILTIN_PROXIES.size + 2
+    fun customIndex(nodes: List<ProxyNode>): Int = nodes.size + 2
 
-    fun selectedIndex(mode: String, selectedId: String): Int = when (mode) {
+    fun selectedIndex(
+        mode: String,
+        selectedId: String,
+        nodes: List<ProxyNode> = GitHubProxyManager.BUILTIN_PROXIES
+    ): Int = when (mode) {
         UpdatePreferences.PROXY_MODE_RAW -> 1
         UpdatePreferences.PROXY_MODE_SPECIFIC -> {
-            val index = GitHubProxyManager.BUILTIN_PROXIES.indexOfFirst { it.id == selectedId }
+            val index = nodes.indexOfFirst { it.id == selectedId }
             if (index >= 0) index + 2 else 0
         }
-        UpdatePreferences.PROXY_MODE_CUSTOM -> customIndex
+        UpdatePreferences.PROXY_MODE_CUSTOM -> customIndex(nodes)
         else -> 0
     }
 }

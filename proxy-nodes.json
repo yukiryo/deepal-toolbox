@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "updatedAt": "2026-12-18",
+  "nodes": [
+    {
+      "id": "gh_proxy_com",
+      "name": "gh-proxy.com",
+      "prefix": "https://gh-proxy.com/"
+    },
+    {
+      "id": "gh_proxy_org",
+      "name": "gh-proxy.org",
+      "prefix": "https://gh-proxy.org/"
+    },
+    {
+      "id": "ghfile_geekertao_top",
+      "name": "ghfile.geekertao.top",
+      "prefix": "https://ghfile.geekertao.top/"
+    }
+  ]
+}

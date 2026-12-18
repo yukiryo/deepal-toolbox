@@ -72,6 +72,7 @@ outputs/*.apk
 outputs/*.aab
 outputs/*.zip
 outputs/*.7z
+outputs/update.json
 
 # Pre-release staging is rebuilt per release and shipped through GitHub Releases.
 outputs/prerelease/

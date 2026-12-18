@@ -18,6 +18,24 @@
 
 ### 安全
 
+## [2.3.0] - 2026-12-18
+
+### 新增
+
+- 检查更新新增「更新清单（update.json）」主通道与 Releases Atom 备用通道：优先读取随正式版 Release 发布的 `update.json`（含版本、更新说明、APK 名称/大小/SHA256 与下载地址），不再依赖 `api.github.com` 的匿名 60 次/小时限流；Atom 备用通道不需要 API 配额；GitHub API 降为最后兜底，支持 ETag 条件请求缓存与已填 Token 加速。
+- 下载加速节点列表支持在线更新：App 读取随 Release 发布的 `proxy-nodes.json`（缓存 24 小时，点击测速前自动刷新），解析时只接受 `https://` 前缀并过滤无效或保留条目，拉取失败沿用缓存或内置节点，自定义代理入口保留。
+- 更新面板测速改为真实下载测速：每个候选节点（含直连 raw）使用最新 APK 的真实下载地址，限时 4 秒、最多读取 512KB，计算实际下载速度与首字节延迟；面板按速度排序并显示「速度 · 延迟」，直连 raw 不再测 `api.github.com`。
+
+### 变更
+
+- 下载过程中新增慢速节点自动切换：开始出数据后连续下载满 3 秒平均低于 50KB/s，或满 15 秒仍未下到 1MB，即判定该节点过慢并自动切换下一候选节点，已下部分丢弃重下；文件长度、SHA256 与工具箱包名校验保持不变。
+- 更新下载提示文案与诊断日志同步调整：新增每个通道（更新清单 / Atom 备用 / GitHub API）的成败原因、在线节点列表刷新结果、测速速度与延迟、每个节点过慢或失败原因；全部下载节点失败时提示区分「失败或速度过慢」。
+
+### 修复
+
+- 修复自动测速只比较首字节延迟导致「直连 raw 延迟最低但下载很慢」的节点被排到第一位的问题：实测吞吐量成为排序主键，延迟仅作次要排序与展示；旧测速缓存缺少速度字段时仍可兼容降级为按延迟排序。
+- 修复内置节点列表中已失效节点（ghproxy.net、mirror.ghproxy.com、gh.ddlc.top、ghps.cc）被优先尝试的问题：按实际下载链路实测更新默认节点，并移除失效条目。
+
 ## [2.2.0] - 2026-12-18
 
 ### 新增
@@ -642,6 +660,7 @@
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
 [未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.2.0...Kotlin
+[2.3.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.4...v2.2.0
 [2.1.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.3...v2.1.4
 [2.1.3]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.2...v2.1.3

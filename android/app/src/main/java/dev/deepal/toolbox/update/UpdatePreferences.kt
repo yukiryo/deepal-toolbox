@@ -27,6 +27,13 @@ object UpdatePreferences {
     private const val KEY_SPEEDTEST_BEST_NAME = "speedtest_best_name"
     private const val KEY_SPEEDTEST_BEST_LATENCY = "speedtest_best_latency"
     private const val KEY_SPEEDTEST_LATENCIES_JSON = "speedtest_latencies_json"
+    private const val KEY_SPEEDTEST_SPEEDS_JSON = "speedtest_speeds_json"
+    private const val KEY_SPEEDTEST_BEST_SPEED = "speedtest_best_speed"
+    private const val KEY_REMOTE_PROXIES_JSON = "remote_proxies_json"
+    private const val KEY_REMOTE_PROXIES_FETCHED_AT = "remote_proxies_fetched_at"
+    private const val KEY_API_ETAG = "api_etag"
+    private const val KEY_API_CACHED_BODY = "api_cached_body"
+    private const val KEY_LAST_MANIFEST = "last_update_manifest"
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -117,7 +124,9 @@ object UpdatePreferences {
         val bestPrefix = p.getString(KEY_SPEEDTEST_BEST_PREFIX, null) ?: return null
         val bestName = p.getString(KEY_SPEEDTEST_BEST_NAME, "") ?: ""
         val bestLatency = p.getLong(KEY_SPEEDTEST_BEST_LATENCY, -1L)
+        val bestSpeed = p.getLong(KEY_SPEEDTEST_BEST_SPEED, 0L)
         val latenciesJson = p.getString(KEY_SPEEDTEST_LATENCIES_JSON, "{}") ?: "{}"
+        val speedsJson = p.getString(KEY_SPEEDTEST_SPEEDS_JSON, "{}") ?: "{}"
         val map = mutableMapOf<String, Long>()
         runCatching {
             val obj = JSONObject(latenciesJson)
@@ -127,12 +136,23 @@ object UpdatePreferences {
                 map[key] = obj.optLong(key, -1L)
             }
         }
+        val speeds = mutableMapOf<String, Long>()
+        runCatching {
+            val obj = JSONObject(speedsJson)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                speeds[key] = obj.optLong(key, 0L)
+            }
+        }
         return CachedSpeedTest(
             timestamp = timestamp,
             bestPrefix = bestPrefix,
             bestName = bestName,
             bestLatency = bestLatency,
-            latencies = map
+            latencies = map,
+            speeds = speeds,
+            bestSpeed = bestSpeed
         )
     }
 
@@ -141,17 +161,56 @@ object UpdatePreferences {
         bestPrefix: String,
         bestName: String,
         bestLatency: Long,
-        latencies: Map<String, Long>
+        latencies: Map<String, Long>,
+        speeds: Map<String, Long> = emptyMap(),
+        bestSpeed: Long = 0L
     ) {
         val obj = JSONObject()
         latencies.forEach { (k, v) -> obj.put(k, v) }
+        val speedObj = JSONObject()
+        speeds.forEach { (k, v) -> speedObj.put(k, v) }
         prefs(context).edit()
             .putLong(KEY_SPEEDTEST_TIME, System.currentTimeMillis())
             .putString(KEY_SPEEDTEST_BEST_PREFIX, bestPrefix)
             .putString(KEY_SPEEDTEST_BEST_NAME, bestName)
             .putLong(KEY_SPEEDTEST_BEST_LATENCY, bestLatency)
+            .putLong(KEY_SPEEDTEST_BEST_SPEED, bestSpeed)
             .putString(KEY_SPEEDTEST_LATENCIES_JSON, obj.toString())
+            .putString(KEY_SPEEDTEST_SPEEDS_JSON, speedObj.toString())
             .apply()
+    }
+
+    fun getRemoteProxyNodesJson(context: Context): String =
+        prefs(context).getString(KEY_REMOTE_PROXIES_JSON, "").orEmpty()
+
+    fun getRemoteProxyFetchedAt(context: Context): Long =
+        prefs(context).getLong(KEY_REMOTE_PROXIES_FETCHED_AT, 0L)
+
+    fun setRemoteProxyNodes(context: Context, json: String, fetchedAtMs: Long) {
+        prefs(context).edit()
+            .putString(KEY_REMOTE_PROXIES_JSON, json)
+            .putLong(KEY_REMOTE_PROXIES_FETCHED_AT, fetchedAtMs)
+            .apply()
+    }
+
+    fun getApiEtag(context: Context): String =
+        prefs(context).getString(KEY_API_ETAG, "").orEmpty()
+
+    fun getApiCachedBody(context: Context): String =
+        prefs(context).getString(KEY_API_CACHED_BODY, "").orEmpty()
+
+    fun setApiCache(context: Context, etag: String, body: String) {
+        prefs(context).edit()
+            .putString(KEY_API_ETAG, etag)
+            .putString(KEY_API_CACHED_BODY, body)
+            .apply()
+    }
+
+    fun getLastManifest(context: Context): String =
+        prefs(context).getString(KEY_LAST_MANIFEST, "").orEmpty()
+
+    fun setLastManifest(context: Context, json: String) {
+        prefs(context).edit().putString(KEY_LAST_MANIFEST, json).apply()
     }
 }
 
@@ -160,5 +219,7 @@ data class CachedSpeedTest(
     val bestPrefix: String,
     val bestName: String,
     val bestLatency: Long,
-    val latencies: Map<String, Long>
+    val latencies: Map<String, Long>,
+    val speeds: Map<String, Long> = emptyMap(),
+    val bestSpeed: Long = 0L
 )

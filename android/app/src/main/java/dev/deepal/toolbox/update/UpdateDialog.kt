@@ -550,7 +550,7 @@ object UpdateDialog {
                     if (existing != null) {
                         existing
                     } else {
-                        updateProgressText("正在选用最优代理下载…")
+                        updateProgressText("正在按真实速度选择下载节点…")
                         val downloadResult = UpdateManager.downloadUpdate(activity, release) { bytesRead, totalBytes, speedBps ->
                             activity.runOnUiThread {
                                 if (activity.isFinishing || activity.isDestroyed || dialog?.isShowing != true) return@runOnUiThread
