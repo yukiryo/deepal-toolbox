@@ -145,6 +145,7 @@ class AmbientRhythmEngine {
         return style == Style.ALBUM_COVER && p != null && !p.isAchromatic && p.primaryCarColor in 1..COLOR_RING_SIZE
     }
 
+    @Synchronized
     fun updateStyle(newStyle: Style) {
         style = newStyle
         if (newStyle == Style.BASE_COLOR_BEAT) {
@@ -155,10 +156,12 @@ class AmbientRhythmEngine {
         }
     }
 
+    @Synchronized
     fun updateBrightnessMode(newMode: BrightnessMode) {
         brightnessMode = newMode
     }
 
+    @Synchronized
     fun updateColorTransitionMode(newMode: ColorTransitionMode) {
         colorTransitionMode = newMode
         if (newMode == ColorTransitionMode.FIXED_BASE && style != Style.ALBUM_COVER) {
@@ -167,6 +170,7 @@ class AmbientRhythmEngine {
         }
     }
 
+    @Synchronized
     fun updateConfig(
         style: Style,
         brightness: BrightnessMode,
@@ -187,6 +191,7 @@ class AmbientRhythmEngine {
         }
     }
 
+    @Synchronized
     fun updateAlbumPalette(palette: AmbientAlbumColorExtractor.AlbumColorPalette?, nowMs: Long = lastStepMs) {
         val valid = palette?.takeIf { !it.isAchromatic && it.primaryCarColor in 1..COLOR_RING_SIZE }
         val changed = valid?.primaryCarColor != albumPalette?.primaryCarColor
@@ -196,6 +201,7 @@ class AmbientRhythmEngine {
         }
     }
 
+    @Synchronized
     fun reset(
         baseColorValue: Int,
         initialBright: Int,
@@ -230,6 +236,7 @@ class AmbientRhythmEngine {
         }
     }
 
+    @Synchronized
     fun feedFft(fft: ByteArray?, nowMs: Long) {
         val m = analyzer.feedVisualizerFft(fft, nowMs)
         if (m.hasSignal) {
@@ -237,6 +244,7 @@ class AmbientRhythmEngine {
         }
     }
 
+    @Synchronized
     fun feedWaveform(waveform: ByteArray?, sampleRateHz: Int, nowMs: Long) {
         val m = analyzer.feedVisualizerWaveform(waveform, sampleRateHz, nowMs)
         if (m.hasSignal) {
@@ -244,6 +252,7 @@ class AmbientRhythmEngine {
         }
     }
 
+    @Synchronized
     fun feedPcm(
         samples: ShortArray?,
         count: Int,
@@ -258,6 +267,7 @@ class AmbientRhythmEngine {
     }
 
     /** 计算当前 tick 的输出亮度与色号（默认 40ms 周期 / 25fps）。 */
+    @Synchronized
     fun nextStep(nowMs: Long): StepOutput {
         val dtMs = if (lastStepMs > 0L) (nowMs - lastStepMs).coerceIn(16L, 250L) else 40L
         lastStepMs = nowMs
@@ -358,6 +368,7 @@ class AmbientRhythmEngine {
     }
 
     /** 停止时执行柔和淡出归位（约 10 步 = 500ms），逐步回到用户原车亮度和原车色号。 */
+    @Synchronized
     fun computeFadeOutStep(
         stepIndex: Int,
         totalSteps: Int,
@@ -449,74 +460,67 @@ class AmbientRhythmEngine {
             return clampInt(smoothBright.roundToInt(), 10, 88)
         }
 
-        // 根据风格与频段融合连续驱动强度（0..1）
+        // 根据风格与频段融合连续驱动强度（0..1），完全依赖滑动峰值相对动态，不再被绝对能量顶死
         val rawDrive = if (!signalFresh) {
             // 节拍空隙（未到 1.8s 静音兜底）：快速收暗以凸显拍隙反差
             0f
         } else {
             val blended = when (style) {
                 Style.BASS_PUNCH ->
-                    m.bass * 0.62f + m.punch * 0.68f + m.level * 0.20f
+                    m.bass * 0.56f + m.punch * 0.72f + m.level * 0.16f
                 Style.DYNAMIC_SPECTRUM ->
-                    m.level * 0.56f + m.high * 0.28f + m.bass * 0.24f + m.punch * 0.42f
+                    m.level * 0.50f + m.high * 0.26f + m.bass * 0.28f + m.punch * 0.45f
                 Style.MOOD_FLOW ->
-                    m.level * 0.62f + m.mid * 0.32f + m.bass * 0.14f
+                    m.level * 0.62f + m.mid * 0.30f + m.bass * 0.14f
                 Style.STOCK_BALANCED,
                 Style.ANALOGOUS_SWAY,
                 Style.BASE_COLOR_BEAT,
                 Style.ALBUM_COVER -> {
-                    // 抒情/人声段落由中频自然补位，有底鼓冲击时瞬间叠加 punch 爆发
-                    val melodicFloor = max(m.level, m.mid * 0.88f)
-                    melodicFloor * 0.68f + m.bass * 0.22f + m.punch * 0.46f
+                    // 低频驱动节拍反差 + 全频/中频承托抒情旋律 + 底鼓瞬态爆发
+                    m.level * 0.52f + m.bass * 0.34f + m.punch * 0.48f
                 }
             }
-            // 兼容原厂峰值能量直推（避免纯稳态测试输入在自适应归一化初期幅度偏低）
-            val energyFloor = when (style) {
-                Style.BASS_PUNCH -> m.bassEnergy / 92f
-                else -> max(m.rawEnergy / 88f, m.bassEnergy / 100f)
-            }
-            clampFloat(max(blended, energyFloor * 0.92f), 0f, 1f)
+            clampFloat(blended, 0f, 1f)
         }
 
         // 模式 2：重音爆闪（平常极暗底 6..12，底鼓/重拍一击爆闪直冲 92..100，拍后秒落）
         if (brightnessMode == BrightnessMode.BEAT_STROBE) {
             val beatHit = signalFresh && (
                 m.beatDetected ||
-                    m.punch >= 0.36f ||
+                    m.punch >= 0.34f ||
                     m.onsetDelta >= 14f ||
-                    (style == Style.BASS_PUNCH && m.bassEnergy >= 55) ||
-                    m.rawEnergy >= 72
+                    m.bass >= 0.86f
                 )
             strobeEnv = if (beatHit) {
                 val peak = max(0.88f, clampFloat(rawDrive * 0.65f + m.punch * 0.60f, 0.88f, 1f))
                 max(strobeEnv, peak)
             } else {
                 // 约 4~5 帧利落收暗回底
-                strobeEnv * 0.42f.pow(dtMs / 40f)
+                strobeEnv * 0.40f.pow(dtMs / 40f)
             }
             val bright = 7f + 93f * strobeEnv.pow(1.15f)
             smoothBright = bright
             return clampInt(bright.roundToInt(), 6, 100)
         }
 
-        // 模式 1：音量随动闪（默认推荐）——连续无级 + 自适应场景对比度，快起快落绝不拖泥带水
+        // 模式 1：音量随动闪（默认推荐）——快起快落强反差，绝不顶死在 90..100
         if (brightnessMode == BrightnessMode.VOLUME_FLASH) {
-            val attack = if (rawDrive > flashEnv) 0.92f else 0.44f
+            val attack = if (rawDrive > flashEnv) 0.95f else 0.48f
             val dtScale = (dtMs / 40f).coerceIn(0.6f, 2.5f)
             flashEnv = if (rawDrive > flashEnv) {
                 flashEnv + (rawDrive - flashEnv) * attack
             } else {
                 flashEnv * (1f - attack).pow(dtScale) + rawDrive * (1f - (1f - attack).pow(dtScale))
             }
-            // 按风格与当前曲目自适应调整幂次：重低音/电音更锐利，抒情流光更饱满不断层
+            // 按风格与当前曲目自适应调整幂次：重低音/电音更锐利（近三次方反差），抒情流光更饱满
             val gamma = when (style) {
-                Style.BASS_PUNCH -> clampFloat(m.recommendedGamma + 0.25f, 1.85f, 2.85f)
+                Style.BASS_PUNCH -> clampFloat(m.recommendedGamma + 0.35f, 2.00f, 2.95f)
                 Style.MOOD_FLOW -> clampFloat(m.recommendedGamma - 0.35f, 1.40f, 2.10f)
-                else -> clampFloat(m.recommendedGamma, 1.55f, 2.70f)
+                else -> clampFloat(m.recommendedGamma + 0.15f, 1.65f, 2.80f)
             }
             val curved = flashEnv.coerceIn(0f, 1f).pow(gamma)
-            val punchBoost = if (signalFresh) m.punch * 26f else 0f
-            val target = clampFloat(5f + 95f * curved + punchBoost, 5f, 100f)
+            val punchBoost = if (signalFresh) m.punch * 28f else 0f
+            val target = clampFloat(6f + 94f * curved + punchBoost, 5f, 100f)
             smoothBright = target
             return clampInt(target.roundToInt(), 5, 100)
         }

@@ -60,6 +60,16 @@ class AmbientRhythmService : Service() {
 
     private var lastAlbumTrackSignature = ""
     private var lastAlbumNoPermissionLogged = false
+    private var pendingCoverMissingSinceMs = 0L
+
+    private var diagWindowStartMs = 0L
+    private var diagSessionStartMs = 0L
+    private var diagBrightMin = 100
+    private var diagBrightMax = 0
+    private var diagTotalFrames = 0
+    private var diagLiveFrames = 0
+    private var diagLastPropRet = Int.MIN_VALUE
+    private var diagLastSwingState = -1
 
     private var baseline: C518AmbientClient.BaselineSnapshot? = null
     private var carHardwareReady = false
@@ -246,6 +256,8 @@ class AmbientRhythmService : Service() {
         waveformCallbackSeen = false
         lastAlbumTrackSignature = ""
         lastAlbumNoPermissionLogged = false
+        pendingCoverMissingSinceMs = 0L
+        resetDiagWindow(SystemClock.elapsedRealtime(), resetSession = true)
         val snap = C518AmbientClient.readBaseline(applicationContext)
         baseline = snap
         val nowMs = SystemClock.elapsedRealtime()
@@ -411,13 +423,17 @@ class AmbientRhythmService : Service() {
         if (lightOpened) {
             val frameRes = C518AmbientClient.sendRhythmFrame(
                 bright = out.bright,
-                colorOrNeg = out.colorToSend
+                colorOrNeg = out.colorToSend,
+                keepAliveColor = out.currentColor
             )
             logFrameWriteIfChanged(frameRes)
+            recordRhythmTelemetry(nowMs, out, frameRes.propBrightRet)
             if (frameRes.previewOnly) {
                 carHardwareReady = false
                 lightOpened = false
             }
+        } else {
+            recordRhythmTelemetry(nowMs, out, Int.MIN_VALUE)
         }
 
         writeRuntimeThrottled(nowMs, out, AmbientRhythmPolicy.YieldReason.NONE, force = false)
@@ -951,6 +967,7 @@ class AmbientRhythmService : Service() {
 
         val controller = findActiveMediaController()
         if (controller == null) {
+            pendingCoverMissingSinceMs = 0L
             if (lastAlbumTrackSignature.isNotEmpty()) {
                 lastAlbumTrackSignature = ""
                 engine.updateAlbumPalette(null, nowMs)
@@ -963,6 +980,9 @@ class AmbientRhythmService : Service() {
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
         val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
         val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
+        // 切歌瞬间部分播放器会先推空标题过渡帧，忽略空元数据防止误回退闪烁
+        if (title.isBlank() && artist.isBlank() && album.isBlank()) return
+
         val directBmp = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         val artUri = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
@@ -971,12 +991,46 @@ class AmbientRhythmService : Service() {
         val bmpSize = if (directBmp != null) "${directBmp.width}x${directBmp.height}" else "none"
         val signature = "$pkg|$title|$artist|$album|$artUri|$bmpSize"
 
-        if (!force && signature == lastAlbumTrackSignature) return
+        // 若新歌封面暂未到位，保持原色等待缓冲窗口，切歌期间不回退再切色（消除切歌连闪多次颜色）
+        val resolvedBitmap = if (!force && signature == lastAlbumTrackSignature && pendingCoverMissingSinceMs == 0L) {
+            return
+        } else {
+            directBmp ?: loadLocalContentBitmap(artUri)
+        }
+        if (resolvedBitmap == null) {
+            if (engine.isAlbumColorApplied()) {
+                if (pendingCoverMissingSinceMs == 0L) {
+                    pendingCoverMissingSinceMs = nowMs
+                    return
+                }
+                if (nowMs - pendingCoverMissingSinceMs < ALBUM_COVER_MISSING_GRACE_MS) {
+                    return
+                }
+            }
+            pendingCoverMissingSinceMs = 0L
+            if (signature == lastAlbumTrackSignature && !force) return
+            lastAlbumTrackSignature = signature
+            engine.updateAlbumPalette(null, nowMs)
+            ToolboxDiagnostics.event(
+                MODULE,
+                "album_color",
+                DiagnosticResult.SUCCESS,
+                "pkg=${pkg.ifBlank { "unknown" }} cover=none fallback=base_color"
+            )
+            return
+        }
+
+        pendingCoverMissingSinceMs = 0L
+        if (!force && signature == lastAlbumTrackSignature) {
+            if (resolvedBitmap !== directBmp && !resolvedBitmap.isRecycled) {
+                resolvedBitmap.recycle()
+            }
+            return
+        }
         lastAlbumTrackSignature = signature
 
-        val resolvedBitmap = directBmp ?: loadLocalContentBitmap(artUri)
         val palette = AmbientAlbumColorExtractor.extractFromBitmap(resolvedBitmap)
-        if (resolvedBitmap != null && resolvedBitmap !== directBmp && !resolvedBitmap.isRecycled) {
+        if (resolvedBitmap !== directBmp && !resolvedBitmap.isRecycled) {
             resolvedBitmap.recycle()
         }
         engine.updateAlbumPalette(palette, nowMs)
@@ -1101,6 +1155,47 @@ class AmbientRhythmService : Service() {
         )
     }
 
+    private fun resetDiagWindow(nowMs: Long, resetSession: Boolean) {
+        diagWindowStartMs = nowMs
+        if (resetSession) {
+            diagSessionStartMs = nowMs
+            diagLastSwingState = -1
+        }
+        diagBrightMin = 100
+        diagBrightMax = 0
+        diagTotalFrames = 0
+        diagLiveFrames = 0
+        diagLastPropRet = Int.MIN_VALUE
+    }
+
+    private fun recordRhythmTelemetry(nowMs: Long, out: AmbientRhythmEngine.StepOutput, propRet: Int) {
+        if (diagWindowStartMs == 0L) {
+            resetDiagWindow(nowMs, resetSession = true)
+        }
+        if (out.bright < diagBrightMin) diagBrightMin = out.bright
+        if (out.bright > diagBrightMax) diagBrightMax = out.bright
+        diagTotalFrames++
+        if (out.modeTag == "真声跟拍") diagLiveFrames++
+        if (propRet != Int.MIN_VALUE) diagLastPropRet = propRet
+
+        if (nowMs - diagWindowStartMs < RHYTHM_METRICS_WINDOW_MS) return
+        val span = (diagBrightMax - diagBrightMin).coerceAtLeast(0)
+        val swingState = if (span >= 15) 1 else 0
+        val inWarmup = nowMs - diagSessionStartMs <= RHYTHM_METRICS_WARMUP_MS
+        if (inWarmup || swingState != diagLastSwingState) {
+            diagLastSwingState = swingState
+            val propText = if (diagLastPropRet == Int.MIN_VALUE) "none" else diagLastPropRet.toString()
+            val srcText = if (activeAudioSource == AmbientAudioSourceMode.CABIN_MIC) "mic" else "mix"
+            ToolboxDiagnostics.event(
+                MODULE,
+                "rhythm_metrics",
+                DiagnosticResult.SUCCESS,
+                "bright=$diagBrightMin..$diagBrightMax span=$span live=$diagLiveFrames/$diagTotalFrames color=${out.currentColor} prop_ret=$propText src=$srcText"
+            )
+        }
+        resetDiagWindow(nowMs, resetSession = false)
+    }
+
     private fun shutdownWorker() {
         started = false
         waitingForCarLightOn = false
@@ -1140,6 +1235,9 @@ class AmbientRhythmService : Service() {
         private const val CAR_STATE_POLL_MS = 1_000L
         private const val VISUALIZER_RETRY_MS = 8_000L
         private const val RUNTIME_WRITE_INTERVAL_MS = 450L
+        private const val ALBUM_COVER_MISSING_GRACE_MS = 1_800L
+        private const val RHYTHM_METRICS_WINDOW_MS = 10_000L
+        private const val RHYTHM_METRICS_WARMUP_MS = 32_000L
         private const val MIC_SAMPLE_RATE_HZ = 16_000
         private const val MIC_CHUNK_SAMPLES = 512
 

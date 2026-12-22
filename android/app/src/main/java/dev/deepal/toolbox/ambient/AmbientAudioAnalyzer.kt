@@ -4,8 +4,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.ln
-import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -18,11 +16,11 @@ import kotlin.math.sqrt
  *
  * 能力边界：
  * 1. 支持系统混音双路输入（FFT + 时域 Waveform）与车内麦克风 16-bit PCM 流输入；
- * 2. 麦克风支路内置 100Hz 一阶高通滤除车内胎噪/风噪轰鸣，并配合自适应底噪追踪做噪声抑制；
- * 3. 时域二阶低通底鼓检测（45~125Hz）结合快慢包络比、正谱通量、波形峰值因子与 BPM 节奏估算，
- *    输出独立的瞬态击打脉冲 punch（0..1）；
- * 4. 自适应音乐场景对比度：实时衡量当前段落的瞬态鼓点活跃度，电音/重鼓自动收紧曲线增强反差，
- *    抒情/人声段落自动放宽曲线并由中频旋律补位，避免暗黑发木或满响度顶死。
+ * 2. 采用频段滑动峰值 + 滚动谷底基线自适应归一化：无论大音量墙式响度电音还是轻声前奏，
+ *    都能稳定拉开鼓点峰值与拍隙谷底之间的动态反差，绝不出现正常播歌时削顶焊死在 90%~100%；
+ * 3. 时域低通底鼓检测与 FFT 低频瞬态突跳/正谱通量检测双路并联互补（共享冷却防重触），
+ *    确保在任何播放器或采样率下都能稳定提取底鼓瞬态脉冲 punch（0..1）；
+ * 4. 麦克风支路内置二阶 110Hz 巴特沃斯高通滤除车内胎噪/风噪轰鸣，并配合自适应稳态路噪抑制。
  */
 class AmbientAudioAnalyzer {
 
@@ -47,11 +45,23 @@ class AmbientAudioAnalyzer {
 
     private var metrics = FrameMetrics()
 
-    // 自适应对数动态范围（dB）
-    private var noiseFloorDb = -40f
-    private var dynamicPeakDb = -6f
-    private var bassFloorDb = -42f
-    private var bassPeakDb = -4f
+    // 滑动峰值 + 滚动谷底动态范围（FFT 域）
+    private var fullPeakFft = MIN_FFT_PEAK
+    private var bassPeakFft = MIN_FFT_PEAK
+    private var midPeakFft = MIN_FFT_PEAK * 0.85f
+    private var highPeakFft = MIN_FFT_PEAK * 0.70f
+    private var rollingFullFloor = 0f
+    private var rollingBassFloor = 0f
+    private var prevRelBass = 0f
+    private var lastFftPeakMs = 0L
+
+    // 滑动峰值 + 滚动谷底动态范围（PCM / Waveform 域）
+    private var fullPeakPcm = MIN_PCM_PEAK
+    private var bassPeakPcm = MIN_PCM_PEAK
+    private var highPeakPcm = MIN_PCM_PEAK
+    private var rollingPcmFloor = 0f
+    private var lastPcmPeakMs = 0L
+
     private var lastFftSignalMs = 0L
     private var lastWaveSignalMs = 0L
     private var fftFrameCount = 0
@@ -117,10 +127,19 @@ class AmbientAudioAnalyzer {
 
     fun reset() {
         metrics = FrameMetrics()
-        noiseFloorDb = -40f
-        dynamicPeakDb = -6f
-        bassFloorDb = -42f
-        bassPeakDb = -4f
+        fullPeakFft = MIN_FFT_PEAK
+        bassPeakFft = MIN_FFT_PEAK
+        midPeakFft = MIN_FFT_PEAK * 0.85f
+        highPeakFft = MIN_FFT_PEAK * 0.70f
+        rollingFullFloor = 0f
+        rollingBassFloor = 0f
+        prevRelBass = 0f
+        lastFftPeakMs = 0L
+        fullPeakPcm = MIN_PCM_PEAK
+        bassPeakPcm = MIN_PCM_PEAK
+        highPeakPcm = MIN_PCM_PEAK
+        rollingPcmFloor = 0f
+        lastPcmPeakMs = 0L
         lastFftSignalMs = 0L
         lastWaveSignalMs = 0L
         fftFrameCount = 0
@@ -168,7 +187,7 @@ class AmbientAudioAnalyzer {
 
     /** 步进衰减瞬态包络（按渲染周期调用，确保无新音频帧时脉冲利落回落）。 */
     fun decayTransient(dtMs: Long) {
-        val factor = 0.42f.pow((dtMs.coerceIn(10L, 120L) / 40f))
+        val factor = 0.40f.pow((dtMs.coerceIn(10L, 120L) / 40f))
         punchEnv *= factor
         if (punchEnv < 0.005f) punchEnv = 0f
         if (pendingBeat) {
@@ -202,10 +221,13 @@ class AmbientAudioAnalyzer {
         var countFull = 0
         var sumBass = 0.0
         var countBass = 0
+        var peakBass = 0f
         var sumMid = 0.0
         var countMid = 0
+        var peakMid = 0f
         var sumHigh = 0.0
         var countHigh = 0
+        var peakHigh = 0f
         var weightedFreq = 0.0
         var totalWeight = 0.0
 
@@ -218,25 +240,29 @@ class AmbientAudioAnalyzer {
             sumFull += mag
             countFull++
             when {
-                k <= 4 -> {
-                    // 聚焦 43~172Hz 低频主干
+                k <= 5 -> {
+                    // 聚焦 43~215Hz 低频主干
                     sumBass += mag
                     countBass++
+                    if (mag > peakBass) peakBass = mag
                 }
-                k <= 64 -> {
+                k <= 48 -> {
+                    // 250~2060Hz 人声与旋律中频
                     sumMid += mag
                     countMid++
+                    if (mag > peakMid) peakMid = mag
                 }
                 else -> {
                     sumHigh += mag
                     countHigh++
+                    if (mag > peakHigh) peakHigh = mag
                 }
             }
             if (k <= fluxLimit) {
                 val idx = k - 1
                 val delta = mag - prevLowFluxBins[idx]
                 if (delta > 0f) {
-                    val weight = if (k <= 4) 1.6f else 0.7f
+                    val weight = if (k <= 5) 1.6f else 0.7f
                     posLowFlux += delta * weight
                 }
                 prevLowFluxBins[idx] = mag
@@ -258,6 +284,12 @@ class AmbientAudioAnalyzer {
         val midMean = if (countMid > 0) (sumMid / countMid).toFloat() else 0f
         val highMean = if (countHigh > 0) (sumHigh / countHigh).toFloat() else 0f
 
+        // 峰值为主、均值为辅，避免 256 个高频空 bin 稀释低频底鼓冲击
+        val bassVal = peakBass * 0.72f + bassMean * 0.28f
+        val midVal = peakMid * 0.48f + midMean * 0.52f
+        val highVal = peakHigh * 0.45f + highMean * 0.55f
+        val compositeVal = bassVal * 0.58f + midVal * 0.30f + highVal * 0.12f
+
         val fullNorm = clampInt((fullMean * 3.8f).roundToInt(), 0, 100)
         val bassNorm = clampInt((bassMean * 2.2f).roundToInt(), 0, 100)
         val highNorm = clampInt((highMean * 5.2f).roundToInt(), 0, 100)
@@ -272,7 +304,6 @@ class AmbientAudioAnalyzer {
             lastCentroid = clampFloat((weightedFreq / totalWeight).toFloat(), 0f, 1f)
         }
 
-        // 原厂风格步进估计（保留给「1.原厂均衡」兼容路径）
         if (signal) {
             val limit = min(256, mags.size)
             for (i in 0 until limit) {
@@ -291,48 +322,66 @@ class AmbientAudioAnalyzer {
             }
         }
 
-        // 对数域自适应底噪/顶噪压缩（1024 点 FFT 满幅度基准 128，避免轻声前奏被过放大）
-        val fullDb = toDb(fullMean / 128f)
-        val bassDb = toDb(bassMean / 128f)
-        val midDb = toDb(midMean / 128f)
-        val highDb = toDb(highMean / 96f)
+        // 滑动峰值 + 滚动谷底基线自适应归一化（彻底消除高响度歌曲亮度顶死在 90%~100%）
+        val dtSec = if (lastFftPeakMs > 0L) ((nowMs - lastFftPeakMs) / 1000f).coerceIn(0.01f, 0.5f) else 0.04f
+        lastFftPeakMs = nowMs
+        val peakDecay = 0.55f.pow(dtSec)
+        fullPeakFft = max(MIN_FFT_PEAK, max(compositeVal, fullPeakFft * peakDecay))
+        bassPeakFft = max(MIN_FFT_PEAK, max(bassVal, bassPeakFft * peakDecay))
+        midPeakFft = max(MIN_FFT_PEAK * 0.85f, max(midVal, midPeakFft * peakDecay))
+        highPeakFft = max(MIN_FFT_PEAK * 0.70f, max(highVal, highPeakFft * peakDecay))
 
         val normLevel: Float
         val normBass: Float
         val normMid: Float
         val normHigh: Float
+        val relBass: Float
         if (signal) {
             fftFrameCount++
-            updateAdaptiveRange(fullDb, bassDb)
-            normLevel = mapDbToUnit(fullDb, noiseFloorDb, dynamicPeakDb)
-            normBass = mapDbToUnit(bassDb, bassFloorDb, bassPeakDb)
-            normMid = mapDbToUnit(midDb, noiseFloorDb, dynamicPeakDb)
-            normHigh = mapDbToUnit(highDb, noiseFloorDb - 2f, dynamicPeakDb - 2f)
+            val relFull = clampFloat(compositeVal / fullPeakFft, 0f, 1f)
+            relBass = clampFloat(bassVal / bassPeakFft, 0f, 1f)
+            val relMid = clampFloat(midVal / midPeakFft, 0f, 1f)
+            val relHigh = clampFloat(highVal / highPeakFft, 0f, 1f)
+
+            // 滚动谷底追踪：快降慢升且封顶 0.58，把高响度压缩段（拍隙 0.45 vs 鼓点 1.0）自然拉成 0.05..1.0
+            rollingFullFloor = updateRollingFloor(rollingFullFloor, relFull, dtSec)
+            rollingBassFloor = updateRollingFloor(rollingBassFloor, relBass, dtSec)
+
+            normLevel = stretchFromFloor(relFull, rollingFullFloor)
+            normBass = stretchFromFloor(relBass, rollingBassFloor)
+            normMid = stretchFromFloor(relMid, rollingFullFloor * 0.75f)
+            normHigh = stretchFromFloor(relHigh, rollingFullFloor * 0.65f)
         } else {
+            relBass = 0f
+            rollingFullFloor *= 0.85f
+            rollingBassFloor *= 0.85f
             normLevel = 0f
             normBass = 0f
             normMid = 0f
             normHigh = 0f
         }
 
-        // 若近期没有收到时域 Waveform 回调（纯 FFT 模式或部分 ROM 仅回调 FFT），用正谱通量驱动底鼓检测兜底
-        val waveFresh = nowMs - lastWaveSignalMs <= 350L
+        // FFT 瞬态鼓点检测始终与时域检测并联运行（不再因 waveform 回调存在而被禁用），共享冷却防重触
         var beatFromFft = false
         if (signal) {
             spectralFluxEma = spectralFluxEma * 0.80f + posLowFlux * 0.20f
-            if (!waveFresh && fftFrameCount >= 2) {
-                val fluxRatio = posLowFlux / max(12f, spectralFluxEma * 1.22f)
-                val bassHit = normBass >= 0.45f &&
-                    bassNorm >= 24 &&
-                    fluxRatio >= 1.32f &&
-                    (nowMs - lastKickMs) >= MIN_KICK_INTERVAL_MS
-                if (bassHit) {
-                    val strength = clampFloat((normBass * 0.65f + (fluxRatio - 1.1f) * 0.45f), 0.38f, 1f)
+            if (fftFrameCount >= 2 && (nowMs - lastKickMs) >= MIN_KICK_INTERVAL_MS && bassVal >= 14f) {
+                val fluxRatio = posLowFlux / max(10f, spectralFluxEma * 1.24f)
+                val relJump = relBass >= 0.54f && (relBass >= prevRelBass * 1.32f || (relBass - prevRelBass) >= 0.20f)
+                val fluxHit = normBass >= 0.42f && fluxRatio >= 1.32f
+                if (relJump || fluxHit) {
+                    val strength = clampFloat(
+                        max(relBass * 0.72f + (relBass - prevRelBass) * 0.65f, normBass * 0.65f + (fluxRatio - 1.1f) * 0.45f),
+                        0.45f,
+                        1f
+                    )
                     triggerKick(strength, nowMs)
                     beatFromFft = true
                 }
             }
         }
+        if (beatFromFft) pendingBeat = true
+        prevRelBass = relBass
 
         latestLevel = normLevel
         latestBass = normBass
@@ -345,7 +394,7 @@ class AmbientAudioAnalyzer {
 
     /**
      * 处理 Visualizer(0) 时域 Waveform 回调（无符号 8-bit，中心值 128）。
-     * 用于在免新权限的默认混音模式下直接驱动二阶低通底鼓瞬态检测。
+     * 注意：Visualizer(0) 每次回调为 21ms 间断快照，送入二阶低通前需清零滤波器延迟状态避免边界阶跃伪影。
      */
     fun feedVisualizerWaveform(waveform: ByteArray?, sampleRateHz: Int, nowMs: Long): FrameMetrics {
         if (waveform == null || waveform.size < 32) return metrics
@@ -365,17 +414,30 @@ class AmbientAudioAnalyzer {
         if (hasWaveSignal) {
             lastWaveSignalMs = nowMs
         }
-        val beat = analyzeTimeDomainKick(floats, floats.size, sr, rms, peakAbs, hasWaveSignal, nowMs)
+        val beat = analyzeTimeDomainKick(
+            samples = floats,
+            count = floats.size,
+            sampleRateHz = sr,
+            rms = rms,
+            peakAbs = peakAbs,
+            hasSignal = hasWaveSignal,
+            discontinuousSnapshot = true,
+            nowMs = nowMs
+        )
         // 如果纯 Waveform 在工作但 FFT 还没来，更新基础能量兜底
         if (hasWaveSignal && nowMs - lastFftSignalMs > 300L) {
-            val db = toDb(rms * 2.4f)
-            updateAdaptiveRange(db, db)
-            latestLevel = mapDbToUnit(db, noiseFloorDb, dynamicPeakDb)
+            val dtSec = if (lastPcmPeakMs > 0L) ((nowMs - lastPcmPeakMs) / 1000f).coerceIn(0.01f, 0.5f) else 0.04f
+            lastPcmPeakMs = nowMs
+            val decay = 0.55f.pow(dtSec)
+            fullPeakPcm = max(MIN_PCM_PEAK, max(rms, fullPeakPcm * decay))
+            val rel = clampFloat(rms / fullPeakPcm, 0f, 1f)
+            rollingPcmFloor = updateRollingFloor(rollingPcmFloor, rel, dtSec)
+            latestLevel = stretchFromFloor(rel, rollingPcmFloor)
             latestRawEnergy = clampInt((latestLevel * 100f).roundToInt(), 0, 100)
         }
         if (beat) pendingBeat = true
-        updateMusicality(latestLevel, beat)
-        publishMetrics(hasWaveSignal || (nowMs - lastFftSignalMs <= 250L), beat, nowMs)
+        updateMusicality(latestLevel, beat || pendingBeat)
+        publishMetrics(hasWaveSignal || (nowMs - lastFftSignalMs <= 250L), beat || pendingBeat, nowMs)
         return metrics
     }
 
@@ -426,9 +488,7 @@ class AmbientAudioAnalyzer {
         val rms = sqrt(sumSq / n).toFloat()
         val highRms = sqrt(highDiffSq / max(1, n - 1)).toFloat()
 
-        // 麦克风支路自适应路噪抑制：
-        // 稳态路噪/空调风噪 RMS 波动极小（micRmsDev/micRmsEma 低），快速被底噪基线吸收；
-        // 真实音乐瞬态起伏大且高出底噪基线，清晰放行。
+        // 麦克风支路自适应路噪抑制
         val effectiveRms: Float
         val hasSignal: Boolean
         if (applyMicDenoise) {
@@ -453,16 +513,33 @@ class AmbientAudioAnalyzer {
             lastFftSignalMs = nowMs
         }
 
-        val beat = analyzeTimeDomainKick(floats, n, sr, effectiveRms, peakAbs, hasSignal, nowMs)
-        val fullDb = toDb(effectiveRms * 3.8f)
-        val bassDb = toDb(kickFastEnv * 4.2f)
-        val highDb = toDb(highRms * 3.2f)
+        val beat = analyzeTimeDomainKick(
+            samples = floats,
+            count = n,
+            sampleRateHz = sr,
+            rms = effectiveRms,
+            peakAbs = peakAbs,
+            hasSignal = hasSignal,
+            discontinuousSnapshot = false,
+            nowMs = nowMs
+        )
+
+        val dtSec = if (lastPcmPeakMs > 0L) ((nowMs - lastPcmPeakMs) / 1000f).coerceIn(0.01f, 0.5f) else 0.032f
+        lastPcmPeakMs = nowMs
+        val decay = 0.55f.pow(dtSec)
+        fullPeakPcm = max(MIN_PCM_PEAK, max(effectiveRms, fullPeakPcm * decay))
+        bassPeakPcm = max(MIN_PCM_PEAK, max(kickFastEnv, bassPeakPcm * decay))
+        highPeakPcm = max(MIN_PCM_PEAK, max(highRms, highPeakPcm * decay))
 
         if (hasSignal) {
-            updateAdaptiveRange(fullDb, bassDb)
-            latestLevel = mapDbToUnit(fullDb, noiseFloorDb, dynamicPeakDb)
-            latestBass = mapDbToUnit(bassDb, bassFloorDb, bassPeakDb)
-            latestHigh = mapDbToUnit(highDb, noiseFloorDb - 2f, dynamicPeakDb)
+            val relFull = clampFloat(effectiveRms / fullPeakPcm, 0f, 1f)
+            val relBass = clampFloat(kickFastEnv / bassPeakPcm, 0f, 1f)
+            val relHigh = clampFloat(highRms / highPeakPcm, 0f, 1f)
+            rollingPcmFloor = updateRollingFloor(rollingPcmFloor, relFull, dtSec)
+
+            latestLevel = stretchFromFloor(relFull, rollingPcmFloor)
+            latestBass = stretchFromFloor(relBass, rollingPcmFloor * 0.85f)
+            latestHigh = stretchFromFloor(relHigh, rollingPcmFloor * 0.70f)
             latestMid = clampFloat(latestLevel * 0.85f + (1f - abs(latestBass - latestHigh)) * 0.15f, 0f, 1f)
             latestRawEnergy = clampInt((latestLevel * 100f).roundToInt(), 0, 100)
             latestBassEnergy = clampInt((latestBass * 100f).roundToInt(), 0, 100)
@@ -473,6 +550,7 @@ class AmbientAudioAnalyzer {
             lastCentroid = clampFloat(highRms / denom, 0f, 1f)
             origLevel = clampInt((latestLevel * 10f).roundToInt(), 0, 10)
         } else {
+            rollingPcmFloor *= 0.85f
             latestLevel = 0f
             latestBass = 0f
             latestMid = 0f
@@ -496,9 +574,15 @@ class AmbientAudioAnalyzer {
         rms: Float,
         peakAbs: Float,
         hasSignal: Boolean,
+        discontinuousSnapshot: Boolean,
         nowMs: Long
     ): Boolean {
         ensureLowPassCoefficients(sampleRateHz)
+        if (discontinuousSnapshot) {
+            // Visualizer(0) 快照之间存在采样间隔，清零 IIR 延迟寄存器防止边界跳变误触发
+            z1 = 0f
+            z2 = 0f
+        }
         var lowSumSq = 0.0
         var lowPeak = 0f
         for (i in 0 until count) {
@@ -512,7 +596,6 @@ class AmbientAudioAnalyzer {
         }
         val lowRms = sqrt(lowSumSq / max(1, count)).toFloat()
 
-        // 快包络紧跟瞬态底鼓，慢包络追踪背景低音铺底
         kickFastEnv = if (lowRms > kickFastEnv) {
             kickFastEnv * 0.35f + lowRms * 0.65f
         } else {
@@ -538,7 +621,6 @@ class AmbientAudioAnalyzer {
         val globalCrest = if (rms > 1e-4f) peakAbs / rms else 1f
         val dtSinceLastKick = nowMs - lastKickMs
 
-        // BPM 预测辅助：如果当前刚好落在估计拍点附近，略微放宽判定阈值提升跟拍稳定度
         val expectedIntervalMs = if (estimatedBpm in 65..185) 60_000L / estimatedBpm else 0L
         val onExpectedBeat = expectedIntervalMs > 0L &&
             abs(dtSinceLastKick - expectedIntervalMs) <= (expectedIntervalMs * 0.16f).toLong()
@@ -548,7 +630,7 @@ class AmbientAudioAnalyzer {
             dtSinceLastKick >= MIN_KICK_INTERVAL_MS &&
             lowRms >= 0.025f &&
             ratio >= ratioThreshold &&
-            (crest >= 1.32f || globalCrest >= 1.70f)
+            (crest >= 1.30f || globalCrest >= 1.65f)
 
         if (isKick) {
             kickArmed = false
@@ -577,13 +659,12 @@ class AmbientAudioAnalyzer {
             }
         }
         lastKickMs = nowMs
-        punchEnv = max(punchEnv, clampFloat(strength, 0.40f, 1f))
+        punchEnv = max(punchEnv, clampFloat(strength, 0.42f, 1f))
     }
 
     private fun ensureHighPassCoefficients(sampleRateHz: Int) {
         if (hpfSampleRate == sampleRateHz) return
         hpfSampleRate = sampleRateHz
-        // 二阶巴特沃斯高通滤波器，截止频率 110Hz（-12dB/oct，强力衰减车内低频胎噪/风噪）
         val omega = 2.0 * PI * MIC_HPF_HZ / sampleRateHz.toDouble()
         val sinW = sin(omega)
         val cosW = cos(omega)
@@ -601,7 +682,6 @@ class AmbientAudioAnalyzer {
     private fun ensureLowPassCoefficients(sampleRateHz: Int) {
         if (lpfSampleRate == sampleRateHz) return
         lpfSampleRate = sampleRateHz
-        // 二阶巴特沃斯低通滤波器，截止频率 115Hz（专抓底鼓基频与瞬态冲击）
         val omega = 2.0 * PI * KICK_LPF_HZ / sampleRateHz.toDouble()
         val sinW = sin(omega)
         val cosW = cos(omega)
@@ -616,56 +696,42 @@ class AmbientAudioAnalyzer {
         z2 = 0f
     }
 
-    private fun updateAdaptiveRange(fullDb: Float, bassDb: Float) {
-        // 底噪快降慢升：静音/小声迅速校准基底，高潮期不被抬飞
-        noiseFloorDb = if (fullDb < noiseFloorDb) {
-            noiseFloorDb * 0.90f + fullDb * 0.10f
+    /** 滚动谷底基线：快降慢升且封顶 0.58，避免把拍隙托高，同时保证稳态纯音不会归零。 */
+    private fun updateRollingFloor(currentFloor: Float, rel: Float, dtSec: Float): Float {
+        val dtNorm = (dtSec / 0.04f).coerceIn(0.3f, 4f)
+        val next = if (rel < currentFloor) {
+            val downAlpha = (0.30f * dtNorm).coerceIn(0.10f, 0.85f)
+            currentFloor + (rel - currentFloor) * downAlpha
         } else {
-            noiseFloorDb * 0.992f + min(fullDb, noiseFloorDb + 10f) * 0.008f
+            val target = min(rel * 0.90f, MAX_ROLLING_FLOOR)
+            val upAlpha = (0.04f * dtNorm).coerceIn(0.01f, 0.25f)
+            currentFloor + (target - currentFloor) * upAlpha
         }
-        noiseFloorDb = clampFloat(noiseFloorDb, -52f, -22f)
+        return clampFloat(next, 0f, MAX_ROLLING_FLOOR)
+    }
 
-        // 动态峰值快升、适中速度回落（约 1.5~2s 适应副歌→主歌切换，避免卡死在低亮或把轻声前奏拉爆）
-        dynamicPeakDb = if (fullDb > dynamicPeakDb) {
-            dynamicPeakDb * 0.72f + fullDb * 0.28f
-        } else {
-            dynamicPeakDb * 0.985f + max(fullDb, max(-14f, noiseFloorDb + 20f)) * 0.015f
-        }
-        dynamicPeakDb = max(dynamicPeakDb, max(-14f, noiseFloorDb + 20f))
-
-        bassFloorDb = if (bassDb < bassFloorDb) {
-            bassFloorDb * 0.90f + bassDb * 0.10f
-        } else {
-            bassFloorDb * 0.992f + min(bassDb, bassFloorDb + 10f) * 0.008f
-        }
-        bassFloorDb = clampFloat(bassFloorDb, -54f, -22f)
-
-        bassPeakDb = if (bassDb > bassPeakDb) {
-            bassPeakDb * 0.70f + bassDb * 0.30f
-        } else {
-            bassPeakDb * 0.985f + max(bassDb, max(-14f, bassFloorDb + 20f)) * 0.015f
-        }
-        bassPeakDb = max(bassPeakDb, max(-14f, bassFloorDb + 20f))
+    private fun stretchFromFloor(rel: Float, floor: Float): Float {
+        val f = clampFloat(floor, 0f, MAX_ROLLING_FLOOR)
+        val span = max(0.35f, 1f - f)
+        return clampFloat((rel - f) / span, 0f, 1f)
     }
 
     /**
      * 自适应音乐场景对比度：
      * - 强鼓点/电音：提高 gamma 至 ~2.65，底鼓间隙压低、重拍爆发；
-     * - 抒情/人声/钢琴：平滑回落 gamma 至 ~1.60，防止整体偏暗发木；
-     * - 高响度压缩段（平均电平高且波动小）：适当拉高对比度以突出细微重拍。
+     * - 抒情/人声/钢琴：平滑回落 gamma 至 ~1.60，防止整体偏暗发木。
      */
     private fun updateMusicality(level: Float, beatHit: Boolean) {
         val targetAct = if (beatHit) 1f else 0f
         rhythmicActivity = if (beatHit) {
-            rhythmicActivity * 0.78f + targetAct * 0.22f
+            rhythmicActivity * 0.76f + targetAct * 0.24f
         } else {
             rhythmicActivity * 0.985f
         }
         levelAvgShort = levelAvgShort * 0.95f + level * 0.05f
         levelDevShort = levelDevShort * 0.94f + abs(level - levelAvgShort) * 0.06f
 
-        // 仅在存在明显鼓点活跃度的高响度压缩段（墙式响度电音/摇滚）追加反差，抒情/人声稳态段保持柔和
-        val loudnessCompressedBoost = if (rhythmicActivity > 0.25f && levelAvgShort > 0.68f && levelDevShort < 0.14f) {
+        val loudnessCompressedBoost = if (rhythmicActivity > 0.25f && levelAvgShort > 0.65f && levelDevShort < 0.16f) {
             0.35f
         } else {
             0f
@@ -700,21 +766,14 @@ class AmbientAudioAnalyzer {
         )
     }
 
-    private fun toDb(linear: Float): Float {
-        val safe = max(linear, 1e-4f)
-        return (20.0 * log10(safe.toDouble())).toFloat().coerceIn(-60f, 6f)
-    }
-
-    private fun mapDbToUnit(db: Float, floorDb: Float, peakDb: Float): Float {
-        val span = max(12f, peakDb - floorDb)
-        return clampFloat((db - floorDb) / span, 0f, 1f)
-    }
-
     companion object {
         const val DEFAULT_GAMMA = 2.15f
         private const val KICK_LPF_HZ = 115.0
         private const val MIC_HPF_HZ = 110.0
-        private const val MIN_KICK_INTERVAL_MS = 220L
+        private const val MIN_KICK_INTERVAL_MS = 200L
+        private const val MIN_FFT_PEAK = 24f
+        private const val MIN_PCM_PEAK = 0.045f
+        private const val MAX_ROLLING_FLOOR = 0.58f
 
         private fun clampInt(v: Int, lo: Int, hi: Int): Int = min(hi, max(lo, v))
         private fun clampFloat(v: Float, lo: Float, hi: Float): Float = min(hi, max(lo, v))

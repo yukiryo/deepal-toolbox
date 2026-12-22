@@ -18,6 +18,15 @@
 
 ### 安全
 
+## [2.5.1] - 2026-12-23
+
+### 修复
+
+- 修复深蓝 L06 实车在正常播歌时氛围灯亮度停在顶部几乎不变、仅切歌停顿瞬间闪烁的问题：移除将拍隙能量强行托满的绝对能量托底，改为频段滑动峰值 + 滚动谷底基线自适应归一化，并将时域底鼓检测与 FFT 低频瞬态/正谱通量检测并联互补（不再互相屏蔽），同时清零 `Visualizer(0)` 间断波形快照的 IIR 延迟状态，确保任何音量与高响度歌曲下都能拉出清晰明暗起伏。
+- 修复「专辑封面色 / 锁定原车色」模式下整首歌不刷新 `NODE_OPEN` 与色号导致的亮度通道响应异常：每帧统一保活 `SCENE_MODE=2 + NODE_OPEN + 当前色号` 与实时亮度（运行态绝不发送 `NODE_CLOSE`），补齐 `AmbientRhythmEngine` 线程同步锁以消除多回调线程竞态。
+- 修复切歌瞬间因播放器分步推送空标题或临时缺封面导致氛围灯连闪多次颜色的问题：忽略空元数据过渡帧，并对切歌封面短暂缺失增加 1.8 秒缓冲防抖，待新封面到达一步直切主色。
+- 新增 `rhythm_metrics` 脱敏诊断采样，周期记录实车运行时的亮度波动区间（`bright=min..max`）、有效帧比例、当前色号与底层亮度写入返回码，便于实车验收排查。
+
 ## [2.5.0] - 2026-12-22
 
 ### 新增
@@ -688,7 +697,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.5.0...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.5.1...Kotlin
+[2.5.1]: https://github.com/yukiryo/deepal-toolbox/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.2.0...v2.3.0

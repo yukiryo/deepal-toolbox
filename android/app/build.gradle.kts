@@ -29,8 +29,8 @@ android {
         applicationId = "dev.deepal.toolbox"
         minSdk = 26
         targetSdk = 36
-        versionCode = 99
-        versionName = "2.5.0"
+        versionCode = 100
+        versionName = "2.5.1"
         manifestPlaceholders["appLabel"] = "深蓝L06工具箱"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

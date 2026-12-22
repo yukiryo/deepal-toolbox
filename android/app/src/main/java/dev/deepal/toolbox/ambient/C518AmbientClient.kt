@@ -409,18 +409,23 @@ internal object C518AmbientClient {
         return true
     }
 
-    fun sendRhythmFrame(bright: Int, colorOrNeg: Int): FrameWriteResult {
-        val first = sendRhythmFrameInternal(bright, colorOrNeg, forceRefresh = false)
+    fun sendRhythmFrame(
+        bright: Int,
+        colorOrNeg: Int,
+        keepAliveColor: Int = colorOrNeg
+    ): FrameWriteResult {
+        val effectiveColor = if (colorOrNeg > 0) colorOrNeg else keepAliveColor
+        val first = sendRhythmFrameInternal(bright, effectiveColor, forceRefresh = false)
         if (first.error != null && first.error.contains("DeadObject")) {
             clearBinderCache()
-            return sendRhythmFrameInternal(bright, colorOrNeg, forceRefresh = true)
+            return sendRhythmFrameInternal(bright, effectiveColor, forceRefresh = true)
         }
         return first
     }
 
     private fun sendRhythmFrameInternal(
         bright: Int,
-        colorOrNeg: Int,
+        effectiveColor: Int,
         forceRefresh: Boolean
     ): FrameWriteResult {
         val safeBright = bright.coerceIn(5, 100)
@@ -432,11 +437,12 @@ internal object C518AmbientClient {
         return try {
             var okAll = atom != null
             if (atom != null) {
-                // 运行态严禁发送 NODE_CLOSE（会导致 L06 车机退出或锁死后续亮度写入），仅保持场景 2 并按需写入节点+目标色号
+                // 每帧保活场景 2 + NODE_OPEN + 当前色号（与 C518 实车稳定协议一致，运行态严禁发送 NODE_CLOSE），
+                // 确保「锁定原车色 / 专辑封面色」整首歌不换色期间亮度通道依然持续受控
                 okAll = okAll and atomSetValue(atom, PROP_SCENE_MODE, 0, 2)
-                if (colorOrNeg > 0) {
+                if (effectiveColor > 0) {
                     okAll = okAll and atomSetValue(atom, PROP_NODE_CTRL, 0, NODE_OPEN)
-                    okAll = okAll and atomSetValue(atom, PROP_RHYTHM_COLOR, 1, colorOrNeg)
+                    okAll = okAll and atomSetValue(atom, PROP_RHYTHM_COLOR, 1, effectiveColor)
                 }
             }
             var propRet = Int.MIN_VALUE

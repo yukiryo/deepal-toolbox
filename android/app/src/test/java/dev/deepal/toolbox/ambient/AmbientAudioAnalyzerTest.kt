@@ -111,5 +111,11 @@ class AmbientAudioAnalyzerTest {
             edmGamma > balladGamma + 0.18f
         )
         assertTrue("抒情段 gamma 不应过高导致发暗：$balladGamma", balladGamma <= 1.85f)
+
+        val diagSample = "bright=12..98 span=86 live=245/250 color=104 prop_ret=0 src=mix"
+        assertTrue(
+            "rhythm_metrics 脱敏诊断不得被误脱敏",
+            dev.deepal.toolbox.diagnostics.DiagnosticRedactor.redact(diagSample) == diagSample
+        )
     }
 }

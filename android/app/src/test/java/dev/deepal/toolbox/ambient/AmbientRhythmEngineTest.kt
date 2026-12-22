@@ -283,6 +283,53 @@ class AmbientRhythmEngineTest {
     }
 
     @Test
+    fun loudWallOfSoundMusicMaintainsWideBrightnessSwingWithoutPinningAtCeiling() {
+        val engine = AmbientRhythmEngine()
+        var now = 50_000L
+        engine.reset(
+            baseColorValue = 14,
+            initialBright = 80,
+            style = AmbientRhythmEngine.Style.ALBUM_COVER,
+            brightness = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH,
+            colorTransition = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW,
+            nowMs = now
+        )
+        engine.updateAlbumPalette(
+            AmbientAlbumColorExtractor.AlbumColorPalette(
+                primaryCarColor = 104,
+                accentCarColor = 48,
+                primaryHueDeg = 122,
+                accentHueDeg = 30,
+                isAchromatic = false
+            ),
+            now
+        )
+        now += 600L // 越过淡入
+
+        // 模拟高响度压缩音乐（即使拍隙 bass=42, mid=34, high=24 仍远高于静音，鼓点 bass=115, mid=65, high=45）
+        val troughFft = buildFft(bassMag = 42, midMag = 34, highMag = 24)
+        val kickFft = buildFft(bassMag = 115, midMag = 65, highMag = 45)
+        var minBright = 100
+        var maxBright = 0
+        // 先跑 1 秒预热滚动峰谷基线，再统计后续 3 秒亮度波动区间
+        for (frame in 0 until 100) {
+            now += 40L
+            val isKick = (frame % 12) in 0..1 // 125 BPM 鼓点
+            engine.feedFft(if (isKick) kickFft else troughFft, now)
+            val out = engine.nextStep(now)
+            assertEquals("专辑封面模式高响度播歌全程锁主色 104", 104, out.currentColor)
+            if (frame >= 25) {
+                if (out.bright < minBright) minBright = out.bright
+                if (out.bright > maxBright) maxBright = out.bright
+            }
+        }
+        assertTrue(
+            "高响度连续音乐绝不能再被顶死在 90..100，应有明显鼓点起伏：min=$minBright max=$maxBright",
+            maxBright >= 85 && minBright <= 35 && (maxBright - minBright) >= 50
+        )
+    }
+
+    @Test
     fun smoothFlowNeverTriggersQuickPushOnNonAlbumStyles() {
         val engine = AmbientRhythmEngine()
         var now = 40_000L
