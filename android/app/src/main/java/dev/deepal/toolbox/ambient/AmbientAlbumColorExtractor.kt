@@ -214,6 +214,51 @@ object AmbientAlbumColorExtractor {
         return best.carColor
     }
 
+    /** 根据 L06 实车 11 锚点表将色号（1..256）反查为近似屏幕色相（0..360°），用于实时预览镜像。 */
+    fun approximateHueForCarColor(carColor: Int): Float {
+        val normalized = AmbientRhythmEngine.normalizeColor(carColor)
+        var best = L06_ANCHORS.first()
+        var bestDist = Int.MAX_VALUE
+        for (anchor in L06_ANCHORS) {
+            val d = abs(AmbientRhythmEngine.shortestColorDelta(normalized, anchor.carColor))
+            if (d < bestDist) {
+                bestDist = d
+                best = anchor
+            }
+        }
+        return best.hueDeg
+    }
+
+    /** 根据色号（1..256）反查最接近的通俗中文色名（如「深蓝」「青绿」「红」），供预览角标展示。 */
+    fun approximateColorNameForCarColor(carColor: Int): String {
+        val normalized = AmbientRhythmEngine.normalizeColor(carColor)
+        var best = L06_ANCHORS.first()
+        var bestDist = Int.MAX_VALUE
+        for (anchor in L06_ANCHORS) {
+            val d = abs(AmbientRhythmEngine.shortestColorDelta(normalized, anchor.carColor))
+            if (d < bestDist) {
+                bestDist = d
+                best = anchor
+            }
+        }
+        return best.label
+    }
+
+    /** 根据 0..360° 色相反查通俗中文色名，供模拟预览实时展示。 */
+    fun approximateColorNameForHue(hueDeg: Float): String {
+        val h = normalizeHue(hueDeg)
+        var best = L06_ANCHORS.first()
+        var bestDist = Float.MAX_VALUE
+        for (anchor in L06_ANCHORS) {
+            val d = shortestHueDistance(h, anchor.hueDeg)
+            if (d < bestDist) {
+                bestDist = d
+                best = anchor
+            }
+        }
+        return best.label
+    }
+
     private fun adjacentAnchorColor(primaryHue: Float): Int {
         val h = normalizeHue(primaryHue)
         var primaryIdx = 0

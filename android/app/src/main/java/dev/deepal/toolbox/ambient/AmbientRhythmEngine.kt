@@ -13,9 +13,9 @@ import kotlin.math.sin
  *
  * 核心能力：
  * 1. 基于 AmbientAudioAnalyzer 的双路频域+时域分析（25fps / 40ms），融合底鼓瞬态脉冲与自适应对比度；
- * 2. 亮度模式与换色方式解耦：默认「音量随动闪 + 顺滑流光」兼具快起快落高反差与柔和流光换色；
- * 3. 支持「7.专辑封面取色」：自动锁死当前歌曲封面主色，强拍时与封面辅助点缀色优雅呼应，
- *    大跨度切歌色号跳变走受控瞬时切色（带最小冷却保护），无封面/黑白封面平滑回退原车基线色；
+ * 2. 亮度模式与换色方式解耦：默认「动感跟拍（音量随动闪）+ 顺滑变色」兼具快起快落高反差与柔和流光换色；
+ * 3. 支持「专辑封面色」：始终稳锁当前歌曲封面主色（切歌直接落位目标主色、绝不在强拍跳辅色闪杂色、
+ *    运行态不发 NODE_CLOSE），无封面或纯黑白封面平滑回退原车基线色；
  * 4. 完整保留 1.8s 静音防抖柔和兜底呼吸、500ms 停机淡出归位与相近色环平滑约束。
  */
 class AmbientRhythmEngine {
@@ -122,10 +122,6 @@ class AmbientRhythmEngine {
     @Volatile
     private var albumPalette: AmbientAlbumColorExtractor.AlbumColorPalette? = null
 
-    private var albumAccentActive: Boolean = false
-    private var lastAlbumAccentToggleMs: Long = 0L
-    private var lastQuickPushMs: Long = 0L
-
     private var smoothBright: Float = 45f
     private var flashEnv: Float = 0f
     private var strobeEnv: Float = 0f
@@ -193,15 +189,10 @@ class AmbientRhythmEngine {
 
     fun updateAlbumPalette(palette: AmbientAlbumColorExtractor.AlbumColorPalette?, nowMs: Long = lastStepMs) {
         val valid = palette?.takeIf { !it.isAchromatic && it.primaryCarColor in 1..COLOR_RING_SIZE }
-        val changed = valid?.primaryCarColor != albumPalette?.primaryCarColor ||
-            valid?.accentCarColor != albumPalette?.accentCarColor
+        val changed = valid?.primaryCarColor != albumPalette?.primaryCarColor
         albumPalette = valid
-        if (changed) {
-            albumAccentActive = false
-            lastAlbumAccentToggleMs = nowMs
-            if (style == Style.ALBUM_COVER) {
-                syncAlbumTargetColor(nowMs)
-            }
+        if (changed && style == Style.ALBUM_COVER) {
+            syncAlbumTargetColor(nowMs)
         }
     }
 
@@ -231,9 +222,6 @@ class AmbientRhythmEngine {
         this.slowBreathPhase = 0f
         this.sessionStartMs = nowMs
         this.pendingSwap = false
-        this.albumAccentActive = false
-        this.lastAlbumAccentToggleMs = nowMs
-        this.lastQuickPushMs = 0L
         this.lastSwapTimeMs = nowMs
         this.lastFlowStepMs = nowMs
         this.lastStepMs = nowMs
@@ -291,14 +279,12 @@ class AmbientRhythmEngine {
 
         var colorOrNeg = -1
         var swapDelta = 0
-        var quickPush = false
         val albumApplied = isAlbumColorApplied()
 
         if (style == Style.ALBUM_COVER && albumApplied) {
-            val res = stepAlbumCoverColor(live, m, b, nowMs)
+            val res = stepAlbumCoverColor()
             colorOrNeg = res.colorOrNeg
             swapDelta = res.swapDelta
-            quickPush = res.quickPush
         } else {
             val allowColorChange = style != Style.BASE_COLOR_BEAT &&
                 style != Style.ALBUM_COVER &&
@@ -364,7 +350,7 @@ class AmbientRhythmEngine {
             currentColor = lastColor,
             modeTag = if (live) "真声跟拍" else "柔和兜底",
             lastSwapDelta = swapDelta,
-            quickPushColor = quickPush,
+            quickPushColor = false,
             albumColorApplied = albumApplied,
             estimatedBpm = m.estimatedBpm,
             recommendedGamma = m.recommendedGamma
@@ -399,83 +385,35 @@ class AmbientRhythmEngine {
 
     private data class AlbumStepResult(
         val colorOrNeg: Int,
-        val swapDelta: Int,
-        val quickPush: Boolean
+        val swapDelta: Int
     )
 
-    private fun syncAlbumTargetColor(nowMs: Long) {
+    private fun syncAlbumTargetColor(@Suppress("UNUSED_PARAMETER") nowMs: Long) {
         val p = albumPalette
         targetColor = if (p != null && !p.isAchromatic && p.primaryCarColor in 1..COLOR_RING_SIZE) {
-            if (albumAccentActive && p.accentCarColor in 1..COLOR_RING_SIZE) p.accentCarColor else p.primaryCarColor
+            normalizeColor(p.primaryCarColor)
         } else {
             baseColor
         }
         pendingSwap = targetColor != lastColor
-        lastAlbumAccentToggleMs = nowMs
     }
 
-    private fun stepAlbumCoverColor(
-        live: Boolean,
-        m: AmbientAudioAnalyzer.FrameMetrics,
-        bright: Int,
-        nowMs: Long
-    ): AlbumStepResult {
-        val p = albumPalette ?: return AlbumStepResult(-1, 0, false)
+    /**
+     * 专辑封面取色：始终稳锁当前歌曲封面主色（不在强拍跳辅助杂色），
+     * 切歌或初次匹配时直接一步落位目标主色（普通色号写入，不触发 NODE_CLOSE，不经过无关中间色）。
+     */
+    private fun stepAlbumCoverColor(): AlbumStepResult {
+        val p = albumPalette ?: return AlbumStepResult(-1, 0)
         val primary = normalizeColor(p.primaryCarColor)
-        val accent = normalizeColor(p.accentCarColor)
-
-        // 切歌后先快速直达封面主色；播放中遇到明显强拍时在主色与封面辅助色间优雅呼应
-        if (colorTransitionMode != ColorTransitionMode.FIXED_BASE && accent != primary && live) {
-            val strongBeat = m.beatDetected || m.punch >= 0.56f || (m.bass >= 0.72f && m.onsetDelta > 12f)
-            if (!albumAccentActive && strongBeat && (nowMs - lastAlbumAccentToggleMs) >= ALBUM_ACCENT_COOLDOWN_MS) {
-                albumAccentActive = true
-                lastAlbumAccentToggleMs = nowMs
-            } else if (albumAccentActive && (nowMs - lastAlbumAccentToggleMs) >= ALBUM_ACCENT_HOLD_MS) {
-                albumAccentActive = false
-                lastAlbumAccentToggleMs = nowMs
-            }
-        } else if (!live && albumAccentActive) {
-            albumAccentActive = false
-        }
-
-        targetColor = if (albumAccentActive) accent else primary
-        if (lastColor == targetColor) {
+        targetColor = primary
+        if (lastColor == primary) {
             pendingSwap = false
-            return AlbumStepResult(-1, 0, false)
+            return AlbumStepResult(-1, 0)
         }
-
-        val delta = shortestColorDelta(lastColor, targetColor)
-        val absDelta = abs(delta)
-
-        // 切歌导致大跨度色号跳变（例如蓝切红）：使用受控快速切色直接落位，不卡在无关中间色上
-        if (absDelta >= QUICK_PUSH_MIN_DELTA && (nowMs - lastQuickPushMs) >= QUICK_PUSH_COOLDOWN_MS) {
-            lastColor = targetColor
-            lastQuickPushMs = nowMs
-            pendingSwap = false
-            return AlbumStepResult(colorOrNeg = lastColor, swapDelta = delta, quickPush = true)
-        }
-
-        // 近色号切换遵循用户选择的换色方式（流光逐帧滑移或波谷暗换）
-        return if (colorTransitionMode == ColorTransitionMode.SMOOTH_FLOW) {
-            if ((nowMs - lastFlowStepMs) >= 65L) {
-                val step = stepOneToward(lastColor, targetColor)
-                val d = shortestColorDelta(lastColor, step)
-                lastColor = step
-                lastFlowStepMs = nowMs
-                AlbumStepResult(colorOrNeg = step, swapDelta = d, quickPush = false)
-            } else {
-                AlbumStepResult(-1, 0, false)
-            }
-        } else {
-            val ready = bright <= 42 || absDelta <= MAX_ANALOGOUS_STEP || (nowMs - lastAlbumAccentToggleMs) >= 600L
-            if (ready) {
-                lastColor = targetColor
-                pendingSwap = false
-                AlbumStepResult(colorOrNeg = lastColor, swapDelta = delta, quickPush = false)
-            } else {
-                AlbumStepResult(-1, 0, false)
-            }
-        }
+        val delta = shortestColorDelta(lastColor, primary)
+        lastColor = primary
+        pendingSwap = false
+        return AlbumStepResult(colorOrNeg = primary, swapDelta = delta)
     }
 
     private fun computeBrightness(
@@ -661,10 +599,6 @@ class AmbientRhythmEngine {
 
         private const val FADE_IN_DURATION_MS = 450L
         private const val FALLBACK_SWAP_MS = 1_800L
-        private const val QUICK_PUSH_MIN_DELTA = 8
-        private const val QUICK_PUSH_COOLDOWN_MS = 500L
-        private const val ALBUM_ACCENT_COOLDOWN_MS = 1_200L
-        private const val ALBUM_ACCENT_HOLD_MS = 900L
 
         fun normalizeColor(c: Int): Int {
             var r = c % COLOR_RING_SIZE

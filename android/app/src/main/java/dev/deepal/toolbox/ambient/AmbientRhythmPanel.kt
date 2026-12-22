@@ -1,17 +1,26 @@
 package dev.deepal.toolbox.ambient
 
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
+import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.hud.HudLyricsSettings
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
-import dev.deepal.toolbox.ui.ExpandableOptionView
 import dev.deepal.toolbox.ui.PageRefreshPolicy
 import dev.deepal.toolbox.ui.PageRefreshSnapshot
 import dev.deepal.toolbox.ui.TextStyles
@@ -23,10 +32,13 @@ import dev.deepal.toolbox.ui.addListRow
 import dev.deepal.toolbox.ui.addSpace
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.card
+import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.column
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
+import dev.deepal.toolbox.ui.roundedRipple
+import dev.deepal.toolbox.ui.segmentedGroup
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setTextImmediate
 import dev.deepal.toolbox.ui.setVisibilityAnimated
@@ -36,8 +48,13 @@ import dev.deepal.toolbox.ui.updateBadge
 
 /**
  * 「媒体增强」页内的「氛围灯音乐律动」独立卡片面板。
- * 结构对齐 MediaCardPanel 与 ViewKit：M3 Filled Card + addListRow 开关 + ExpandableOptionView，
- * 通过 PageRefreshPolicy 去抖，避免每秒轮询导致文字与徽章闪烁。
+ *
+ * 遵循 Material Design 3 规范：
+ * - 外层采用 Filled Card + 主开关；
+ * - 顶部嵌入「实车暗槽光刃」实时效果预览卡（支持未开模拟演示 / 已开实时镜像 / 轻点切换）；
+ * - 1. 律动效果：标准 M3 单选 Filter Chip 组（4 项一键直点）；
+ * - 2. 灯光颜色：标准 M3 Segmented Button（3 项互斥直点）；
+ * - 3. 高级设置：标准 M3 分隔线 + 默认折叠双行列表项（收纳「采集音源」与「接管 QQ 音乐」）。
  */
 class AmbientRhythmPanel(
     private val context: Context,
@@ -55,16 +72,24 @@ class AmbientRhythmPanel(
     private var disposed = false
     private var updating = false
     private var permissionDeniedOnce = false
+    private var advancedExpanded = false
     private var state = AmbientRhythmSettings.state(appContext)
     private var lastSnapshot: PageRefreshSnapshot? = null
 
     private var chip: MaterialTextView? = null
     private var toggle: MaterialSwitch? = null
+    private var previewView: AmbientRhythmPreviewView? = null
+    private var effectChipGroup: ChipGroup? = null
+    private val effectChipIds = linkedMapOf<AmbientEffectPreset, Int>()
+    private var colorSegmentGroup: MaterialButtonToggleGroup? = null
+    private val colorSegmentButtonIds = linkedMapOf<AmbientColorPreset, Int>()
+    private var albumPermissionBanner: MaterialTextView? = null
+    private var advancedSummaryView: MaterialTextView? = null
+    private var advancedChevronView: ImageView? = null
+    private var advancedBodyContainer: LinearLayout? = null
+    private var audioSourceSegmentGroup: MaterialButtonToggleGroup? = null
+    private val audioSourceButtonIds = linkedMapOf<AmbientAudioSourceMode, Int>()
     private var qqTakeOverToggle: MaterialSwitch? = null
-    private var styleOptionView: ExpandableOptionView? = null
-    private var brightnessOptionView: ExpandableOptionView? = null
-    private var colorOptionView: ExpandableOptionView? = null
-    private var audioSourceOptionView: ExpandableOptionView? = null
     private var grantPermissionButton: MaterialButton? = null
     private var openSettingsButton: MaterialButton? = null
     private var statusView: MaterialTextView? = null
@@ -79,134 +104,87 @@ class AmbientRhythmPanel(
     }
 
     fun collapseOptions() {
-        styleOptionView?.collapse()
-        brightnessOptionView?.collapse()
-        colorOptionView?.collapse()
-        audioSourceOptionView?.collapse()
+        if (advancedExpanded) {
+            setAdvancedExpanded(false, notifyHost = false)
+        }
     }
 
     fun dispose() {
         disposed = true
+        previewView?.dispose()
     }
 
     private fun buildCard(): View {
         val content = context.column(16)
         chip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
         context.addCardHeader(content, "氛围灯音乐律动", chip, titleAppearance = TextStyles.TitleMedium)
-        context.addSpace(content, 6)
-        content.addView(
-            context.text(
-                "读取车机全局音频节拍驱动氛围灯，无音源或暂停时自动柔和呼吸兜底。仅分析音频节拍，不录音、不存盘、不上传。",
-                TextStyles.BodyMedium,
-                TextTone.SECONDARY
-            )
-        )
-        context.addSpace(content, 8)
+        context.addSpace(content, 4)
 
         toggle = context.materialSwitch("", state.enabled) { value ->
             onToggle(value)
         }.apply { contentDescription = "开启或关闭氛围灯音乐律动" }
-        context.addListRow(content, "开启氛围灯音乐律动", trailing = toggle)
-        context.addDivider(content, verticalMarginDp = 8)
-        context.addCardInset(content, context.text("灯光效果", TextStyles.TitleSmall, TextTone.ACCENT))
-
-        val styles = AmbientRhythmEngine.Style.entries
-        styleOptionView = ExpandableOptionView(context).apply {
-            contentDescription = "选择氛围灯律动风格"
-            setHeaderText(state.style.shortTitle)
-            setItems(
-                styles.map { "${it.shortTitle} · ${it.description.substringAfter("：")}" },
-                styles.indexOf(state.style)
-            ) { which ->
-                val selected = styles.getOrNull(which) ?: return@setItems
-                handleStyleSelected(selected)
-            }
-            onExpandListener = {
-                brightnessOptionView?.collapse()
-                colorOptionView?.collapse()
-                audioSourceOptionView?.collapse()
-                host.onOptionExpanded()
-            }
-        }
-        context.addCardInset(content, context.text("律动风格", TextStyles.TitleSmall, TextTone.SECONDARY))
-        context.addCardInset(content, styleOptionView!!)
-
-        val brightnessModes = AmbientRhythmEngine.BrightnessMode.entries
-        brightnessOptionView = ExpandableOptionView(context).apply {
-            contentDescription = "选择氛围灯亮度方式"
-            setHeaderText(state.brightnessMode.label)
-            setItems(
-                brightnessModes.map { it.summaryLabel },
-                brightnessModes.indexOf(state.brightnessMode)
-            ) { which ->
-                val selected = brightnessModes.getOrNull(which) ?: return@setItems
-                handleBrightnessModeSelected(selected)
-            }
-            onExpandListener = {
-                styleOptionView?.collapse()
-                colorOptionView?.collapse()
-                audioSourceOptionView?.collapse()
-                host.onOptionExpanded()
-            }
-        }
-        context.addCardInset(content, context.text("亮度方式", TextStyles.TitleSmall, TextTone.SECONDARY))
-        context.addCardInset(content, brightnessOptionView!!)
-
-        val colorModes = AmbientRhythmEngine.ColorTransitionMode.entries
-        colorOptionView = ExpandableOptionView(context).apply {
-            contentDescription = "选择氛围灯换色过渡"
-            setHeaderText(state.colorTransitionMode.label)
-            setItems(
-                colorModes.map { it.summaryLabel },
-                colorModes.indexOf(state.colorTransitionMode)
-            ) { which ->
-                val selected = colorModes.getOrNull(which) ?: return@setItems
-                handleColorTransitionSelected(selected)
-            }
-            onExpandListener = {
-                styleOptionView?.collapse()
-                brightnessOptionView?.collapse()
-                audioSourceOptionView?.collapse()
-                host.onOptionExpanded()
-            }
-        }
-        context.addCardInset(content, context.text("换色过渡", TextStyles.TitleSmall, TextTone.SECONDARY))
-        context.addCardInset(content, colorOptionView!!)
-
-        context.addDivider(content, verticalMarginDp = 8)
-        context.addCardInset(content, context.text("音源与避让", TextStyles.TitleSmall, TextTone.ACCENT))
-
-        val audioSources = AmbientAudioSourceMode.entries
-        audioSourceOptionView = ExpandableOptionView(context).apply {
-            contentDescription = "选择氛围灯音频采集来源"
-            setHeaderText(state.audioSourceMode.label)
-            setItems(
-                audioSources.map { "${it.label} · ${it.description}" },
-                audioSources.indexOf(state.audioSourceMode)
-            ) { which ->
-                val selected = audioSources.getOrNull(which) ?: return@setItems
-                handleAudioSourceSelected(selected)
-            }
-            onExpandListener = {
-                styleOptionView?.collapse()
-                brightnessOptionView?.collapse()
-                colorOptionView?.collapse()
-                host.onOptionExpanded()
-            }
-        }
-        context.addCardInset(content, context.text("采集音源", TextStyles.TitleSmall, TextTone.SECONDARY))
-        context.addCardInset(content, audioSourceOptionView!!)
-
-        qqTakeOverToggle = context.materialSwitch("", state.takeOverQqMusic) { value ->
-            onToggleQqTakeOver(value)
-        }.apply { contentDescription = "切换是否接管车机 QQ 音乐氛围灯" }
         context.addListRow(
             content,
-            "接管 QQ 音乐",
-            subtitle = "默认避让原车 QQ 音乐；开启时建议关闭原厂律动防冲突",
-            trailing = qqTakeOverToggle
+            "开启音乐律动",
+            subtitle = "仅分析节拍，无音源自动呼吸，原车关灯自动待机",
+            trailing = toggle
         )
+        context.addSpace(content, 4)
 
+        // 实时「实车暗槽光刃」效果预览卡
+        previewView = AmbientRhythmPreviewView(context)
+        context.addCardInset(content, previewView!!)
+
+        // 1. 律动效果（标准 M3 单选 Filter Chip 组）
+        context.addSpace(content, 4)
+        context.addCardInset(
+            content,
+            context.text("律动效果", TextStyles.TitleSmall, TextTone.SECONDARY)
+        )
+        effectChipGroup = buildEffectChipGroup()
+        context.addCardInset(content, effectChipGroup!!)
+
+        // 2. 灯光颜色（标准 M3 三项分段按钮）
+        context.addSpace(content, 4)
+        context.addCardInset(
+            content,
+            context.text("灯光颜色", TextStyles.TitleSmall, TextTone.SECONDARY)
+        )
+        val colorPresets = AmbientColorPreset.entries
+        val colorGroup = context.segmentedGroup(
+            options = colorPresets.map { it.label },
+            selectedIndex = colorPresets.indexOf(state.colorPreset).coerceAtLeast(0)
+        ) { idx ->
+            val selected = colorPresets.getOrNull(idx) ?: return@segmentedGroup
+            handleColorPresetSelected(selected)
+        }.apply {
+            contentDescription = "选择氛围灯灯光颜色模式"
+        }
+        colorPresets.forEachIndexed { index, preset ->
+            val child = colorGroup.getChildAt(index)
+            if (child != null) colorSegmentButtonIds[preset] = child.id
+        }
+        colorSegmentGroup = colorGroup
+        context.addCardInset(content, colorGroup)
+
+        // 专辑封面色未授权「通知使用权」时的 M3 轻量提醒条
+        albumPermissionBanner = context.text(
+            "需在下方「媒体读取权限」开启通知使用权以读取歌曲封面，未授权时自动回退原车色。",
+            TextStyles.BodySmall,
+            TextTone.PRIMARY
+        ).apply {
+            setTextColor(context.colorOf(R.color.deepal_on_warning_container))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = context.dp(12f).toFloat()
+                setColor(context.colorOf(R.color.deepal_warning_container))
+            }
+            setPadding(context.dp(12f), context.dp(9f), context.dp(12f), context.dp(9f))
+            visibility = View.GONE
+        }
+        context.addCardInset(content, albumPermissionBanner!!)
+
+        // 录音权限引导按钮（仅缺权限时显示）
         grantPermissionButton = context.button("允许音频节拍权限（录音权限）", style = ButtonStyle.FILLED) {
             requestPermissionAndStartIfNeeded(autoEnableOnGrant = false)
         }
@@ -216,6 +194,52 @@ class AmbientRhythmPanel(
             host.openAppSettings()
         }.apply { visibility = View.GONE }
         context.addCardInset(content, openSettingsButton!!)
+
+        // 3. 默认折叠的「高级设置」（标准 M3 分隔线 + 双行可展开列表项，无嵌套方框）
+        context.addDivider(content, verticalMarginDp = 12)
+        content.addView(buildAdvancedHeaderRow())
+
+        val advBody = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        context.addCardInset(
+            advBody,
+            context.text("采集音源", TextStyles.TitleSmall, TextTone.SECONDARY)
+        )
+        val audioSources = AmbientAudioSourceMode.entries
+        val sourceGroup = context.segmentedGroup(
+            options = listOf("系统混音（推荐）", "车内麦克风"),
+            selectedIndex = audioSources.indexOf(state.audioSourceMode).coerceAtLeast(0)
+        ) { idx ->
+            val selected = audioSources.getOrNull(idx) ?: return@segmentedGroup
+            handleAudioSourceSelected(selected)
+        }.apply {
+            contentDescription = "选择氛围灯音频采集来源"
+        }
+        audioSources.forEachIndexed { index, mode ->
+            val child = sourceGroup.getChildAt(index)
+            if (child != null) audioSourceButtonIds[mode] = child.id
+        }
+        audioSourceSegmentGroup = sourceGroup
+        context.addCardInset(advBody, sourceGroup)
+
+        qqTakeOverToggle = context.materialSwitch("", state.takeOverQqMusic) { value ->
+            onToggleQqTakeOver(value)
+        }.apply { contentDescription = "切换是否接管车机 QQ 音乐氛围灯" }
+        context.addSpace(advBody, 4)
+        context.addListRow(
+            advBody,
+            "接管 QQ 音乐原生律动",
+            subtitle = "默认避让 QQ 音乐，开启后建议关闭原厂律动",
+            trailing = qqTakeOverToggle
+        )
+        advancedBodyContainer = advBody
+        content.addView(advBody)
 
         statusView = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             setTextIsSelectable(true)
@@ -233,35 +257,183 @@ class AmbientRhythmPanel(
         return context.card(content, CardStyle.FILLED)
     }
 
+    private fun buildEffectChipGroup(): ChipGroup {
+        val group = ChipGroup(context).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            chipSpacingHorizontal = context.dp(8f)
+            chipSpacingVertical = context.dp(4f)
+            contentDescription = "选择氛围灯律动效果"
+        }
+
+        val checkedStates = arrayOf(
+            intArrayOf(android.R.attr.state_checked),
+            intArrayOf()
+        )
+        val bgColors = ColorStateList(
+            checkedStates,
+            intArrayOf(
+                context.colorOf(R.color.deepal_secondary_container),
+                Color.TRANSPARENT
+            )
+        )
+        val textColors = ColorStateList(
+            checkedStates,
+            intArrayOf(
+                context.colorOf(R.color.deepal_on_secondary_container),
+                context.colorOf(R.color.deepal_on_surface_variant)
+            )
+        )
+        val strokeColors = ColorStateList(
+            checkedStates,
+            intArrayOf(
+                Color.TRANSPARENT,
+                context.colorOf(R.color.deepal_outline)
+            )
+        )
+        val checkIcon = ContextCompat.getDrawable(context, R.drawable.ic_check)
+        val checkTint = ColorStateList.valueOf(context.colorOf(R.color.deepal_on_secondary_container))
+
+        AmbientEffectPreset.entries.forEach { preset ->
+            val chipId = View.generateViewId()
+            effectChipIds[preset] = chipId
+            val filterChip = Chip(context).apply {
+                id = chipId
+                text = preset.label
+                isCheckable = true
+                isClickable = true
+                isCheckedIconVisible = true
+                checkedIcon = checkIcon?.constantState?.newDrawable()?.mutate()
+                checkedIconTint = checkTint
+                shapeAppearanceModel = shapeAppearanceModel.toBuilder()
+                    .setAllCornerSizes(context.dp(8f).toFloat())
+                    .build()
+                chipStrokeWidth = context.dp(1f).toFloat()
+                chipStrokeColor = strokeColors
+                chipBackgroundColor = bgColors
+                setTextColor(textColors)
+                chipMinHeight = context.dp(36f).toFloat()
+                setEnsureMinTouchTargetSize(true)
+                ensureAccessibleTouchTarget(context.dp(48f))
+            }
+            group.addView(filterChip)
+        }
+
+        effectChipIds[state.effectPreset]?.let { group.check(it) }
+        group.setOnCheckedStateChangeListener { _, checkedIds ->
+            if (updating || disposed) return@setOnCheckedStateChangeListener
+            val checkedId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            val preset = effectChipIds.entries.firstOrNull { it.value == checkedId }?.key ?: return@setOnCheckedStateChangeListener
+            handleEffectPresetSelected(preset)
+        }
+        return group
+    }
+
+    private fun buildAdvancedHeaderRow(): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = context.dp(52f)
+            setPadding(context.dp(4f), context.dp(6f), context.dp(4f), context.dp(6f))
+            background = context.roundedRipple(Color.TRANSPARENT, cornerDp = 12f)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "展开或收起氛围灯高级设置"
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        textCol.addView(context.text("高级设置", TextStyles.TitleSmall, TextTone.PRIMARY))
+        advancedSummaryView = context.text("", TextStyles.BodySmall, TextTone.SECONDARY).apply {
+            setPadding(0, context.dp(2f), 0, 0)
+        }
+        textCol.addView(advancedSummaryView)
+        row.addView(textCol)
+
+        advancedChevronView = ImageView(context).apply {
+            setImageResource(R.drawable.ic_expand_more)
+            imageTintList = ColorStateList.valueOf(context.colorOf(R.color.deepal_on_surface_variant))
+            layoutParams = LinearLayout.LayoutParams(context.dp(22f), context.dp(22f))
+        }
+        row.addView(advancedChevronView)
+
+        row.setOnClickListener {
+            if (disposed) return@setOnClickListener
+            setAdvancedExpanded(!advancedExpanded, notifyHost = true)
+        }
+        return row
+    }
+
+    private fun setAdvancedExpanded(expanded: Boolean, notifyHost: Boolean) {
+        advancedExpanded = expanded
+        advancedBodyContainer?.setVisibilityAnimated(expanded)
+        advancedChevronView?.animate()
+            ?.rotation(if (expanded) 180f else 0f)
+            ?.setDuration(180L)
+            ?.start()
+        if (expanded && notifyHost) {
+            host.onOptionExpanded()
+        }
+    }
+
     private fun render() {
         if (disposed) return
         val hasPerm = AmbientRhythmSettings.hasRecordAudioPermission(appContext)
         if (hasPerm) permissionDeniedOnce = false
+        val hasNotifAccess = HudLyricsSettings.notificationAccess(appContext)
 
         updating = true
         try {
             toggle?.isChecked = state.enabled
             qqTakeOverToggle?.isChecked = state.takeOverQqMusic
+
+            val targetEffectId = effectChipIds[state.effectPreset]
+            if (targetEffectId != null && effectChipGroup?.checkedChipId != targetEffectId) {
+                effectChipGroup?.check(targetEffectId)
+            }
+
+            val targetColorId = colorSegmentButtonIds[state.colorPreset]
+            if (targetColorId != null && colorSegmentGroup?.checkedButtonId != targetColorId) {
+                colorSegmentGroup?.check(targetColorId)
+            }
+
+            val targetSourceId = audioSourceButtonIds[state.audioSourceMode]
+            if (targetSourceId != null && audioSourceSegmentGroup?.checkedButtonId != targetSourceId) {
+                audioSourceSegmentGroup?.check(targetSourceId)
+            }
         } finally {
             updating = false
         }
 
-        styleOptionView?.setHeaderText(state.style.shortTitle)
-        styleOptionView?.setSelectedIndex(AmbientRhythmEngine.Style.entries.indexOf(state.style))
+        val liveMirror = state.enabled &&
+            (state.running || AmbientRhythmService.isRunning) &&
+            (state.lastOutcome == AmbientRhythmSettings.OUTCOME_ACTIVE ||
+                state.lastOutcome == AmbientRhythmSettings.OUTCOME_FALLBACK ||
+                state.lastOutcome == AmbientRhythmSettings.OUTCOME_PREVIEW) &&
+            state.lastBright > 0
+        previewView?.bind(
+            effect = state.effectPreset,
+            color = state.colorPreset,
+            liveActive = liveMirror,
+            liveBright = state.lastBright,
+            liveColor = state.lastColor
+        )
 
-        brightnessOptionView?.setHeaderText(state.brightnessMode.label)
-        brightnessOptionView?.setSelectedIndex(AmbientRhythmEngine.BrightnessMode.entries.indexOf(state.brightnessMode))
+        val showAlbumNotice = state.colorPreset == AmbientColorPreset.ALBUM_COVER && !hasNotifAccess
+        albumPermissionBanner?.setVisibilityAnimated(showAlbumNotice)
 
-        colorOptionView?.setHeaderText(state.colorTransitionMode.label)
-        colorOptionView?.setSelectedIndex(AmbientRhythmEngine.ColorTransitionMode.entries.indexOf(state.colorTransitionMode))
-
-        audioSourceOptionView?.setHeaderText(state.audioSourceMode.label)
-        audioSourceOptionView?.setSelectedIndex(AmbientAudioSourceMode.entries.indexOf(state.audioSourceMode))
+        val qqSummary = if (state.takeOverQqMusic) "接管 QQ 音乐" else "不接管 QQ 音乐"
+        advancedSummaryView?.text = "${state.audioSourceMode.shortLabel} · $qqSummary"
 
         grantPermissionButton?.setVisibilityAnimated(!hasPerm)
         openSettingsButton?.setVisibilityAnimated(!hasPerm && permissionDeniedOnce)
 
-        val hasNotifAccess = HudLyricsSettings.notificationAccess(appContext)
         val badgeSpec = AmbientRhythmPolicy.badgeFor(
             state = state,
             hasAudioPermission = hasPerm,
@@ -270,8 +442,16 @@ class AmbientRhythmPanel(
         chip?.updateBadge(badgeSpec.label, mapTone(badgeSpec.tone))
 
         val snapshot = PageRefreshSnapshot(
-            trackKey = "${state.styleId}|${state.brightnessModeId}|${state.colorTransitionId}|${state.audioSourceModeId}|${state.takeOverQqMusic}",
-            playState = listOf(state.enabled, hasPerm, hasNotifAccess, state.lastAlbumColorActive, state.running, AmbientRhythmService.isRunning, state.lastOutcome).joinToString("|"),
+            trackKey = "${state.effectPreset.id}|${state.colorPreset.id}|${state.audioSourceModeId}|${state.takeOverQqMusic}",
+            playState = listOf(
+                state.enabled,
+                hasPerm,
+                hasNotifAccess,
+                state.lastAlbumColorActive,
+                state.running,
+                AmbientRhythmService.isRunning,
+                state.lastOutcome
+            ).joinToString("|"),
             matchState = listOf(state.lastYieldReason, state.lastError, state.lastCarModel).joinToString("|"),
             textKey = "",
             progress = "${state.lastBright}|${state.lastColor}"
@@ -355,6 +535,64 @@ class AmbientRhythmPanel(
         }
     }
 
+    private fun handleEffectPresetSelected(effect: AmbientEffectPreset) {
+        if (updating || disposed) return
+        if (effect == state.effectPreset) return
+        if (!AmbientRhythmSettings.writePreset(appContext, effect, state.colorPreset)) {
+            host.showError("律动效果没能保存，请重试。")
+            refresh()
+            return
+        }
+        if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
+            AmbientRhythmService.refreshConfig(appContext)
+        }
+        host.showMessage("已切换律动效果：${effect.label}")
+        refresh()
+    }
+
+    private fun handleColorPresetSelected(color: AmbientColorPreset) {
+        if (updating || disposed) return
+        if (color == state.colorPreset) return
+        if (!AmbientRhythmSettings.writePreset(appContext, state.effectPreset, color)) {
+            host.showError("灯光颜色没能保存，请重试。")
+            refresh()
+            return
+        }
+        if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
+            AmbientRhythmService.refreshConfig(appContext)
+        }
+        val tip = if (color == AmbientColorPreset.ALBUM_COVER &&
+            !HudLyricsSettings.notificationAccess(appContext)
+        ) {
+            "已切换为「专辑封面色」：请开启通知使用权以读取歌曲封面。"
+        } else {
+            "已切换灯光颜色：${color.label}"
+        }
+        host.showMessage(tip)
+        refresh()
+    }
+
+    private fun handleAudioSourceSelected(mode: AmbientAudioSourceMode) {
+        if (updating || disposed) return
+        if (mode == state.audioSourceMode) return
+        if (!AmbientRhythmSettings.writeAudioSourceModeId(appContext, mode.id)) {
+            host.showError("采集音源没能保存，请重试。")
+            refresh()
+            return
+        }
+        if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
+            AmbientRhythmService.refreshConfig(appContext)
+        }
+        host.showMessage(
+            if (mode == AmbientAudioSourceMode.CABIN_MIC) {
+                "已切换采集音源：车内麦克风（已开启抗胎噪滤波；通话与语音交互时自动让麦）"
+            } else {
+                "已切换采集音源：系统混音"
+            }
+        )
+        refresh()
+    }
+
     private fun onToggleQqTakeOver(value: Boolean) {
         if (updating || disposed) return
         if (!AmbientRhythmSettings.writeTakeOverQqMusic(appContext, value)) {
@@ -369,71 +607,6 @@ class AmbientRhythmPanel(
             if (value) "已开启「接管 QQ 音乐」：建议顺手关闭车机原厂音乐律动防闪烁冲突。"
             else "已恢复自动避让车机 QQ 音乐。"
         )
-        refresh()
-    }
-
-    private fun handleStyleSelected(style: AmbientRhythmEngine.Style) {
-        if (disposed) return
-        if (!AmbientRhythmSettings.writeStyleId(appContext, style.id)) {
-            host.showError("律动风格没能保存，请重试。")
-            return
-        }
-        if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
-            AmbientRhythmService.refreshConfig(appContext)
-        }
-        val tip = if (style == AmbientRhythmEngine.Style.ALBUM_COVER &&
-            !HudLyricsSettings.notificationAccess(appContext)
-        ) {
-            "已切换为「${style.shortTitle}」：请顺手在上方开启通知使用权以读取歌曲封面。"
-        } else {
-            "已切换风格：${style.shortTitle}"
-        }
-        host.showMessage(tip)
-        refresh()
-    }
-
-    private fun handleAudioSourceSelected(mode: AmbientAudioSourceMode) {
-        if (disposed) return
-        if (!AmbientRhythmSettings.writeAudioSourceModeId(appContext, mode.id)) {
-            host.showError("采集音源没能保存，请重试。")
-            return
-        }
-        if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
-            AmbientRhythmService.refreshConfig(appContext)
-        }
-        host.showMessage(
-            if (mode == AmbientAudioSourceMode.CABIN_MIC) {
-                "已切换采集音源：车内麦克风（已开启 100Hz 抗胎噪降噪；通话与语音交互时自动让麦）"
-            } else {
-                "已切换采集音源：系统混音"
-            }
-        )
-        refresh()
-    }
-
-    private fun handleBrightnessModeSelected(mode: AmbientRhythmEngine.BrightnessMode) {
-        if (disposed) return
-        if (!AmbientRhythmSettings.writeBrightnessModeId(appContext, mode.id)) {
-            host.showError("亮度方式没能保存，请重试。")
-            return
-        }
-        if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
-            AmbientRhythmService.refreshConfig(appContext)
-        }
-        host.showMessage("已切换亮度方式：${mode.label}")
-        refresh()
-    }
-
-    private fun handleColorTransitionSelected(mode: AmbientRhythmEngine.ColorTransitionMode) {
-        if (disposed) return
-        if (!AmbientRhythmSettings.writeColorTransitionId(appContext, mode.id)) {
-            host.showError("换色过渡没能保存，请重试。")
-            return
-        }
-        if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
-            AmbientRhythmService.refreshConfig(appContext)
-        }
-        host.showMessage("已切换换色过渡：${mode.label}")
         refresh()
     }
 

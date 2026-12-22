@@ -325,7 +325,7 @@ class AmbientRhythmService : Service() {
             MODULE,
             "config_applied",
             DiagnosticResult.SUCCESS,
-            "运行中热更新：风格=${state.style.shortTitle}；亮度=${state.brightnessMode.label}；换色=${state.colorTransitionMode.label}；音源=${desiredAudioSource.shortLabel}；接管QQ=$takeOverQqMusic"
+            "运行中热更新：效果=${state.effectPreset.label}；颜色=${state.colorPreset.label}；风格=${state.style.shortTitle}；亮度=${state.brightnessMode.label}；换色=${state.colorTransitionMode.label}；音源=${desiredAudioSource.shortLabel}；接管QQ=$takeOverQqMusic"
         )
         // 配置变化立即刷一帧反馈
         writeRuntimeThrottled(nowMs, null, activeYield, force = true)
@@ -411,8 +411,7 @@ class AmbientRhythmService : Service() {
         if (lightOpened) {
             val frameRes = C518AmbientClient.sendRhythmFrame(
                 bright = out.bright,
-                colorOrNeg = out.colorToSend,
-                quickPushColor = out.quickPushColor
+                colorOrNeg = out.colorToSend
             )
             logFrameWriteIfChanged(frameRes)
             if (frameRes.previewOnly) {
@@ -969,8 +968,8 @@ class AmbientRhythmService : Service() {
         val artUri = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_ART_URI)
             ?: ""
-        val bmpId = if (directBmp != null) "${directBmp.width}x${directBmp.height}@${System.identityHashCode(directBmp)}" else "none"
-        val signature = "$pkg|$title|$artist|$album|$artUri|$bmpId"
+        val bmpSize = if (directBmp != null) "${directBmp.width}x${directBmp.height}" else "none"
+        val signature = "$pkg|$title|$artist|$album|$artUri|$bmpSize"
 
         if (!force && signature == lastAlbumTrackSignature) return
         lastAlbumTrackSignature = signature

@@ -8,7 +8,7 @@
 
 应用自动缩放 · 强制锁定横屏 · 媒体增强（HUD 歌词 / 主页媒体卡片 / 氛围灯律动 / 桌面灵动岛）· APK 适配与安装
 
-[![稳定版](https://img.shields.io/badge/稳定版-v2.4.0-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
+[![稳定版](https://img.shields.io/badge/稳定版-v2.5.0-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
 [![预发布](https://img.shields.io/badge/预发布-暂无-f0a030?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases)
 [![Stars](https://img.shields.io/github/stars/yukiryo/deepal-toolbox?style=flat-square&label=Stars)](https://github.com/yukiryo/deepal-toolbox/stargazers)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
@@ -75,7 +75,7 @@
 
 ## 功能一览
 
-表中「可用」列为 **2.4.0 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
+表中「可用」列为 **2.5.0 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
 
 | 模块 | 能做什么 | 可用 | 前提 |
 | --- | --- | :---: | :---: |
@@ -84,7 +84,7 @@
 | **媒体增强 · HUD 歌词** | 自动识别主流播放器的歌名、歌手与进度；歌词源自动竞速或指定（网易云 / QQ / 酷狗 / LRCLIB，未命中自动回退）；按源隔离缓存；通过 TINNOVE / InCall DSI 协议推送 HUD | ✅ | 车机 HUD；读取媒体会话需通知使用权 |
 | **媒体增强 · 桌面灵动岛** | 通过车机系统场景窗把歌曲信息推送到桌面顶栏胶囊，点击可拉起对应音乐应用；可显示歌名或实时歌词，播放器图标为各应用真实原版图标 | ✅ | 无需 Shizuku；读取媒体会话需通知使用权，发送顶栏通知需通知显示权限 |
 | **媒体增强 · 主页媒体卡片** | 从 26 个车机主页卡片来源中选择空闲槽位并安装桥接；播放中把歌名、歌手、专辑、封面与播放状态发布到主页卡片，卡片控件操作回传工具箱 | ✅ | 需安装桥接包（走所选执行方式）；读取媒体会话需通知使用权 |
-| **媒体增强 · 氛围灯律动** | 双通路实时音频分析（25fps 帧率、时域低通底鼓检测、BPM 估测与自适应曲风对比度），无需 ROOT；7 套律动风格（含「专辑封面取色」，本地提取正在播放歌曲主副色并映射至 L06 256 色灯色）、5 种亮度方式、3 种换色过渡；支持系统混音（默认免打扰）与车内麦克风（二阶 110Hz 抗胎噪/风噪高通滤波）双音源；无音源温和呼吸、淡出恢复原色、通话与语音自动避让；关开原车氛围灯后自动静默待机并重连恢复律动 | ✅ | L06 氛围灯；需录音权限用于音频节拍采集；「专辑封面取色」需通知使用权 |
+| **媒体增强 · 氛围灯律动** | 双通路实时音频分析（25fps 帧率、时域低通底鼓检测、BPM 估测与自适应曲风对比度），无需 ROOT；内置「实车暗槽光刃」实时效果预览（未开模拟演示、已开实时镜像）；极简 MD3 交互一键直选 4 种律动效果（动感跟拍 / 重低音爆闪 / 柔和流光 / 温和呼吸）与 3 种灯光颜色（顺滑变色 / 锁定原车色 / 专辑封面色稳锁主色）；「高级设置」默认折叠收纳系统混音 / 车内麦克风（110Hz 抗胎噪高通滤波）与 QQ 音乐接管；无音源温和呼吸、淡出恢复原色、通话与语音自动避让，关开原车氛围灯后自动静默待机并重连恢复 | ✅ | L06 氛围灯；需录音权限用于音频节拍采集；「专辑封面色」需通知使用权 |
 | **修改 APK** | 本地离线解除分屏限制、注入应用内 DPI 悬浮球、重签名导出；统一中央目录校验、中文错误提示与脱敏诊断，原包保持不变 | ✅ | 无需额外权限 |
 | **安装 APK** | 本机 ADB / Shizuku 安装、系统安装器、远端 ADB（IPv4/IPv6）搜索安装、应用内检测更新（优先更新清单与 Atom 备用通道，不依赖 API 限流）与真实速度测速多节点下载（下载慢自动切换节点、节点列表可在线刷新）；支持直接选择 QQ / 微信保存的 `.apk.1`、`.apk.2` 等安装包，也可在 QQ / 微信 / 文件管理里选择用工具箱打开并校验安装 | ✅ | 本机安装与自更新需所选执行方式就绪；系统安装器与远端 ADB 独立 |
 | **全局执行方式**（2.0 新增） | 在「关于」页统一选择本机 ADB 或 Shizuku，缩放、横屏、安装、更新与开机恢复共同跟随；不再逐页切换、不静默回退 | ✅ | — |
@@ -144,8 +144,8 @@
 
 | 通道 | 版本 | 说明 |
 | --- | --- | --- |
-| **正式版** | [v2.4.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
-| **上一正式版** | [v2.3.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.3.0) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
+| **正式版** | [v2.5.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
+| **上一正式版** | [v2.4.0](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.4.0) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
 
 ### 安装步骤
 

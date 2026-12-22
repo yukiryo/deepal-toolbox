@@ -8,6 +8,90 @@ import androidx.core.content.ContextCompat
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 
+/** 简化后的 4 种主界面律动效果预设，与底层 style/brightnessMode 双向无损兼容。 */
+enum class AmbientEffectPreset(
+    val id: Int,
+    val label: String,
+    val shortSummary: String,
+    val engineStyle: AmbientRhythmEngine.Style,
+    val brightnessMode: AmbientRhythmEngine.BrightnessMode
+) {
+    DYNAMIC_BEAT(
+        1,
+        "动感跟拍",
+        "均衡跟拍、自适应曲风",
+        AmbientRhythmEngine.Style.STOCK_BALANCED,
+        AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH
+    ),
+    BASS_STROBE(
+        2,
+        "重低音爆闪",
+        "底鼓重击冲顶、拍隙沉暗",
+        AmbientRhythmEngine.Style.BASS_PUNCH,
+        AmbientRhythmEngine.BrightnessMode.BEAT_STROBE
+    ),
+    SOFT_FLOW(
+        3,
+        "柔和流光",
+        "30%～95% 柔滑明暗不刺眼",
+        AmbientRhythmEngine.Style.MOOD_FLOW,
+        AmbientRhythmEngine.BrightnessMode.SOFT_FOLLOW
+    ),
+    GENTLE_BREATH(
+        4,
+        "温和呼吸",
+        "45%～85% 匀速慢呼吸不急闪",
+        AmbientRhythmEngine.Style.MOOD_FLOW,
+        AmbientRhythmEngine.BrightnessMode.SLOW_BREATH
+    );
+
+    companion object {
+        fun fromLegacy(
+            style: AmbientRhythmEngine.Style,
+            brightnessMode: AmbientRhythmEngine.BrightnessMode
+        ): AmbientEffectPreset = when (brightnessMode) {
+            AmbientRhythmEngine.BrightnessMode.BEAT_STROBE -> BASS_STROBE
+            AmbientRhythmEngine.BrightnessMode.SOFT_FOLLOW -> SOFT_FLOW
+            AmbientRhythmEngine.BrightnessMode.SLOW_BREATH,
+            AmbientRhythmEngine.BrightnessMode.STEADY -> GENTLE_BREATH
+            AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH -> when (style) {
+                AmbientRhythmEngine.Style.BASS_PUNCH -> BASS_STROBE
+                AmbientRhythmEngine.Style.MOOD_FLOW -> SOFT_FLOW
+                else -> DYNAMIC_BEAT
+            }
+        }
+    }
+}
+
+/** 简化后的 3 种主界面灯光颜色模式，与底层 style/colorTransitionMode 双向无损兼容。 */
+enum class AmbientColorPreset(
+    val id: Int,
+    val label: String,
+    val shortSummary: String
+) {
+    SMOOTH_FLOW(1, "顺滑变色", "围绕原车色流光"),
+    LOCK_CAR_COLOR(2, "锁定原车色", "保持原车颜色仅亮度跟拍"),
+    ALBUM_COVER(3, "专辑封面色", "稳锁封面主色、切歌不乱闪");
+
+    companion object {
+        fun fromLegacy(
+            style: AmbientRhythmEngine.Style,
+            colorTransitionMode: AmbientRhythmEngine.ColorTransitionMode
+        ): AmbientColorPreset = when {
+            style == AmbientRhythmEngine.Style.ALBUM_COVER -> ALBUM_COVER
+            style == AmbientRhythmEngine.Style.BASE_COLOR_BEAT ||
+                colorTransitionMode == AmbientRhythmEngine.ColorTransitionMode.FIXED_BASE -> LOCK_CAR_COLOR
+            else -> SMOOTH_FLOW
+        }
+    }
+}
+
+data class AmbientLegacyPresetMapping(
+    val style: AmbientRhythmEngine.Style,
+    val brightnessMode: AmbientRhythmEngine.BrightnessMode,
+    val colorTransitionMode: AmbientRhythmEngine.ColorTransitionMode
+)
+
 enum class AmbientAudioSourceMode(
     val id: Int,
     val shortLabel: String,
@@ -60,6 +144,12 @@ data class AmbientRhythmState(
 
     val audioSourceMode: AmbientAudioSourceMode
         get() = AmbientAudioSourceMode.fromId(audioSourceModeId)
+
+    val effectPreset: AmbientEffectPreset
+        get() = AmbientEffectPreset.fromLegacy(style, brightnessMode)
+
+    val colorPreset: AmbientColorPreset
+        get() = AmbientColorPreset.fromLegacy(style, colorTransitionMode)
 
     val running: Boolean
         get() = enabled && lastHeartbeat > 0L &&
@@ -149,6 +239,47 @@ object AmbientRhythmSettings {
             "toggle",
             if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
             "氛围灯音乐律动启用=$enabled"
+        )
+        return saved
+    }
+
+    fun mapPresetToLegacy(
+        effect: AmbientEffectPreset,
+        color: AmbientColorPreset
+    ): AmbientLegacyPresetMapping = when (color) {
+        AmbientColorPreset.ALBUM_COVER -> AmbientLegacyPresetMapping(
+            style = AmbientRhythmEngine.Style.ALBUM_COVER,
+            brightnessMode = effect.brightnessMode,
+            colorTransitionMode = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW
+        )
+        AmbientColorPreset.LOCK_CAR_COLOR -> AmbientLegacyPresetMapping(
+            style = effect.engineStyle,
+            brightnessMode = effect.brightnessMode,
+            colorTransitionMode = AmbientRhythmEngine.ColorTransitionMode.FIXED_BASE
+        )
+        AmbientColorPreset.SMOOTH_FLOW -> AmbientLegacyPresetMapping(
+            style = effect.engineStyle,
+            brightnessMode = effect.brightnessMode,
+            colorTransitionMode = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW
+        )
+    }
+
+    fun writePreset(
+        context: Context,
+        effect: AmbientEffectPreset,
+        color: AmbientColorPreset
+    ): Boolean {
+        val mapped = mapPresetToLegacy(effect, color)
+        val saved = preferences(context).edit()
+            .putInt(STYLE_ID, mapped.style.id)
+            .putInt(BRIGHTNESS_MODE_ID, mapped.brightnessMode.id)
+            .putInt(COLOR_TRANSITION_ID, mapped.colorTransitionMode.id)
+            .commit()
+        ToolboxDiagnostics.event(
+            MODULE,
+            "preset",
+            if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "律动预设=${effect.label}；颜色=${color.label}"
         )
         return saved
     }

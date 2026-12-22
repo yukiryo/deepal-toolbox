@@ -287,12 +287,11 @@ object AmbientRhythmPolicy {
         serviceRunning: Boolean,
         hasNotificationAccess: Boolean = true
     ): String {
-        val styleTitle = state.style.shortTitle
-        val brightLabel = state.brightnessMode.label
-        val colorLabel = state.colorTransitionMode.label
+        val effectLabel = state.effectPreset.label
+        val colorLabel = state.colorPreset.label
         val sourceTag = if (state.audioSourceMode == AmbientAudioSourceMode.CABIN_MIC) " · 车内麦克风" else ""
         val albumNote = when {
-            state.style != AmbientRhythmEngine.Style.ALBUM_COVER -> ""
+            state.colorPreset != AmbientColorPreset.ALBUM_COVER -> ""
             !hasNotificationAccess -> "（需开启通知使用权以读取封面，当前暂用原车基线色）"
             state.lastAlbumColorActive -> " · 封面主色已匹配"
             else -> " · 等待歌曲封面"
@@ -301,7 +300,7 @@ object AmbientRhythmPolicy {
             !hasAudioPermission ->
                 "未允许音频节拍权限：请点击下方按钮授权后开启氛围灯音乐律动。"
             !state.enabled ->
-                "已关闭（当前选择：$styleTitle · $brightLabel · $colorLabel$sourceTag）。开启开关或随开机自动恢复生效。"
+                "已关闭（当前：$effectLabel · $colorLabel$sourceTag）。开启开关或随开机自动恢复生效。"
             state.lastError.isNotBlank() && state.lastOutcome == AmbientRhythmSettings.OUTCOME_ERROR ->
                 state.lastError
             !state.running && !serviceRunning ->
@@ -309,23 +308,23 @@ object AmbientRhythmPolicy {
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_CALL ->
                 "已避让：${state.lastYieldReason.ifBlank { YieldReason.CALL.label }}。"
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_YIELD_QQ ->
-                "已避让：${state.lastYieldReason.ifBlank { YieldReason.QQ_MUSIC.label }}（如需统一接管，可打开下方「接管 QQ 音乐」）。"
+                "已避让：${state.lastYieldReason.ifBlank { YieldReason.QQ_MUSIC.label }}（如需统一接管，可在「高级设置」打开「接管 QQ 音乐」）。"
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_CAR_LIGHT_OFF ->
                 "原车氛围灯已关闭：已自动暂停律动，重新打开原车氛围灯后将自动恢复。"
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_PREVIEW -> {
-                val live = if (state.lastBright > 0) " · 预览 亮${state.lastBright}/色${state.lastColor}" else ""
-                "非车机硬件环境（仅预览状态：$styleTitle · $brightLabel$sourceTag$albumNote$live）。"
+                val live = if (state.lastBright > 0) " · 亮${state.lastBright} / 色${state.lastColor}" else ""
+                "非车机硬件环境（仅预览运行：$effectLabel · $colorLabel$sourceTag$albumNote$live）。"
             }
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_ACTIVE -> {
                 val car = state.lastCarModel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                "真声跟拍中：$styleTitle · $brightLabel · $colorLabel$sourceTag$albumNote（亮${state.lastBright} / 色${state.lastColor}$car）"
+                "真声跟拍中：$effectLabel · $colorLabel$sourceTag$albumNote（亮${state.lastBright} / 色${state.lastColor}$car）"
             }
             state.lastOutcome == AmbientRhythmSettings.OUTCOME_FALLBACK -> {
                 val car = state.lastCarModel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                "柔和兜底中（当前无音源或未抓到波形）：$styleTitle$sourceTag$albumNote · 亮${state.lastBright} / 色${state.lastColor}$car"
+                "柔和兜底中（当前无音源或未抓到波形）：$effectLabel$sourceTag$albumNote · 亮${state.lastBright} / 色${state.lastColor}$car"
             }
             else ->
-                "运行中：$styleTitle · $brightLabel · $colorLabel$sourceTag$albumNote"
+                "运行中：$effectLabel · $colorLabel$sourceTag$albumNote"
         }
     }
 }

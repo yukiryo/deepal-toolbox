@@ -73,4 +73,39 @@ class AmbientAlbumColorExtractorTest {
         assertEquals(10, palette.primaryCarColor) // 紫
         assertNotEquals("纯单色封面应自动提供邻近辅助色", palette.primaryCarColor, palette.accentCarColor)
     }
+
+    @Test
+    fun reverseCarColorLookupAndPreviewPhysicsBehaveWithinBounds() {
+        assertEquals(0f, AmbientAlbumColorExtractor.approximateHueForCarColor(52), 0.1f)
+        assertEquals("红", AmbientAlbumColorExtractor.approximateColorNameForCarColor(52))
+        assertEquals(120f, AmbientAlbumColorExtractor.approximateHueForCarColor(104), 0.1f)
+        assertEquals("青绿", AmbientAlbumColorExtractor.approximateColorNameForCarColor(104))
+        assertEquals("天蓝", AmbientAlbumColorExtractor.approximateColorNameForHue(182f))
+
+        // 验证 4 套预览效果曲线都在合法范围且体感特征区分明显
+        var bassMin = 1f
+        var bassMax = 0f
+        var breathMin = 1f
+        var breathMax = 0f
+        for (i in 0 until 200) {
+            val t = i * 0.04
+            val bBass = AmbientPreviewPhysics.simulatedBrightnessTarget(AmbientEffectPreset.BASS_STROBE, t)
+            val bBreath = AmbientPreviewPhysics.simulatedBrightnessTarget(AmbientEffectPreset.GENTLE_BREATH, t)
+            if (bBass < bassMin) bassMin = bBass
+            if (bBass > bassMax) bassMax = bBass
+            if (bBreath < breathMin) breathMin = bBreath
+            if (bBreath > breathMax) breathMax = bBreath
+        }
+        assertTrue("重低音爆闪预览应有强明暗反差: min=$bassMin max=$bassMax", bassMax - bassMin >= 0.75f)
+        assertTrue("温和呼吸预览应保持 0.44..0.86 平缓区间: min=$breathMin max=$breathMax", breathMin >= 0.44f && breathMax <= 0.86f)
+
+        // 锁定原车色预览色相恒定，跨 0° 角度插值走最短弧
+        assertEquals(
+            AmbientPreviewPhysics.DEFAULT_BASE_HUE_DEG,
+            AmbientPreviewPhysics.simulatedHueTarget(AmbientColorPreset.LOCK_CAR_COLOR, 12.3),
+            0.01f
+        )
+        val wrapped = AmbientPreviewPhysics.lerpHueDeg(350f, 10f, 0.5f)
+        assertTrue("350°→10° 最短弧中点应靠近 0°: $wrapped", wrapped <= 1f || wrapped >= 359f)
+    }
 }

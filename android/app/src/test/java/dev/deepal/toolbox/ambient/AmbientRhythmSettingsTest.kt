@@ -34,4 +34,55 @@ class AmbientRhythmSettingsTest {
         assertEquals(1, AmbientRhythmSettings.normalizeAudioSourceModeId(1))
         assertEquals(2, AmbientRhythmSettings.normalizeAudioSourceModeId(2))
     }
+
+    @Test
+    fun allTwelveSimplifiedPresetsRoundTripLosslesslyThroughLegacyFields() {
+        for (effect in AmbientEffectPreset.entries) {
+            for (color in AmbientColorPreset.entries) {
+                val mapped = AmbientRhythmSettings.mapPresetToLegacy(effect, color)
+                val state = AmbientRhythmState(
+                    styleId = mapped.style.id,
+                    brightnessModeId = mapped.brightnessMode.id,
+                    colorTransitionId = mapped.colorTransitionMode.id
+                )
+                assertEquals("效果预设往返应一致: $effect / $color", effect, state.effectPreset)
+                assertEquals("颜色预设往返应一致: $effect / $color", color, state.colorPreset)
+            }
+        }
+    }
+
+    @Test
+    fun legacyConfigurationsMapSmoothlyToSimplifiedPresets() {
+        val bassOld = AmbientRhythmState(
+            styleId = AmbientRhythmEngine.Style.BASS_PUNCH.id,
+            brightnessModeId = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH.id,
+            colorTransitionId = AmbientRhythmEngine.ColorTransitionMode.VALLEY_SWAP.id
+        )
+        assertEquals(AmbientEffectPreset.BASS_STROBE, bassOld.effectPreset)
+        assertEquals(AmbientColorPreset.SMOOTH_FLOW, bassOld.colorPreset)
+
+        val lockedOld = AmbientRhythmState(
+            styleId = AmbientRhythmEngine.Style.BASE_COLOR_BEAT.id,
+            brightnessModeId = AmbientRhythmEngine.BrightnessMode.SOFT_FOLLOW.id,
+            colorTransitionId = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW.id
+        )
+        assertEquals(AmbientEffectPreset.SOFT_FLOW, lockedOld.effectPreset)
+        assertEquals(AmbientColorPreset.LOCK_CAR_COLOR, lockedOld.colorPreset)
+
+        val steadyOld = AmbientRhythmState(
+            styleId = AmbientRhythmEngine.Style.ANALOGOUS_SWAY.id,
+            brightnessModeId = AmbientRhythmEngine.BrightnessMode.STEADY.id,
+            colorTransitionId = AmbientRhythmEngine.ColorTransitionMode.FIXED_BASE.id
+        )
+        assertEquals(AmbientEffectPreset.GENTLE_BREATH, steadyOld.effectPreset)
+        assertEquals(AmbientColorPreset.LOCK_CAR_COLOR, steadyOld.colorPreset)
+
+        val albumOld = AmbientRhythmState(
+            styleId = AmbientRhythmEngine.Style.ALBUM_COVER.id,
+            brightnessModeId = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH.id,
+            colorTransitionId = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW.id
+        )
+        assertEquals(AmbientEffectPreset.DYNAMIC_BEAT, albumOld.effectPreset)
+        assertEquals(AmbientColorPreset.ALBUM_COVER, albumOld.colorPreset)
+    }
 }

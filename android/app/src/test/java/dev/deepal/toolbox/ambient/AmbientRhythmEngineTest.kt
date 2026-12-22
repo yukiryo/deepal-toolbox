@@ -222,7 +222,7 @@ class AmbientRhythmEngineTest {
     }
 
     @Test
-    fun albumCoverStyleQuickPushesOnTrackSwitchAndFallsBackOnAchromaticCover() {
+    fun albumCoverStyleLocksPrimaryWithoutAccentFlashOrQuickPushAndFallsBackOnAchromatic() {
         val engine = AmbientRhythmEngine()
         var now = 30_000L
         engine.reset(
@@ -234,7 +234,33 @@ class AmbientRhythmEngineTest {
             nowMs = now
         )
 
-        // 切入红色封面（色号 52，距原车 9 跨度 43 ≥ 8）：应触发一次受控快速切色直接落位 52
+        // 切入青绿封面（主色 104，辅助色故意给暖橙 48）：应一步直达主色 104，不触发 quickPushColor（绝不发 NODE_CLOSE）
+        val greenPalette = AmbientAlbumColorExtractor.AlbumColorPalette(
+            primaryCarColor = 104,
+            accentCarColor = 48,
+            primaryHueDeg = 122,
+            accentHueDeg = 30,
+            isAchromatic = false
+        )
+        engine.updateAlbumPalette(greenPalette, now)
+        now += 40L
+        engine.feedFft(buildFft(bassMag = 65, midMag = 45, highMag = 30), now)
+        val switched = engine.nextStep(now)
+        assertTrue("专辑封面模式应标记封面色生效", switched.albumColorApplied)
+        assertEquals("应直接落位青绿主色 104", 104, switched.currentColor)
+        assertTrue("运行态换色绝不能再触发 quickPushColor（防 NODE_CLOSE 锁死亮度）", !switched.quickPushColor)
+
+        // 连续强拍冲击 40 帧：应全程稳锁主色 104，绝不乱闪到辅助色 48（橙色）
+        val heavyBeat = buildFft(bassMag = 120, midMag = 80, highMag = 60)
+        repeat(40) {
+            now += 40L
+            engine.feedFft(heavyBeat, now)
+            val out = engine.nextStep(now)
+            assertEquals("强拍期间必须稳锁封面主色 104，不得跳辅助杂色", 104, out.currentColor)
+            assertTrue("运行态任何帧不得触发 quickPushColor", !out.quickPushColor)
+        }
+
+        // 切歌到红色封面（色号 52）：直接落位 52 且不发 NODE_CLOSE
         val redPalette = AmbientAlbumColorExtractor.AlbumColorPalette(
             primaryCarColor = 52,
             accentCarColor = 48,
@@ -244,13 +270,11 @@ class AmbientRhythmEngineTest {
         )
         engine.updateAlbumPalette(redPalette, now)
         now += 40L
-        engine.feedFft(buildFft(bassMag = 65, midMag = 45, highMag = 30), now)
-        val switched = engine.nextStep(now)
-        assertTrue("专辑封面模式应标记封面色生效", switched.albumColorApplied)
-        assertEquals("应快速切至红色主色 52", 52, switched.currentColor)
-        assertTrue("大跨度切歌跳色应触发受控 quickPushColor", switched.quickPushColor)
+        val afterSwitch = engine.nextStep(now)
+        assertEquals("切歌后应直接切至红色主色 52", 52, afterSwitch.currentColor)
+        assertTrue(!afterSwitch.quickPushColor)
 
-        // 切入黑白封面时应优雅回退原车基线色 9（逐步平滑归位）
+        // 切入黑白封面时应优雅回退原车基线色 9
         val monoPalette = AmbientAlbumColorExtractor.AlbumColorPalette(0, 0, 0, 0, isAchromatic = true)
         engine.updateAlbumPalette(monoPalette, now + 40L)
         now += 80L
