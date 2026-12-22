@@ -409,11 +409,11 @@ internal object C518AmbientClient {
         return true
     }
 
-    fun sendRhythmFrame(bright: Int, colorOrNeg: Int): FrameWriteResult {
-        val first = sendRhythmFrameInternal(bright, colorOrNeg, forceRefresh = false)
+    fun sendRhythmFrame(bright: Int, colorOrNeg: Int, quickPushColor: Boolean = false): FrameWriteResult {
+        val first = sendRhythmFrameInternal(bright, colorOrNeg, quickPushColor = quickPushColor, forceRefresh = false)
         if (first.error != null && first.error.contains("DeadObject")) {
             clearBinderCache()
-            return sendRhythmFrameInternal(bright, colorOrNeg, forceRefresh = true)
+            return sendRhythmFrameInternal(bright, colorOrNeg, quickPushColor = quickPushColor, forceRefresh = true)
         }
         return first
     }
@@ -421,6 +421,7 @@ internal object C518AmbientClient {
     private fun sendRhythmFrameInternal(
         bright: Int,
         colorOrNeg: Int,
+        quickPushColor: Boolean,
         forceRefresh: Boolean
     ): FrameWriteResult {
         val safeBright = bright.coerceIn(5, 100)
@@ -432,10 +433,23 @@ internal object C518AmbientClient {
         return try {
             var okAll = atom != null
             if (atom != null) {
-                okAll = okAll and atomSetValue(atom, PROP_SCENE_MODE, 0, 2)
-                if (colorOrNeg > 0) {
+                if (quickPushColor && colorOrNeg > 0) {
+                    // 受控快速切色：仅在切歌等大跨度色号跳变时短瞬释放并重入节点，让灯珠直接落位目标色
+                    atomSetValue(atom, PROP_NODE_CTRL, 0, NODE_CLOSE)
+                    try {
+                        Thread.sleep(30L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
                     okAll = okAll and atomSetValue(atom, PROP_NODE_CTRL, 0, NODE_OPEN)
                     okAll = okAll and atomSetValue(atom, PROP_RHYTHM_COLOR, 1, colorOrNeg)
+                    okAll = okAll and atomSetValue(atom, PROP_SCENE_MODE, 0, 2)
+                } else {
+                    okAll = okAll and atomSetValue(atom, PROP_SCENE_MODE, 0, 2)
+                    if (colorOrNeg > 0) {
+                        okAll = okAll and atomSetValue(atom, PROP_NODE_CTRL, 0, NODE_OPEN)
+                        okAll = okAll and atomSetValue(atom, PROP_RHYTHM_COLOR, 1, colorOrNeg)
+                    }
                 }
             }
             var propRet = Int.MIN_VALUE

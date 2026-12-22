@@ -8,11 +8,36 @@ import androidx.core.content.ContextCompat
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 
+enum class AmbientAudioSourceMode(
+    val id: Int,
+    val shortLabel: String,
+    val label: String,
+    val description: String
+) {
+    SYSTEM_MIX(
+        1,
+        "系统混音",
+        "系统混音（推荐 · 免打扰）",
+        "直接读取车机播放音频，延迟低且支持开机自动无感恢复"
+    ),
+    CABIN_MIC(
+        2,
+        "车内麦克风",
+        "车内麦克风（抗胎噪降噪）",
+        "通过车内麦克风拾音并内置 100Hz 抗胎噪/风噪滤波，适合不走系统混音的蓝牙或外接音源"
+    );
+
+    companion object {
+        fun fromId(id: Int): AmbientAudioSourceMode = entries.firstOrNull { it.id == id } ?: SYSTEM_MIX
+    }
+}
+
 data class AmbientRhythmState(
     val enabled: Boolean = false,
     val styleId: Int = AmbientRhythmEngine.Style.STOCK_BALANCED.id,
     val brightnessModeId: Int = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH.id,
     val colorTransitionId: Int = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW.id,
+    val audioSourceModeId: Int = AmbientAudioSourceMode.SYSTEM_MIX.id,
     val takeOverQqMusic: Boolean = false,
     val lastOutcome: String = "",
     val lastSignalTag: String = "",
@@ -21,6 +46,7 @@ data class AmbientRhythmState(
     val lastCarModel: String = "",
     val lastBright: Int = 0,
     val lastColor: Int = 0,
+    val lastAlbumColorActive: Boolean = false,
     val lastHeartbeat: Long = 0L
 ) {
     val style: AmbientRhythmEngine.Style
@@ -31,6 +57,9 @@ data class AmbientRhythmState(
 
     val colorTransitionMode: AmbientRhythmEngine.ColorTransitionMode
         get() = AmbientRhythmEngine.ColorTransitionMode.fromId(colorTransitionId)
+
+    val audioSourceMode: AmbientAudioSourceMode
+        get() = AmbientAudioSourceMode.fromId(audioSourceModeId)
 
     val running: Boolean
         get() = enabled && lastHeartbeat > 0L &&
@@ -57,6 +86,7 @@ object AmbientRhythmSettings {
     private const val STYLE_ID = "styleId"
     private const val BRIGHTNESS_MODE_ID = "brightnessModeId"
     private const val COLOR_TRANSITION_ID = "colorTransitionId"
+    private const val AUDIO_SOURCE_MODE_ID = "audioSourceModeId"
     private const val TAKE_OVER_QQ_MUSIC = "takeOverQqMusic"
     private const val LAST_OUTCOME = "lastOutcome"
     private const val LAST_SIGNAL_TAG = "lastSignalTag"
@@ -65,6 +95,7 @@ object AmbientRhythmSettings {
     private const val LAST_CAR_MODEL = "lastCarModel"
     private const val LAST_BRIGHT = "lastBright"
     private const val LAST_COLOR = "lastColor"
+    private const val LAST_ALBUM_COLOR_ACTIVE = "lastAlbumColorActive"
     private const val LAST_HEARTBEAT = "lastHeartbeat"
 
     fun preferences(context: Context): SharedPreferences =
@@ -82,6 +113,8 @@ object AmbientRhythmSettings {
 
     fun normalizeColorTransitionId(id: Int): Int = AmbientRhythmEngine.ColorTransitionMode.fromId(id).id
 
+    fun normalizeAudioSourceModeId(id: Int): Int = AmbientAudioSourceMode.fromId(id).id
+
     fun state(context: Context): AmbientRhythmState {
         val prefs = preferences(context)
         return AmbientRhythmState(
@@ -93,6 +126,9 @@ object AmbientRhythmSettings {
             colorTransitionId = normalizeColorTransitionId(
                 prefs.getInt(COLOR_TRANSITION_ID, AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW.id)
             ),
+            audioSourceModeId = normalizeAudioSourceModeId(
+                prefs.getInt(AUDIO_SOURCE_MODE_ID, AmbientAudioSourceMode.SYSTEM_MIX.id)
+            ),
             takeOverQqMusic = prefs.getBoolean(TAKE_OVER_QQ_MUSIC, false),
             lastOutcome = prefs.getString(LAST_OUTCOME, "").orEmpty(),
             lastSignalTag = prefs.getString(LAST_SIGNAL_TAG, "").orEmpty(),
@@ -101,6 +137,7 @@ object AmbientRhythmSettings {
             lastCarModel = prefs.getString(LAST_CAR_MODEL, "").orEmpty(),
             lastBright = prefs.getInt(LAST_BRIGHT, 0),
             lastColor = prefs.getInt(LAST_COLOR, 0),
+            lastAlbumColorActive = prefs.getBoolean(LAST_ALBUM_COLOR_ACTIVE, false),
             lastHeartbeat = prefs.getLong(LAST_HEARTBEAT, 0L)
         )
     }
@@ -155,6 +192,19 @@ object AmbientRhythmSettings {
         return saved
     }
 
+    fun writeAudioSourceModeId(context: Context, modeId: Int): Boolean {
+        val normalized = normalizeAudioSourceModeId(modeId)
+        val saved = preferences(context).edit().putInt(AUDIO_SOURCE_MODE_ID, normalized).commit()
+        val label = AmbientAudioSourceMode.fromId(normalized).shortLabel
+        ToolboxDiagnostics.event(
+            MODULE,
+            "audio_source",
+            if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE,
+            "采集音源=$label"
+        )
+        return saved
+    }
+
     fun writeTakeOverQqMusic(context: Context, takeOver: Boolean): Boolean {
         val saved = preferences(context).edit().putBoolean(TAKE_OVER_QQ_MUSIC, takeOver).commit()
         ToolboxDiagnostics.event(
@@ -181,7 +231,8 @@ object AmbientRhythmSettings {
         error: String,
         carModel: String,
         bright: Int,
-        color: Int
+        color: Int,
+        albumColorActive: Boolean = false
     ) {
         preferences(context).edit()
             .putString(LAST_OUTCOME, outcome)
@@ -191,6 +242,7 @@ object AmbientRhythmSettings {
             .putString(LAST_CAR_MODEL, carModel.take(32))
             .putInt(LAST_BRIGHT, bright)
             .putInt(LAST_COLOR, color)
+            .putBoolean(LAST_ALBUM_COLOR_ACTIVE, albumColorActive)
             .putLong(LAST_HEARTBEAT, System.currentTimeMillis())
             .apply()
     }
@@ -201,6 +253,7 @@ object AmbientRhythmSettings {
             .putString(LAST_SIGNAL_TAG, "")
             .putString(LAST_YIELD_REASON, "")
             .putString(LAST_ERROR, message.take(240))
+            .putBoolean(LAST_ALBUM_COLOR_ACTIVE, false)
             .putLong(LAST_HEARTBEAT, 0L)
             .apply()
     }

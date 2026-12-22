@@ -7,6 +7,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.hud.HudLyricsSettings
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
 import dev.deepal.toolbox.ui.CardStyle
@@ -63,6 +64,7 @@ class AmbientRhythmPanel(
     private var styleOptionView: ExpandableOptionView? = null
     private var brightnessOptionView: ExpandableOptionView? = null
     private var colorOptionView: ExpandableOptionView? = null
+    private var audioSourceOptionView: ExpandableOptionView? = null
     private var grantPermissionButton: MaterialButton? = null
     private var openSettingsButton: MaterialButton? = null
     private var statusView: MaterialTextView? = null
@@ -80,6 +82,7 @@ class AmbientRhythmPanel(
         styleOptionView?.collapse()
         brightnessOptionView?.collapse()
         colorOptionView?.collapse()
+        audioSourceOptionView?.collapse()
     }
 
     fun dispose() {
@@ -121,6 +124,7 @@ class AmbientRhythmPanel(
             onExpandListener = {
                 brightnessOptionView?.collapse()
                 colorOptionView?.collapse()
+                audioSourceOptionView?.collapse()
                 host.onOptionExpanded()
             }
         }
@@ -141,6 +145,7 @@ class AmbientRhythmPanel(
             onExpandListener = {
                 styleOptionView?.collapse()
                 colorOptionView?.collapse()
+                audioSourceOptionView?.collapse()
                 host.onOptionExpanded()
             }
         }
@@ -161,6 +166,7 @@ class AmbientRhythmPanel(
             onExpandListener = {
                 styleOptionView?.collapse()
                 brightnessOptionView?.collapse()
+                audioSourceOptionView?.collapse()
                 host.onOptionExpanded()
             }
         }
@@ -168,7 +174,29 @@ class AmbientRhythmPanel(
         context.addCardInset(content, colorOptionView!!)
 
         context.addDivider(content, verticalMarginDp = 8)
-        context.addCardInset(content, context.text("播放控制", TextStyles.TitleSmall, TextTone.ACCENT))
+        context.addCardInset(content, context.text("音源与避让", TextStyles.TitleSmall, TextTone.ACCENT))
+
+        val audioSources = AmbientAudioSourceMode.entries
+        audioSourceOptionView = ExpandableOptionView(context).apply {
+            contentDescription = "选择氛围灯音频采集来源"
+            setHeaderText(state.audioSourceMode.label)
+            setItems(
+                audioSources.map { "${it.label} · ${it.description}" },
+                audioSources.indexOf(state.audioSourceMode)
+            ) { which ->
+                val selected = audioSources.getOrNull(which) ?: return@setItems
+                handleAudioSourceSelected(selected)
+            }
+            onExpandListener = {
+                styleOptionView?.collapse()
+                brightnessOptionView?.collapse()
+                colorOptionView?.collapse()
+                host.onOptionExpanded()
+            }
+        }
+        context.addCardInset(content, context.text("采集音源", TextStyles.TitleSmall, TextTone.SECONDARY))
+        context.addCardInset(content, audioSourceOptionView!!)
+
         qqTakeOverToggle = context.materialSwitch("", state.takeOverQqMusic) { value ->
             onToggleQqTakeOver(value)
         }.apply { contentDescription = "切换是否接管车机 QQ 音乐氛围灯" }
@@ -227,9 +255,13 @@ class AmbientRhythmPanel(
         colorOptionView?.setHeaderText(state.colorTransitionMode.label)
         colorOptionView?.setSelectedIndex(AmbientRhythmEngine.ColorTransitionMode.entries.indexOf(state.colorTransitionMode))
 
+        audioSourceOptionView?.setHeaderText(state.audioSourceMode.label)
+        audioSourceOptionView?.setSelectedIndex(AmbientAudioSourceMode.entries.indexOf(state.audioSourceMode))
+
         grantPermissionButton?.setVisibilityAnimated(!hasPerm)
         openSettingsButton?.setVisibilityAnimated(!hasPerm && permissionDeniedOnce)
 
+        val hasNotifAccess = HudLyricsSettings.notificationAccess(appContext)
         val badgeSpec = AmbientRhythmPolicy.badgeFor(
             state = state,
             hasAudioPermission = hasPerm,
@@ -238,8 +270,8 @@ class AmbientRhythmPanel(
         chip?.updateBadge(badgeSpec.label, mapTone(badgeSpec.tone))
 
         val snapshot = PageRefreshSnapshot(
-            trackKey = "${state.styleId}|${state.brightnessModeId}|${state.colorTransitionId}|${state.takeOverQqMusic}",
-            playState = listOf(state.enabled, hasPerm, state.running, AmbientRhythmService.isRunning, state.lastOutcome).joinToString("|"),
+            trackKey = "${state.styleId}|${state.brightnessModeId}|${state.colorTransitionId}|${state.audioSourceModeId}|${state.takeOverQqMusic}",
+            playState = listOf(state.enabled, hasPerm, hasNotifAccess, state.lastAlbumColorActive, state.running, AmbientRhythmService.isRunning, state.lastOutcome).joinToString("|"),
             matchState = listOf(state.lastYieldReason, state.lastError, state.lastCarModel).joinToString("|"),
             textKey = "",
             progress = "${state.lastBright}|${state.lastColor}"
@@ -250,7 +282,8 @@ class AmbientRhythmPanel(
             val nextText = AmbientRhythmPolicy.statusSummary(
                 state = state,
                 hasAudioPermission = hasPerm,
-                serviceRunning = AmbientRhythmService.isRunning
+                serviceRunning = AmbientRhythmService.isRunning,
+                hasNotificationAccess = hasNotifAccess
             )
             statusView?.let {
                 if (decision.animate) {
@@ -348,7 +381,33 @@ class AmbientRhythmPanel(
         if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
             AmbientRhythmService.refreshConfig(appContext)
         }
-        host.showMessage("已切换风格：${style.shortTitle}")
+        val tip = if (style == AmbientRhythmEngine.Style.ALBUM_COVER &&
+            !HudLyricsSettings.notificationAccess(appContext)
+        ) {
+            "已切换为「${style.shortTitle}」：请顺手在上方开启通知使用权以读取歌曲封面。"
+        } else {
+            "已切换风格：${style.shortTitle}"
+        }
+        host.showMessage(tip)
+        refresh()
+    }
+
+    private fun handleAudioSourceSelected(mode: AmbientAudioSourceMode) {
+        if (disposed) return
+        if (!AmbientRhythmSettings.writeAudioSourceModeId(appContext, mode.id)) {
+            host.showError("采集音源没能保存，请重试。")
+            return
+        }
+        if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
+            AmbientRhythmService.refreshConfig(appContext)
+        }
+        host.showMessage(
+            if (mode == AmbientAudioSourceMode.CABIN_MIC) {
+                "已切换采集音源：车内麦克风（已开启 100Hz 抗胎噪降噪；通话与语音交互时自动让麦）"
+            } else {
+                "已切换采集音源：系统混音"
+            }
+        )
         refresh()
     }
 

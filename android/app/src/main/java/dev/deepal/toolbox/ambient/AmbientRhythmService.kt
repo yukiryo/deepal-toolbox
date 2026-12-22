@@ -3,10 +3,19 @@ package dev.deepal.toolbox.ambient
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaMetadata
+import android.media.MediaRecorder
 import android.media.audiofx.Visualizer
+import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
@@ -16,6 +25,7 @@ import dev.deepal.toolbox.background.ServiceNotifications
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudLyricsSettings
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -37,7 +47,19 @@ class AmbientRhythmService : Service() {
 
     private var visualizer: Visualizer? = null
     private var visualizerDegradedLogged = false
+    private var waveformCallbackSeen = false
     private var lastVisualizerRetryMs = 0L
+
+    private var desiredAudioSource = AmbientAudioSourceMode.SYSTEM_MIX
+    private var activeAudioSource = AmbientAudioSourceMode.SYSTEM_MIX
+    private var micFgsFallbackLogged = false
+    @Volatile
+    private var micRunning = false
+    private var micRecord: AudioRecord? = null
+    private var micThread: Thread? = null
+
+    private var lastAlbumTrackSignature = ""
+    private var lastAlbumNoPermissionLogged = false
 
     private var baseline: C518AmbientClient.BaselineSnapshot? = null
     private var carHardwareReady = false
@@ -176,14 +198,14 @@ class AmbientRhythmService : Service() {
             val latch = java.util.concurrent.CountDownLatch(1)
             val posted = handler.post {
                 runCatching { fadeOutAndRestore("服务停止") }
-                runCatching { releaseVisualizer() }
+                runCatching { releaseAudioCapture() }
                 latch.countDown()
             }
             if (posted) {
                 runCatching { latch.await(650L, java.util.concurrent.TimeUnit.MILLISECONDS) }
             }
         } else {
-            runCatching { releaseVisualizer() }
+            runCatching { releaseAudioCapture() }
         }
         AmbientRhythmSettings.markStopped(applicationContext)
         shutdownWorker()
@@ -218,6 +240,12 @@ class AmbientRhythmService : Service() {
         sessionActive = true
         val state = AmbientRhythmSettings.state(applicationContext)
         takeOverQqMusic = state.takeOverQqMusic
+        desiredAudioSource = state.audioSourceMode
+        activeAudioSource = AmbientAudioSourceMode.SYSTEM_MIX
+        micFgsFallbackLogged = false
+        waveformCallbackSeen = false
+        lastAlbumTrackSignature = ""
+        lastAlbumNoPermissionLogged = false
         val snap = C518AmbientClient.readBaseline(applicationContext)
         baseline = snap
         val nowMs = SystemClock.elapsedRealtime()
@@ -230,6 +258,9 @@ class AmbientRhythmService : Service() {
             fallback = true,
             nowMs = nowMs
         )
+        if (state.style == AmbientRhythmEngine.Style.ALBUM_COVER) {
+            pollAlbumCoverPaletteIfNeeded(nowMs, force = true)
+        }
         activeYield = AmbientRhythmPolicy.YieldReason.NONE
         lastYieldCheckMs = 0L
         lastRuntimeWriteMs = 0L
@@ -270,18 +301,31 @@ class AmbientRhythmService : Service() {
     private fun reloadConfigOnWorker() {
         val state = AmbientRhythmSettings.state(applicationContext)
         val nowMs = SystemClock.elapsedRealtime()
+        val prevSource = desiredAudioSource
         takeOverQqMusic = state.takeOverQqMusic
+        desiredAudioSource = state.audioSourceMode
         engine.updateConfig(
             style = state.style,
             brightness = state.brightnessMode,
             colorTransition = state.colorTransitionMode,
             nowMs = nowMs
         )
+        if (state.style == AmbientRhythmEngine.Style.ALBUM_COVER) {
+            pollAlbumCoverPaletteIfNeeded(nowMs, force = true)
+        }
+        if (prevSource != desiredAudioSource &&
+            activeYield == AmbientRhythmPolicy.YieldReason.NONE &&
+            !waitingForCarLightOn
+        ) {
+            micFgsFallbackLogged = false
+            releaseAudioCapture()
+            attachAudioCapture()
+        }
         ToolboxDiagnostics.event(
             MODULE,
             "config_applied",
             DiagnosticResult.SUCCESS,
-            "运行中热更新：风格=${state.style.shortTitle}；亮度=${state.brightnessMode.label}；换色=${state.colorTransitionMode.label}；接管QQ=$takeOverQqMusic"
+            "运行中热更新：风格=${state.style.shortTitle}；亮度=${state.brightnessMode.label}；换色=${state.colorTransitionMode.label}；音源=${desiredAudioSource.shortLabel}；接管QQ=$takeOverQqMusic"
         )
         // 配置变化立即刷一帧反馈
         writeRuntimeThrottled(nowMs, null, activeYield, force = true)
@@ -334,6 +378,9 @@ class AmbientRhythmService : Service() {
             if (nextYield != activeYield) {
                 handleYieldTransition(nextYield, nowMs)
             }
+            if (engine.getStyle() == AmbientRhythmEngine.Style.ALBUM_COVER) {
+                pollAlbumCoverPaletteIfNeeded(nowMs, force = false)
+            }
         }
         if (nowMs - lastCarStatePollMs >= CAR_STATE_POLL_MS) {
             lastCarStatePollMs = nowMs
@@ -352,9 +399,9 @@ class AmbientRhythmService : Service() {
             return
         }
 
-        if (visualizer == null && nowMs - lastVisualizerRetryMs >= VISUALIZER_RETRY_MS) {
+        if (!isAudioCaptureActive() && nowMs - lastVisualizerRetryMs >= VISUALIZER_RETRY_MS) {
             lastVisualizerRetryMs = nowMs
-            attachVisualizer()
+            attachAudioCapture()
         }
 
         val out = engine.nextStep(nowMs)
@@ -362,7 +409,11 @@ class AmbientRhythmService : Service() {
         lastColorSent = out.currentColor
 
         if (lightOpened) {
-            val frameRes = C518AmbientClient.sendRhythmFrame(out.bright, out.colorToSend)
+            val frameRes = C518AmbientClient.sendRhythmFrame(
+                bright = out.bright,
+                colorOrNeg = out.colorToSend,
+                quickPushColor = out.quickPushColor
+            )
             logFrameWriteIfChanged(frameRes)
             if (frameRes.previewOnly) {
                 carHardwareReady = false
@@ -388,7 +439,7 @@ class AmbientRhythmService : Service() {
                 "进入避让：${nextYield.label}"
             )
             fadeOutAndRestore(nextYield.label, steps = 6, intervalMs = 35L)
-            releaseVisualizer()
+            releaseAudioCapture()
             writeRuntimeThrottled(nowMs, null, nextYield, force = true)
         } else if (previous != AmbientRhythmPolicy.YieldReason.NONE) {
             ToolboxDiagnostics.event(MODULE, "resume", DiagnosticResult.SUCCESS, "避让结束，重新开启氛围灯律动")
@@ -446,7 +497,7 @@ class AmbientRhythmService : Service() {
         lightOpened = carHardwareReady
         lastOpenOrReopenMs = SystemClock.elapsedRealtime()
         captureCarAmbientSnapshot("car_state_open_after", phase = phase, forceLog = true, updateBaseline = true)
-        attachVisualizer()
+        attachAudioCapture()
     }
 
     private fun pollCarAmbientState(nowMs: Long) {
@@ -467,7 +518,7 @@ class AmbientRhythmService : Service() {
                 lightOpened = false
                 reopenAttempts = 0
                 reopenExhaustedLogged = false
-                releaseVisualizer()
+                releaseAudioCapture()
                 ToolboxDiagnostics.event(
                     MODULE,
                     "car_light_off",
@@ -556,7 +607,7 @@ class AmbientRhythmService : Service() {
         lastFrameWriteIssue = ""
         lastOpenOrReopenMs = SystemClock.elapsedRealtime()
         captureCarAmbientSnapshot("car_state_open_after", phase = "reopen", forceLog = true, updateBaseline = true)
-        attachVisualizer()
+        attachAudioCapture()
         val errPart = resetRes.error?.let { " error=$it" }.orEmpty()
         ToolboxDiagnostics.event(
             MODULE,
@@ -649,6 +700,168 @@ class AmbientRhythmService : Service() {
         }
     }
 
+    private fun isAudioCaptureActive(): Boolean =
+        visualizer != null || (micRunning && micRecord != null)
+
+    private fun attachAudioCapture() {
+        if (isAudioCaptureActive()) return
+        if (!AmbientRhythmSettings.hasRecordAudioPermission(applicationContext)) return
+        if (desiredAudioSource == AmbientAudioSourceMode.CABIN_MIC) {
+            if (attachCabinMicrophone()) {
+                activeAudioSource = AmbientAudioSourceMode.CABIN_MIC
+                return
+            }
+            // 车内麦克风受 Android 14 后台启动限制或设备占用时，自动无缝回退至系统混音
+        }
+        activeAudioSource = AmbientAudioSourceMode.SYSTEM_MIX
+        attachVisualizer()
+    }
+
+    private fun releaseAudioCapture() {
+        releaseCabinMicrophone()
+        releaseVisualizer()
+    }
+
+    private fun attachCabinMicrophone(): Boolean {
+        val fgsGranted = runCatching {
+            ServiceNotifications.startForegroundSpecialUseOrMic(
+                service = this,
+                notificationId = NOTIFICATION_ID,
+                notification = buildNotification(),
+                withMicrophone = true
+            )
+        }.getOrDefault(false)
+        if (!fgsGranted) {
+            if (!micFgsFallbackLogged) {
+                micFgsFallbackLogged = true
+                ToolboxDiagnostics.event(
+                    MODULE,
+                    "mic_fgs_fallback",
+                    DiagnosticResult.SUCCESS,
+                    "当前处于后台受限状态，暂回退系统混音采集，前台切回即生效"
+                )
+            }
+            return false
+        }
+
+        val sampleRate = MIC_SAMPLE_RATE_HZ
+        val minBufBytes = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBufBytes <= 0) return false
+        val bufferBytes = max(minBufBytes * 2, MIC_CHUNK_SAMPLES * 4)
+
+        val preferredDevice = selectPreferredCabinMicDevice()
+        val candidateSources = intArrayOf(
+            MediaRecorder.AudioSource.UNPROCESSED,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+
+        var created: AudioRecord? = null
+        var chosenSource = -1
+        for (source in candidateSources) {
+            val rec = runCatching {
+                AudioRecord.Builder()
+                    .setAudioSource(source)
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufferBytes)
+                    .build()
+            }.getOrNull() ?: continue
+
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { rec.release() }
+                continue
+            }
+            if (preferredDevice != null) {
+                runCatching { rec.preferredDevice = preferredDevice }
+            }
+            val startedOk = runCatching {
+                rec.startRecording()
+                rec.recordingState == AudioRecord.RECORDSTATE_RECORDING
+            }.getOrDefault(false)
+            if (startedOk) {
+                created = rec
+                chosenSource = source
+                break
+            } else {
+                runCatching { rec.release() }
+            }
+        }
+
+        val record = created ?: run {
+            ToolboxDiagnostics.event(
+                MODULE,
+                "cabin_mic",
+                DiagnosticResult.FAILURE,
+                "车内麦克风打开失败，已自动回退系统混音"
+            )
+            return false
+        }
+
+        micRecord = record
+        micRunning = true
+        val reader = Thread({
+            val buf = ShortArray(MIC_CHUNK_SAMPLES)
+            while (micRunning && !Thread.currentThread().isInterrupted) {
+                val read = runCatching { record.read(buf, 0, buf.size) }.getOrDefault(-1)
+                if (read > 0) {
+                    if (activeYield == AmbientRhythmPolicy.YieldReason.NONE && !waitingForCarLightOn) {
+                        engine.feedPcm(buf, read, sampleRate, applyMicDenoise = true, nowMs = SystemClock.elapsedRealtime())
+                    }
+                } else if (read < 0) {
+                    break
+                }
+            }
+        }, "deepal-ambient-mic")
+        reader.isDaemon = true
+        micThread = reader
+        reader.start()
+
+        ToolboxDiagnostics.event(
+            MODULE,
+            "cabin_mic",
+            DiagnosticResult.SUCCESS,
+            "车内麦克风采集已启动 source=$chosenSource sr=$sampleRate preferred_type=${preferredDevice?.type ?: -1}"
+        )
+        return true
+    }
+
+    private fun selectPreferredCabinMicDevice(): AudioDeviceInfo? = runCatching {
+        val am = applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            ?: inputs.firstOrNull {
+                it.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO &&
+                    it.type != AudioDeviceInfo.TYPE_BLE_HEADSET &&
+                    it.type != AudioDeviceInfo.TYPE_TELEPHONY
+            }
+    }.getOrNull()
+
+    private fun releaseCabinMicrophone() {
+        micRunning = false
+        val rec = micRecord
+        micRecord = null
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+        }
+        val thread = micThread
+        micThread = null
+        if (thread != null && thread !== Thread.currentThread()) {
+            thread.interrupt()
+            runCatching { thread.join(180L) }
+        }
+    }
+
     private fun attachVisualizer() {
         if (visualizer != null) return
         if (!AmbientRhythmSettings.hasRecordAudioPermission(applicationContext)) return
@@ -658,10 +871,24 @@ class AmbientRhythmService : Service() {
             val sizeRange = Visualizer.getCaptureSizeRange()
             val maxSize = if (sizeRange.size >= 2) sizeRange[1] else 1024
             vis.captureSize = min(1024, maxSize)
-            val rate = (Visualizer.getMaxCaptureRate() / 2).coerceIn(8000, 20000)
+            val rate = Visualizer.getMaxCaptureRate().coerceIn(10_000, 20_000)
             vis.setDataCaptureListener(
                 object : Visualizer.OnDataCaptureListener {
-                    override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) = Unit
+                    override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
+                        if (waveform != null && activeYield == AmbientRhythmPolicy.YieldReason.NONE) {
+                            if (!waveformCallbackSeen) {
+                                waveformCallbackSeen = true
+                                ToolboxDiagnostics.event(
+                                    MODULE,
+                                    "visualizer_wave",
+                                    DiagnosticResult.SUCCESS,
+                                    "时域波形回调已激活 sr_mhz=$samplingRate len=${waveform.size}"
+                                )
+                            }
+                            val srHz = if (samplingRate > 1_000_000) samplingRate / 1000 else samplingRate
+                            engine.feedWaveform(waveform, srHz.coerceIn(8_000, 48_000), SystemClock.elapsedRealtime())
+                        }
+                    }
 
                     override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
                         if (fft != null && activeYield == AmbientRhythmPolicy.YieldReason.NONE) {
@@ -670,7 +897,7 @@ class AmbientRhythmService : Service() {
                     }
                 },
                 rate,
-                false,
+                true,
                 true
             )
             vis.enabled = true
@@ -680,9 +907,9 @@ class AmbientRhythmService : Service() {
             visualizer = vis
             if (visualizerDegradedLogged) {
                 visualizerDegradedLogged = false
-                ToolboxDiagnostics.event(MODULE, "visualizer", DiagnosticResult.SUCCESS, "全局混音 Visualizer(0) 重连成功")
+                ToolboxDiagnostics.event(MODULE, "visualizer", DiagnosticResult.SUCCESS, "全局混音 Visualizer(0) 重连成功（FFT+Waveform）")
             } else {
-                ToolboxDiagnostics.event(MODULE, "visualizer", DiagnosticResult.SUCCESS, "全局混音 Visualizer(0) 已挂载")
+                ToolboxDiagnostics.event(MODULE, "visualizer", DiagnosticResult.SUCCESS, "全局混音 Visualizer(0) 已挂载（FFT+Waveform）")
             }
         }.onFailure { error ->
             if (!visualizerDegradedLogged) {
@@ -702,6 +929,103 @@ class AmbientRhythmService : Service() {
         visualizer = null
         runCatching { current.enabled = false }
         runCatching { current.release() }
+    }
+
+    private fun pollAlbumCoverPaletteIfNeeded(nowMs: Long, force: Boolean) {
+        if (!HudLyricsSettings.notificationAccess(applicationContext)) {
+            if (!lastAlbumNoPermissionLogged) {
+                lastAlbumNoPermissionLogged = true
+                ToolboxDiagnostics.event(
+                    MODULE,
+                    "album_color",
+                    DiagnosticResult.SUCCESS,
+                    "未授权通知使用权，专辑封面取色暂回退原车基线色"
+                )
+            }
+            if (lastAlbumTrackSignature.isNotEmpty()) {
+                lastAlbumTrackSignature = ""
+                engine.updateAlbumPalette(null, nowMs)
+            }
+            return
+        }
+        lastAlbumNoPermissionLogged = false
+
+        val controller = findActiveMediaController()
+        if (controller == null) {
+            if (lastAlbumTrackSignature.isNotEmpty()) {
+                lastAlbumTrackSignature = ""
+                engine.updateAlbumPalette(null, nowMs)
+            }
+            return
+        }
+
+        val metadata = runCatching { controller.metadata }.getOrNull()
+        val pkg = runCatching { controller.packageName }.getOrNull().orEmpty()
+        val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+        val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+        val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
+        val directBmp = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        val artUri = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ART_URI)
+            ?: ""
+        val bmpId = if (directBmp != null) "${directBmp.width}x${directBmp.height}@${System.identityHashCode(directBmp)}" else "none"
+        val signature = "$pkg|$title|$artist|$album|$artUri|$bmpId"
+
+        if (!force && signature == lastAlbumTrackSignature) return
+        lastAlbumTrackSignature = signature
+
+        val resolvedBitmap = directBmp ?: loadLocalContentBitmap(artUri)
+        val palette = AmbientAlbumColorExtractor.extractFromBitmap(resolvedBitmap)
+        if (resolvedBitmap != null && resolvedBitmap !== directBmp && !resolvedBitmap.isRecycled) {
+            resolvedBitmap.recycle()
+        }
+        engine.updateAlbumPalette(palette, nowMs)
+        ToolboxDiagnostics.event(
+            MODULE,
+            "album_color",
+            DiagnosticResult.SUCCESS,
+            if (palette != null) {
+                "pkg=${pkg.ifBlank { "unknown" }} ${palette.diagnosticSummary()}"
+            } else {
+                "pkg=${pkg.ifBlank { "unknown" }} cover=none fallback=base_color"
+            }
+        )
+    }
+
+    private fun findActiveMediaController(): MediaController? = runCatching {
+        val manager = applicationContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+            ?: return null
+        val controllers = manager.getActiveSessions(HudLyricsSettings.listenerComponent(applicationContext))
+            .filterNot { it.packageName == applicationContext.packageName }
+        controllers.firstOrNull { c ->
+            val st = runCatching { c.playbackState?.state }.getOrNull()
+            st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING || st == PlaybackState.STATE_CONNECTING
+        } ?: controllers.firstOrNull { c ->
+            runCatching { c.metadata != null }.getOrDefault(false)
+        }
+    }.getOrNull()
+
+    private fun loadLocalContentBitmap(uriString: String): Bitmap? {
+        if (uriString.isBlank()) return null
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "content" && scheme != "file") return null
+        return runCatching {
+            val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            applicationContext.contentResolver.openInputStream(uri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, optsBounds)
+            }
+            val longest = max(optsBounds.outWidth, optsBounds.outHeight)
+            var sampleSize = 1
+            while (longest / sampleSize > 192) {
+                sampleSize *= 2
+            }
+            val optsDecode = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            applicationContext.contentResolver.openInputStream(uri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, optsDecode)
+            }
+        }.getOrNull()
     }
 
     private fun checkYieldNow(): AmbientRhythmPolicy.YieldReason {
@@ -773,7 +1097,8 @@ class AmbientRhythmService : Service() {
             error = "",
             carModel = baseline?.carModelName.orEmpty(),
             bright = stepOutput?.bright ?: lastBrightSent.coerceAtLeast(0),
-            color = stepOutput?.currentColor ?: lastColorSent.coerceAtLeast(0)
+            color = stepOutput?.currentColor ?: lastColorSent.coerceAtLeast(0),
+            albumColorActive = stepOutput?.albumColorApplied ?: engine.isAlbumColorApplied()
         )
     }
 
@@ -788,7 +1113,7 @@ class AmbientRhythmService : Service() {
             tickRunnable?.let(handler::removeCallbacks)
         }
         tickRunnable = null
-        runCatching { releaseVisualizer() }
+        runCatching { releaseAudioCapture() }
         workerThread?.quitSafely()
         workerThread = null
     }
@@ -816,6 +1141,8 @@ class AmbientRhythmService : Service() {
         private const val CAR_STATE_POLL_MS = 1_000L
         private const val VISUALIZER_RETRY_MS = 8_000L
         private const val RUNTIME_WRITE_INTERVAL_MS = 450L
+        private const val MIC_SAMPLE_RATE_HZ = 16_000
+        private const val MIC_CHUNK_SAMPLES = 512
 
         @Volatile
         var isRunning: Boolean = false

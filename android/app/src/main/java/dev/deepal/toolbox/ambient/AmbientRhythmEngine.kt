@@ -1,22 +1,22 @@
 package dev.deepal.toolbox.ambient
 
+import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sign
 import kotlin.math.sin
 
 /**
- * 氛围灯音乐律动核心算法引擎（纯 Kotlin，无 Android 依赖，可独立单测）。
+ * 车机氛围灯音乐律动核心引擎（纯 Kotlin，无 Android 依赖，可独立单测）。
  *
- * 设计要点：
- * 1. 保留全部 6 种相近色风格，杜绝跨色系突兀跳变（任何模式单次色跳 |Δ| ≤ 10）；
- * 2. 「亮度方式」与「换色过渡」彻底解耦：默认「音量随动闪」快起快收响应音量，不被「平滑流光」拖慢；
- * 3. 无音源或暂停连续 1.8s 自动切换柔和呼吸兜底；停止或避让支持 500ms 平滑淡出归位。
+ * 核心能力：
+ * 1. 基于 AmbientAudioAnalyzer 的双路频域+时域分析（25fps / 40ms），融合底鼓瞬态脉冲与自适应对比度；
+ * 2. 亮度模式与换色方式解耦：默认「音量随动闪 + 顺滑流光」兼具快起快落高反差与柔和流光换色；
+ * 3. 支持「7.专辑封面取色」：自动锁死当前歌曲封面主色，强拍时与封面辅助点缀色优雅呼应，
+ *    大跨度切歌色号跳变走受控瞬时切色（带最小冷却保护），无封面/黑白封面平滑回退原车基线色；
+ * 4. 完整保留 1.8s 静音防抖柔和兜底呼吸、500ms 停机淡出归位与相近色环平滑约束。
  */
 class AmbientRhythmEngine {
 
@@ -24,14 +24,15 @@ class AmbientRhythmEngine {
         val id: Int,
         val shortTitle: String,
         val description: String,
-        val baseTickMs: Int
+        val tickMs: Int
     ) {
-        STOCK_BALANCED(1, "1.原厂均衡", "标准音浪跟拍，每 1.2 秒向相近色挪 +4", 100),
-        BASS_PUNCH(2, "2.动感重低音", "偏重低音鼓点触发，踩中强鼓向相近色步进 +8", 60),
-        SOFT_AURORA(3, "3.柔和流光", "柔化音量曲线，每 1.8 秒向相近色挪 +2 极光缓流", 100),
-        ANALOGOUS_SWAY(4, "4.同系邻色", "围绕原车颜色 ±18 相近色带内往复流动", 60),
-        MOOD_FLOW(5, "5.情绪缓流", "随音乐能量与高音明度快慢调节相近色流转", 80),
-        BASE_COLOR_BEAT(6, "6.原色纯拍", "锁定原车颜色不变，纯靠亮度明暗律动", 70);
+        STOCK_BALANCED(1, "1.原厂均衡", "均衡跟拍全频能量，兼顾人声与鼓点，顺滑耐看", 40),
+        BASS_PUNCH(2, "2.重低音炸拍", "聚焦低频底鼓瞬态冲击，鼓点砸满、拍隙利落沉底", 40),
+        MOOD_FLOW(3, "3.柔和流光", "柔和平缓跟随旋律明暗起伏，适合抒情与夜间巡航", 40),
+        ANALOGOUS_SWAY(4, "4.同系邻色", "围绕当前原车氛围灯色在相邻色相轻轻摇曳，不乱变色", 40),
+        BASE_COLOR_BEAT(5, "5.原色纯拍", "锁定你设定的原车颜色不换色，只随音乐节拍改变明暗", 40),
+        DYNAMIC_SPECTRUM(6, "6.动感全频", "高频提亮、底鼓点爆，能量层次分明，适合电音与摇滚", 40),
+        ALBUM_COVER(7, "7.专辑封面取色", "实时提取当前歌曲专辑封面主副色，随切歌同步换色并跟拍律动", 40);
 
         companion object {
             fun fromId(id: Int): Style = entries.firstOrNull { it.id == id } ?: STOCK_BALANCED
@@ -41,14 +42,16 @@ class AmbientRhythmEngine {
     enum class BrightnessMode(
         val id: Int,
         val label: String,
-        val summaryLabel: String,
         val description: String
     ) {
-        VOLUME_FLASH(1, "音量随动闪", "音量随动闪（快起快收 · 默认）", "亮度随实时音量快起快收，明暗反差大"),
-        BEAT_STROBE(2, "重音爆闪", "重音爆闪（极暗底遇重音猛闪）", "平时压暗蓄力，遇强鼓/重音瞬间满亮秒收暗"),
-        SOFT_FOLLOW(3, "柔和跟拍", "柔和跟拍（微呼吸阻尼）", "吸气渐亮、呼气缓落，节奏更柔和舒缓"),
-        SLOW_BREATH(4, "温和慢呼吸", "温和慢呼吸（不闪）", "亮度固定约 4 秒一次轻缓呼吸（45%～85%），不跟音乐闪动"),
-        STEADY(5, "恒定亮度", "恒定亮度（不闪）", "维持原车亮度不忽明忽暗，纯靠相近色流转表现节奏");
+        VOLUME_FLASH(1, "音量随动闪（推荐）", "自适应曲风对比度：鼓点一拍砸满、拍隙利落收暗，抒情段落不发暗"),
+        BEAT_STROBE(2, "重音爆闪", "平常压在极暗底，底鼓重击瞬间爆闪冲顶并迅速回落"),
+        SOFT_FOLLOW(3, "柔和随动", "随音乐起伏在 30%～95% 区间柔滑明暗变化，不刺眼"),
+        SLOW_BREATH(4, "温和慢呼吸（不闪）", "保持 45%～85% 匀速慢呼吸，只换色或微动、绝不急闪"),
+        STEADY(5, "恒定亮度（不闪）", "锁定当前原车亮度，只在颜色上跟随音乐流转");
+
+        val summaryLabel: String
+            get() = "$label · $description"
 
         companion object {
             fun fromId(id: Int): BrightnessMode = entries.firstOrNull { it.id == id } ?: VOLUME_FLASH
@@ -58,12 +61,14 @@ class AmbientRhythmEngine {
     enum class ColorTransitionMode(
         val id: Int,
         val label: String,
-        val summaryLabel: String,
         val description: String
     ) {
-        SMOOTH_FLOW(1, "平滑流光", "平滑流光（逐帧滑移 · 默认）", "相近色逐帧 ≤ 1 格顺滑渐变，不拖慢亮度闪烁"),
-        VALLEY_SWAP(2, "波谷换色", "波谷换色（暗处切相近色）", "换色时短暂暗潜至波谷切换相近色，再立刻回跟亮度"),
-        OFF(0, "关闭", "关闭（直接切相近色）", "不插值，直接切换相近色（单次 |Δ| ≤ 10）");
+        VALLEY_SWAP(0, "波谷暗换", "只在节奏变暗瞬间切相邻色，避免亮灯时突兀变色"),
+        SMOOTH_FLOW(1, "顺滑流光（推荐）", "逐帧以 ±1 微步顺滑滑向目标相邻色，过渡最柔和"),
+        FIXED_BASE(2, "锁定原色", "保持当前原车色号不变，仅让亮度随音乐律动");
+
+        val summaryLabel: String
+            get() = "$label · $description"
 
         companion object {
             fun fromId(id: Int): ColorTransitionMode = entries.firstOrNull { it.id == id } ?: SMOOTH_FLOW
@@ -72,808 +77,622 @@ class AmbientRhythmEngine {
 
     data class StepOutput(
         val bright: Int,
-        val colorToSend: Int,
+        val colorOrNeg: Int,
         val currentColor: Int,
         val modeTag: String,
-        val hasAudioSignal: Boolean,
-        val beatDetected: Boolean,
-        val displayEnergy: Int,
-        val valleySwaps: Int,
-        val lastSwapDelta: Int
-    )
+        val lastSwapDelta: Int = 0,
+        val quickPushColor: Boolean = false,
+        val albumColorApplied: Boolean = false,
+        val estimatedBpm: Int = 0,
+        val recommendedGamma: Float = AmbientAudioAnalyzer.DEFAULT_GAMMA
+    ) {
+        val colorToSend: Int
+            get() = colorOrNeg
+    }
 
-    private var currentStyle = Style.STOCK_BALANCED
-    private var brightnessMode = BrightnessMode.VOLUME_FLASH
-    private var colorMode = ColorTransitionMode.SMOOTH_FLOW
-    private var fallbackEnabled = true
-    private var baseColor = 9
-    private var baseBright = 100
+    private val analyzer = AmbientAudioAnalyzer()
 
-    // 音频状态
-    private var lastSignalAtMs = 0L
-    private var freshNonZeroFft = false
-    private var lastRawEnergy = 0
-    private var lastBassEnergy = 0
-    private var lastHighEnergy = 0
-    private var lastCentroid = 0.5f
-    private var emaRawEnergy = 0f
-    private var onsetDelta = 0f
-    private var origLevel = 4
-    private var origFftPrev = 0f
+    @Volatile
+    private var style: Style = Style.STOCK_BALANCED
 
-    // 闪烁 / 风格包络
-    private var slowFlashPeak = 42f
-    private var agcPeak = 24f
-    private var bassAvg = 12f
-    private var strobeEnv = 8f
-    private var lastStrobeMs = 0L
-    private var bassPunchEnv = 16f
-    private var lastPunchBurstMs = 0L
-    private var lastBassJumpMs = 0L
-    private var auroraBright = 48f
-    private var moodBright = 35f
-    private var baseBeatBright = 30f
+    @Volatile
+    private var brightnessMode: BrightnessMode = BrightnessMode.VOLUME_FLASH
 
-    // 4.同系邻色往复偏移
-    private var swayOffset = 0
-    private var swayDir = 1
+    @Volatile
+    private var colorTransitionMode: ColorTransitionMode = ColorTransitionMode.SMOOTH_FLOW
 
-    private var desiredColor = 9
-    private var lastRawColorStepMs = 0L
-    private var fallbackStartedAtMs = 0L
-    private var forceStyleTransition = false
+    @Volatile
+    private var baseColor: Int = DEFAULT_BASE_COLOR
 
-    // 渲染连续状态
-    private var startBrightF = 20f
-    private var fadeInStartMs = 0L
-    private var renderedBrightF = 20f
-    private var renderedColorF = 9f
-    private var lastSentColor = 9
-    private var valleyState = VALLEY_NORMAL
-    private var pendingSwapColor = 9
-    private var lastValleySwapMs = 0L
-    private var valleyRisingStartedMs = 0L
-    private var valleySwaps = 0
-    private var lastSwapDelta = 0
+    @Volatile
+    private var baseBright: Int = 100
 
-    @Synchronized
+    @Volatile
+    private var lastBright: Int = 45
+
+    @Volatile
+    private var lastColor: Int = DEFAULT_BASE_COLOR
+
+    @Volatile
+    private var targetColor: Int = DEFAULT_BASE_COLOR
+
+    @Volatile
+    private var useFallback: Boolean = false
+
+    @Volatile
+    private var albumPalette: AmbientAlbumColorExtractor.AlbumColorPalette? = null
+
+    private var albumAccentActive: Boolean = false
+    private var lastAlbumAccentToggleMs: Long = 0L
+    private var lastQuickPushMs: Long = 0L
+
+    private var smoothBright: Float = 45f
+    private var flashEnv: Float = 0f
+    private var strobeEnv: Float = 0f
+    private var moodPhase: Float = 0f
+    private var slowBreathPhase: Float = 0f
+    private var sessionStartMs: Long = 0L
+    private var pendingSwap: Boolean = false
+    private var lastSwapTimeMs: Long = 0L
+    private var lastFlowStepMs: Long = 0L
+    private var lastStepMs: Long = 0L
+
+    fun getStyle(): Style = style
+    fun getBrightnessMode(): BrightnessMode = brightnessMode
+    fun getColorTransitionMode(): ColorTransitionMode = colorTransitionMode
+    fun getRecommendedTickMs(): Int = style.tickMs
+    fun getLastBright(): Int = lastBright
+    fun getLastColor(): Int = lastColor
+    fun isUsingFallback(): Boolean = useFallback
+    fun isAlbumColorApplied(): Boolean {
+        val p = albumPalette
+        return style == Style.ALBUM_COVER && p != null && !p.isAchromatic && p.primaryCarColor in 1..COLOR_RING_SIZE
+    }
+
+    fun updateStyle(newStyle: Style) {
+        style = newStyle
+        if (newStyle == Style.BASE_COLOR_BEAT) {
+            targetColor = baseColor
+            pendingSwap = false
+        } else if (newStyle == Style.ALBUM_COVER) {
+            syncAlbumTargetColor(nowMs = lastStepMs)
+        }
+    }
+
+    fun updateBrightnessMode(newMode: BrightnessMode) {
+        brightnessMode = newMode
+    }
+
+    fun updateColorTransitionMode(newMode: ColorTransitionMode) {
+        colorTransitionMode = newMode
+        if (newMode == ColorTransitionMode.FIXED_BASE && style != Style.ALBUM_COVER) {
+            targetColor = baseColor
+            pendingSwap = false
+        }
+    }
+
+    fun updateConfig(
+        style: Style,
+        brightness: BrightnessMode,
+        colorTransition: ColorTransitionMode,
+        nowMs: Long = lastStepMs
+    ) {
+        this.style = style
+        this.brightnessMode = brightness
+        this.colorTransitionMode = colorTransition
+        if (style == Style.BASE_COLOR_BEAT) {
+            targetColor = baseColor
+            pendingSwap = false
+        } else if (style == Style.ALBUM_COVER) {
+            syncAlbumTargetColor(nowMs)
+        } else if (colorTransition == ColorTransitionMode.FIXED_BASE) {
+            targetColor = baseColor
+            pendingSwap = false
+        }
+    }
+
+    fun updateAlbumPalette(palette: AmbientAlbumColorExtractor.AlbumColorPalette?, nowMs: Long = lastStepMs) {
+        val valid = palette?.takeIf { !it.isAchromatic && it.primaryCarColor in 1..COLOR_RING_SIZE }
+        val changed = valid?.primaryCarColor != albumPalette?.primaryCarColor ||
+            valid?.accentCarColor != albumPalette?.accentCarColor
+        albumPalette = valid
+        if (changed) {
+            albumAccentActive = false
+            lastAlbumAccentToggleMs = nowMs
+            if (style == Style.ALBUM_COVER) {
+                syncAlbumTargetColor(nowMs)
+            }
+        }
+    }
+
     fun reset(
         baseColorValue: Int,
         initialBright: Int,
         style: Style,
         brightness: BrightnessMode,
         colorTransition: ColorTransitionMode,
-        fallback: Boolean = true,
-        nowMs: Long
+        fallback: Boolean = false,
+        nowMs: Long = 0L
     ) {
-        baseColor = normalizeColor(if (baseColorValue <= 0) 9 else baseColorValue)
-        baseBright = clamp(if (initialBright <= 0) 100 else initialBright, 10, 100)
-        currentStyle = style
-        brightnessMode = brightness
-        colorMode = colorTransition
-        fallbackEnabled = fallback
-
-        desiredColor = baseColor
-        lastRawColorStepMs = 0L
-        lastSignalAtMs = 0L
-        freshNonZeroFft = false
-        lastRawEnergy = 0
-        lastBassEnergy = 0
-        lastHighEnergy = 0
-        lastCentroid = 0.5f
-        emaRawEnergy = 0f
-        onsetDelta = 0f
-        origLevel = 4
-        origFftPrev = 0f
-
-        slowFlashPeak = 42f
-        agcPeak = 24f
-        bassAvg = 12f
-        strobeEnv = 8f
-        lastStrobeMs = 0L
-        bassPunchEnv = 16f
-        lastPunchBurstMs = 0L
-        lastBassJumpMs = 0L
-        auroraBright = 48f
-        moodBright = 35f
-        baseBeatBright = 30f
-        swayOffset = 0
-        swayDir = 1
-        fallbackStartedAtMs = nowMs
-        forceStyleTransition = false
-
-        startBrightF = clampFloat(baseBright.toFloat(), 5f, 100f)
-        fadeInStartMs = nowMs
-        renderedBrightF = startBrightF
-        renderedColorF = baseColor.toFloat()
-        lastSentColor = baseColor
-        valleyState = VALLEY_NORMAL
-        pendingSwapColor = baseColor
-        lastValleySwapMs = nowMs - 800L
-        valleyRisingStartedMs = 0L
-        valleySwaps = 0
-        lastSwapDelta = 0
-    }
-
-    @Synchronized
-    fun updateConfig(
-        style: Style,
-        brightness: BrightnessMode,
-        colorTransition: ColorTransitionMode,
-        nowMs: Long
-    ) {
-        setStyle(style, nowMs)
-        setBrightnessMode(brightness)
-        setColorTransitionMode(colorTransition, nowMs)
-    }
-
-    @Synchronized
-    fun setStyle(style: Style, nowMs: Long) {
-        if (style == currentStyle) return
-        currentStyle = style
-        lastRawColorStepMs = 0L
-        when (style) {
-            Style.BASE_COLOR_BEAT -> {
-                desiredColor = baseColor
-                forceStyleTransition = (lastSentColor != baseColor)
-            }
-            Style.ANALOGOUS_SWAY -> {
-                val offsetFromBase = shortestColorDelta(baseColor, lastSentColor)
-                if (abs(offsetFromBase) <= ANALOGOUS_BAND_HALF) {
-                    swayOffset = offsetFromBase
-                    desiredColor = normalizeColor(baseColor + swayOffset)
-                    forceStyleTransition = false
-                } else {
-                    swayOffset = if (offsetFromBase > 0) ANALOGOUS_BAND_HALF else -ANALOGOUS_BAND_HALF
-                    swayDir = if (offsetFromBase > 0) -1 else 1
-                    desiredColor = normalizeColor(baseColor + swayOffset)
-                    forceStyleTransition = true
-                }
-            }
-            else -> {
-                desiredColor = lastSentColor
-                forceStyleTransition = false
-            }
+        this.style = style
+        this.brightnessMode = brightness
+        this.colorTransitionMode = colorTransition
+        this.baseColor = normalizeColor(baseColorValue)
+        this.baseBright = clampInt(initialBright, 5, 100)
+        this.lastBright = this.baseBright
+        this.smoothBright = this.baseBright.toFloat()
+        this.lastColor = this.baseColor
+        this.targetColor = this.baseColor
+        this.useFallback = fallback
+        this.analyzer.reset()
+        this.flashEnv = 0f
+        this.strobeEnv = 0f
+        this.moodPhase = 0f
+        this.slowBreathPhase = 0f
+        this.sessionStartMs = nowMs
+        this.pendingSwap = false
+        this.albumAccentActive = false
+        this.lastAlbumAccentToggleMs = nowMs
+        this.lastQuickPushMs = 0L
+        this.lastSwapTimeMs = nowMs
+        this.lastFlowStepMs = nowMs
+        this.lastStepMs = nowMs
+        if (style == Style.ALBUM_COVER) {
+            syncAlbumTargetColor(nowMs)
         }
     }
 
-    @Synchronized
-    fun setBrightnessMode(mode: BrightnessMode) {
-        if (mode == brightnessMode) return
-        brightnessMode = mode
-        if (mode == BrightnessMode.BEAT_STROBE) {
-            strobeEnv = min(renderedBrightF, 12f)
-        }
-        valleyState = VALLEY_NORMAL
-    }
-
-    @Synchronized
-    fun setColorTransitionMode(mode: ColorTransitionMode, nowMs: Long) {
-        if (mode == colorMode) return
-        colorMode = mode
-        valleyState = VALLEY_NORMAL
-        lastValleySwapMs = nowMs - 800L
-        lastRawColorStepMs = 0L
-    }
-
-    @Synchronized
-    fun getRecommendedTickMs(): Int =
-        if (colorMode == ColorTransitionMode.OFF &&
-            (brightnessMode == BrightnessMode.SLOW_BREATH || brightnessMode == BrightnessMode.STEADY)
-        ) {
-            currentStyle.baseTickMs
-        } else {
-            50
-        }
-
-    @Synchronized
     fun feedFft(fft: ByteArray?, nowMs: Long) {
-        if (fft == null || fft.size < 4) return
-        val binCount = fft.size / 2
-        if (binCount < 4) return
-
-        val dc = abs(fft[0].toFloat())
-        var maxMag = dc
-        var sumFull = 0.0
-        var countFull = 0
-        var sumBass = 0.0
-        var countBass = 0
-        var sumHigh = 0.0
-        var countHigh = 0
-        var weightedFreq = 0.0
-        var totalWeight = 0.0
-
-        val maxAnalysisBin = min(binCount - 1, 256)
-        val origEndBin = min(binCount, 512)
-        val magsForOrig = FloatArray(origEndBin)
-        magsForOrig[0] = dc
-        for (k in 1 until origEndBin) {
-            val re = fft[2 * k].toFloat()
-            val im = fft[2 * k + 1].toFloat()
-            val mag = hypot(re.toDouble(), im.toDouble()).toFloat()
-            magsForOrig[k] = mag
-            if (mag > maxMag) maxMag = mag
-        }
-
-        var nonZeroMags = if (dc > 1.0f) 1 else 0
-        for (k in 1..maxAnalysisBin) {
-            val mag = magsForOrig[k]
-            if (mag > 1.2f) nonZeroMags++
-            sumFull += mag
-            countFull++
-            if (k <= 5) {
-                sumBass += mag
-                countBass++
-            } else if (k > 64) {
-                sumHigh += mag
-                countHigh++
-            }
-            if (k <= 192) {
-                val w = (mag * mag).toDouble()
-                weightedFreq += w * (k / 192.0)
-                totalWeight += w
-            }
-        }
-
-        val signal = maxMag >= 2.0f && nonZeroMags >= 2
-        if (signal) {
-            lastSignalAtMs = nowMs
-            freshNonZeroFft = true
-            fallbackStartedAtMs = 0L
-        }
-
-        val fullNorm = if (countFull > 0) clamp(((sumFull / countFull) * 3.8).roundToInt(), 0, 100) else 0
-        val bassNorm = if (countBass > 0) clamp(((sumBass / countBass) * 2.2).roundToInt(), 0, 100) else 0
-        val highNorm = if (countHigh > 0) clamp(((sumHigh / countHigh) * 5.2).roundToInt(), 0, 100) else 0
-
-        val currentEnergy = if (signal) max(fullNorm, bassNorm / 2) else 0
-        onsetDelta = max(0f, currentEnergy - emaRawEnergy)
-        emaRawEnergy = emaRawEnergy * 0.72f + currentEnergy * 0.28f
-
-        lastRawEnergy = currentEnergy
-        lastBassEnergy = if (signal) bassNorm else 0
-        lastHighEnergy = if (signal) highNorm else 0
-        if (totalWeight > 1e-3 && signal) {
-            lastCentroid = clampFloat((weightedFreq / totalWeight).toFloat(), 0f, 1f)
-        }
-
-        if (signal) {
-            val limit = min(256, magsForOrig.size)
-            for (i in 0 until limit) {
-                val cur = magsForOrig[i]
-                val diff = abs(cur - origFftPrev)
-                if (diff > 1f) {
-                    val steps = max(1, (abs(diff - 1f) / 25f).toInt())
-                    origLevel = if (cur > origFftPrev) {
-                        clamp(origLevel + steps, 0, 10)
-                    } else {
-                        clamp(origLevel - steps, 0, 10)
-                    }
-                    origFftPrev = cur
-                    break
-                }
-            }
+        val m = analyzer.feedVisualizerFft(fft, nowMs)
+        if (m.hasSignal) {
+            useFallback = false
         }
     }
 
-    @Synchronized
-    fun consumeFreshAudioFlag(): Boolean {
-        val v = freshNonZeroFft
-        freshNonZeroFft = false
-        return v
+    fun feedWaveform(waveform: ByteArray?, sampleRateHz: Int, nowMs: Long) {
+        val m = analyzer.feedVisualizerWaveform(waveform, sampleRateHz, nowMs)
+        if (m.hasSignal) {
+            useFallback = false
+        }
     }
 
-    @Synchronized
+    fun feedPcm(
+        samples: ShortArray?,
+        count: Int,
+        sampleRateHz: Int,
+        applyMicDenoise: Boolean,
+        nowMs: Long
+    ) {
+        val m = analyzer.feedPcmSamples(samples, count, sampleRateHz, applyMicDenoise, nowMs)
+        if (m.hasSignal) {
+            useFallback = false
+        }
+    }
+
+    /** 计算当前 tick 的输出亮度与色号（默认 40ms 周期 / 25fps）。 */
     fun nextStep(nowMs: Long): StepOutput {
-        val audioActive = lastSignalAtMs > 0L && (nowMs - lastSignalAtMs <= SILENT_DEBOUNCE_MS)
-        val hasSignalRightNow = lastSignalAtMs > 0L && (nowMs - lastSignalAtMs <= 300L)
+        val dtMs = if (lastStepMs > 0L) (nowMs - lastStepMs).coerceIn(16L, 250L) else 40L
+        lastStepMs = nowMs
 
-        val desiredBright: Float
-        var rawColorChanged = false
-        var beatDetected = false
-        val displayEnergy: Int
-        val modeTag: String
+        val m = analyzer.snapshot()
+        val live = !useFallback && m.lastSignalAtMs > 0L && (nowMs - m.lastSignalAtMs) <= SIGNAL_TIMEOUT_MS
+        if (!live && m.lastSignalAtMs > 0L && (nowMs - m.lastSignalAtMs) > SIGNAL_TIMEOUT_MS) {
+            useFallback = true
+        }
+        val signalFresh = live && (nowMs - m.lastSignalAtMs) <= FRESH_AUDIO_WINDOW_MS
 
-        if (!audioActive) {
-            if (!fallbackEnabled) {
-                modeTag = "静音待机"
-                desiredBright = if (brightnessMode == BrightnessMode.STEADY) baseBright.toFloat() else 15f
-                displayEnergy = 0
-                if (currentStyle == Style.BASE_COLOR_BEAT && desiredColor != baseColor) {
-                    desiredColor = baseColor
-                    rawColorChanged = true
-                }
-                renderedBrightF = desiredBright
-            } else {
-                modeTag = "柔和兜底"
-                if (fallbackStartedAtMs == 0L) fallbackStartedAtMs = nowMs
-                if (brightnessMode == BrightnessMode.STEADY) {
-                    desiredBright = baseBright.toFloat()
-                    displayEnergy = 0
-                } else {
-                    val phase = ((nowMs - fallbackStartedAtMs) % 3200L) / 3200.0
-                    val wave = 0.5 - 0.5 * cos(2.0 * Math.PI * phase)
-                    desiredBright = clampFloat((28.0 + wave * 57.0).toFloat(), 28f, 85f)
-                    displayEnergy = (wave * 100.0).roundToInt()
-                }
-                rawColorChanged = updateFallbackDesiredColor(nowMs)
-                val diff = desiredBright - renderedBrightF
-                renderedBrightF = clampFloat(renderedBrightF + diff * 0.25f, 5f, 100f)
-            }
+        var b = computeBrightness(live, signalFresh, m, dtMs)
+        val elapsedSinceStartMs = nowMs - sessionStartMs
+        if (elapsedSinceStartMs in 0L until FADE_IN_DURATION_MS && brightnessMode != BrightnessMode.STEADY) {
+            val ratio = elapsedSinceStartMs / FADE_IN_DURATION_MS.toFloat()
+            b = (baseBright * (1f - ratio) + b * ratio).roundToInt()
+        }
+        b = clampInt(b, 5, 100)
+
+        var colorOrNeg = -1
+        var swapDelta = 0
+        var quickPush = false
+        val albumApplied = isAlbumColorApplied()
+
+        if (style == Style.ALBUM_COVER && albumApplied) {
+            val res = stepAlbumCoverColor(live, m, b, nowMs)
+            colorOrNeg = res.colorOrNeg
+            swapDelta = res.swapDelta
+            quickPush = res.quickPush
         } else {
-            modeTag = "真声跟拍"
-            val raw = max(lastRawEnergy.toFloat(), 0f)
-            val effectiveRaw = if (hasSignalRightNow) raw else raw * 0.15f
+            val allowColorChange = style != Style.BASE_COLOR_BEAT &&
+                style != Style.ALBUM_COVER &&
+                colorTransitionMode != ColorTransitionMode.FIXED_BASE
 
-            if (hasSignalRightNow) {
-                agcPeak = if (raw >= agcPeak) raw else max(18f, agcPeak * 0.985f)
-                slowFlashPeak = if (raw >= slowFlashPeak) raw else max(42f, slowFlashPeak * 0.996f)
-                bassAvg = bassAvg * 0.88f + lastBassEnergy * 0.12f
+            if (!allowColorChange) {
+                if (lastColor != baseColor) {
+                    val step = stepOneToward(lastColor, baseColor)
+                    swapDelta = shortestColorDelta(lastColor, step)
+                    lastColor = step
+                    colorOrNeg = step
+                }
+                targetColor = baseColor
+                pendingSwap = false
+            } else {
+                val effectiveLevel = if (live) m.level else 0f
+                val needNewTarget = if (live) {
+                    val trigger = when (style) {
+                        Style.BASS_PUNCH -> m.beatDetected || m.punch >= 0.48f || m.bassEnergy > 38
+                        Style.DYNAMIC_SPECTRUM -> m.beatDetected || m.onsetDelta > 10f || m.highEnergy > 38 || effectiveLevel > 0.65f
+                        else -> m.beatDetected || m.onsetDelta > 12f || m.bassEnergy > 42 || effectiveLevel > 0.68f
+                    }
+                    trigger && (nowMs - lastSwapTimeMs) >= swapCooldownMs()
+                } else {
+                    (nowMs - lastSwapTimeMs) >= FALLBACK_SWAP_MS
+                }
+
+                if (needNewTarget) {
+                    targetColor = pickNextAnalogousTarget(live, m)
+                    lastSwapTimeMs = nowMs
+                    pendingSwap = (targetColor != lastColor)
+                }
+
+                if (colorTransitionMode == ColorTransitionMode.SMOOTH_FLOW) {
+                    if (lastColor != targetColor && (nowMs - lastFlowStepMs) >= flowStepIntervalMs()) {
+                        val step = stepOneToward(lastColor, targetColor)
+                        swapDelta = shortestColorDelta(lastColor, step)
+                        lastColor = step
+                        colorOrNeg = step
+                        lastFlowStepMs = nowMs
+                        if (lastColor == targetColor) pendingSwap = false
+                    }
+                } else if (pendingSwap && targetColor != lastColor) {
+                    // 波谷暗换：亮暗下探或超时保护时在相邻色范围内切换（≤ MAX_ANALOGOUS_STEP）
+                    val inValley = b <= 40 || (nowMs - lastSwapTimeMs) > 900L || brightnessMode == BrightnessMode.STEADY
+                    if (inValley) {
+                        swapDelta = shortestColorDelta(lastColor, targetColor)
+                        lastColor = targetColor
+                        colorOrNeg = lastColor
+                        pendingSwap = false
+                    }
+                }
             }
-
-            val normFull = clampFloat((effectiveRaw / max(18f, agcPeak)) * 100f, 0f, 100f)
-            val bassNorm = clampFloat((lastBassEnergy / max(20f, bassAvg * 1.4f)) * 75f, 0f, 100f)
-            beatDetected = hasSignalRightNow &&
-                (lastBassEnergy > bassAvg * 1.38f + 10f) &&
-                (lastBassEnergy > 25)
-
-            val flashVolRatio = clampFloat(effectiveRaw / max(42f, slowFlashPeak), 0f, 1f)
-            val flashBassRatio = clampFloat(lastBassEnergy / max(36f, slowFlashPeak * 0.92f), 0f, 1f)
-            displayEnergy = max(lastRawEnergy, normFull.roundToInt())
-
-            // 1) 更新各风格目标颜色（含对不闪模式的动态调速）
-            rawColorChanged = updateActiveDesiredColor(
-                nowMs = nowMs,
-                normFull = normFull,
-                volRatio = flashVolRatio,
-                beatDetected = beatDetected
-            )
-
-            // 2) 计算与更新当前选择的「亮度方式」（完全独立于平滑流光）
-            updateActiveBrightness(
-                nowMs = nowMs,
-                hasSignalRightNow = hasSignalRightNow,
-                effectiveRaw = effectiveRaw,
-                normFull = normFull,
-                bassNorm = bassNorm,
-                volRatio = flashVolRatio,
-                bassRatio = flashBassRatio,
-                beatDetected = beatDetected
-            )
         }
 
-        // 3) 独立换色处理器（平滑流光绝对不再拖慢亮度；波谷换色只在需要切色时短暂压暗）
-        val sendColor = applyColorTransition(nowMs, rawColorChanged)
+        // 在渲染帧结束后再对瞬态脉冲做衰减，确保当前帧能完整享受到新到的底鼓冲击
+        analyzer.decayTransient(dtMs)
 
+        lastBright = b
         return StepOutput(
-            bright = clamp(renderedBrightF.roundToInt(), 5, 100),
-            colorToSend = sendColor,
-            currentColor = lastSentColor,
-            modeTag = modeTag,
-            hasAudioSignal = hasSignalRightNow,
-            beatDetected = beatDetected,
-            displayEnergy = displayEnergy,
-            valleySwaps = valleySwaps,
-            lastSwapDelta = lastSwapDelta
+            bright = b,
+            colorOrNeg = colorOrNeg,
+            currentColor = lastColor,
+            modeTag = if (live) "真声跟拍" else "柔和兜底",
+            lastSwapDelta = swapDelta,
+            quickPushColor = quickPush,
+            albumColorApplied = albumApplied,
+            estimatedBpm = m.estimatedBpm,
+            recommendedGamma = m.recommendedGamma
         )
     }
 
-    private fun updateActiveDesiredColor(
-        nowMs: Long,
-        normFull: Float,
-        volRatio: Float,
-        beatDetected: Boolean
-    ): Boolean {
-        val nonFlashMode = brightnessMode == BrightnessMode.SLOW_BREATH || brightnessMode == BrightnessMode.STEADY
-        return when (currentStyle) {
-            Style.STOCK_BALANCED -> {
-                val interval = if (nonFlashMode) {
-                    if (volRatio >= 0.55f) 750L else 1450L
-                } else {
-                    1200L
-                }
-                if (lastRawColorStepMs == 0L || nowMs - lastRawColorStepMs >= interval) {
-                    desiredColor = advanceColor(desiredColor, if (lastRawColorStepMs == 0L) 0 else 4)
-                    lastRawColorStepMs = nowMs
-                    true
-                } else {
-                    false
-                }
-            }
-            Style.BASS_PUNCH -> {
-                if (beatDetected && (nowMs - lastBassJumpMs >= 450L)) {
-                    desiredColor = advanceColor(desiredColor, 8)
-                    lastBassJumpMs = nowMs
-                    lastRawColorStepMs = nowMs
-                    true
-                } else if (lastRawColorStepMs == 0L || nowMs - lastRawColorStepMs >= 2000L) {
-                    desiredColor = advanceColor(desiredColor, if (lastRawColorStepMs == 0L) 0 else 3)
-                    lastRawColorStepMs = nowMs
-                    true
-                } else {
-                    false
-                }
-            }
-            Style.SOFT_AURORA -> {
-                val interval = if (nonFlashMode) {
-                    if (volRatio >= 0.50f) 950L else 1900L
-                } else {
-                    1800L
-                }
-                if (lastRawColorStepMs == 0L || nowMs - lastRawColorStepMs >= interval) {
-                    desiredColor = advanceColor(desiredColor, if (lastRawColorStepMs == 0L) 0 else 2)
-                    lastRawColorStepMs = nowMs
-                    true
-                } else {
-                    false
-                }
-            }
-            Style.ANALOGOUS_SWAY -> {
-                val stepInterval = if (normFull >= 68f || volRatio >= 0.60f) 450L else 650L
-                if (lastRawColorStepMs == 0L || nowMs - lastRawColorStepMs >= stepInterval) {
-                    if (lastRawColorStepMs != 0L) stepSwayColor(3)
-                    else desiredColor = normalizeColor(baseColor + swayOffset)
-                    lastRawColorStepMs = nowMs
-                    true
-                } else {
-                    false
-                }
-            }
-            Style.MOOD_FLOW -> {
-                val highMood = normFull >= 60f || lastHighEnergy >= 45 || lastCentroid >= 0.58f
-                val interval = if (highMood) 700L else 1200L
-                val delta = if (highMood) 6 else 3
-                if (lastRawColorStepMs == 0L || nowMs - lastRawColorStepMs >= interval) {
-                    desiredColor = advanceColor(desiredColor, if (lastRawColorStepMs == 0L) 0 else delta)
-                    lastRawColorStepMs = nowMs
-                    true
-                } else {
-                    false
-                }
-            }
-            Style.BASE_COLOR_BEAT -> {
-                desiredColor = baseColor
-                if (lastRawColorStepMs == 0L || nowMs - lastRawColorStepMs >= 1200L) {
-                    lastRawColorStepMs = nowMs
-                    true
-                } else {
-                    false
-                }
-            }
-        }
-    }
-
-    private fun updateActiveBrightness(
-        nowMs: Long,
-        hasSignalRightNow: Boolean,
-        effectiveRaw: Float,
-        normFull: Float,
-        bassNorm: Float,
-        volRatio: Float,
-        bassRatio: Float,
-        beatDetected: Boolean
-    ) {
-        when (brightnessMode) {
-            BrightnessMode.VOLUME_FLASH -> {
-                val composite = when (currentStyle) {
-                    Style.BASS_PUNCH -> clampFloat(0.65f * bassRatio + 0.35f * volRatio, 0f, 1f)
-                    Style.BASE_COLOR_BEAT -> clampFloat(0.60f * bassRatio + 0.40f * volRatio, 0f, 1f)
-                    else -> volRatio
-                }
-                val shaped = composite.toDouble().pow(1.45).toFloat()
-                val rawTarget = when (currentStyle) {
-                    Style.SOFT_AURORA -> 10f + shaped * 80f
-                    else -> 5f + shaped * 95f
-                }
-                val target = applyFadeInEnvelope(rawTarget, nowMs)
-                val coef = if (target > renderedBrightF) 0.88f else 0.48f
-                renderedBrightF = clampFloat(renderedBrightF + (target - renderedBrightF) * coef, 5f, 100f)
-            }
-            BrightnessMode.BEAT_STROBE -> {
-                val onsetTrigger = hasSignalRightNow && onsetDelta >= 14f && effectiveRaw >= 22f
-                val floor = clampFloat(5f + volRatio * 7f, 5f, 12f)
-                if ((beatDetected || onsetTrigger) && (nowMs - lastStrobeMs >= 120L)) {
-                    strobeEnv = clampFloat(95f + effectiveRaw * 0.05f, 95f, 100f)
-                    lastStrobeMs = nowMs
-                } else {
-                    strobeEnv = max(floor, strobeEnv * 0.52f)
-                }
-                renderedBrightF = clampFloat(applyFadeInEnvelope(strobeEnv, nowMs), 5f, 100f)
-            }
-            BrightnessMode.SOFT_FOLLOW -> {
-                val styleTarget = computeLegacySoftStyleBright(normFull, bassNorm, beatDetected, nowMs)
-                val breathWave = (4.0 * sin(2.0 * Math.PI * ((nowMs % 3600L) / 3600.0))).toFloat()
-                val target = clampFloat(applyFadeInEnvelope(styleTarget, nowMs) + breathWave, 5f, 100f)
-                val diff = target - renderedBrightF
-                val step = if (diff > 0f) {
-                    min(10f, max(min(diff, 0.5f), diff * 0.34f))
-                } else {
-                    max(-4.5f, min(max(diff, -0.35f), diff * 0.14f))
-                }
-                renderedBrightF = clampFloat(renderedBrightF + step, 5f, 100f)
-            }
-            BrightnessMode.SLOW_BREATH -> {
-                val phase = (nowMs % 4000L) / 4000.0
-                val wave = 0.5 - 0.5 * cos(2.0 * Math.PI * phase)
-                val target = clampFloat((45.0 + wave * 40.0).toFloat(), 45f, 85f)
-                renderedBrightF = clampFloat(renderedBrightF + (target - renderedBrightF) * 0.25f, 5f, 100f)
-            }
-            BrightnessMode.STEADY -> {
-                renderedBrightF = baseBright.toFloat()
-            }
-        }
-    }
-
-    private fun computeLegacySoftStyleBright(
-        normFull: Float,
-        bassNorm: Float,
-        beatDetected: Boolean,
-        nowMs: Long
-    ): Float = when (currentStyle) {
-        Style.STOCK_BALANCED -> clampFloat(max(10, origLevel * 10).toFloat(), 10f, 100f)
-        Style.BASS_PUNCH -> {
-            val floor = 12f + (lastBassEnergy * 0.16f)
-            if (beatDetected && (nowMs - lastPunchBurstMs >= 150L)) {
-                bassPunchEnv = min(100f, 94f + max(0f, (lastBassEnergy - 25f) / 12f))
-                lastPunchBurstMs = nowMs
-            } else {
-                bassPunchEnv = max(floor, bassPunchEnv * 0.72f)
-            }
-            clampFloat(bassPunchEnv, 12f, 100f)
-        }
-        Style.SOFT_AURORA -> {
-            val target = 32f + normFull * 0.56f
-            val coef = if (target > auroraBright) 0.22f else 0.10f
-            auroraBright += (target - auroraBright) * coef
-            clampFloat(auroraBright, 32f, 88f)
-        }
-        Style.ANALOGOUS_SWAY -> clampFloat(10f + normFull * 0.90f, 10f, 100f)
-        Style.MOOD_FLOW -> {
-            val target = 15f + normFull * 0.85f
-            moodBright += (target - moodBright) * 0.45f
-            clampFloat(moodBright, 15f, 100f)
-        }
-        Style.BASE_COLOR_BEAT -> {
-            val composite = 0.6f * bassNorm + 0.4f * normFull
-            val target = 10f + composite * 0.90f
-            val coef = if (target > baseBeatBright) 0.70f else 0.45f
-            baseBeatBright += (target - baseBeatBright) * coef
-            clampFloat(baseBeatBright, 10f, 100f)
-        }
-    }
-
-    private fun applyColorTransition(nowMs: Long, rawColorChanged: Boolean): Int {
-        var sendColor = -1
-        when (colorMode) {
-            ColorTransitionMode.OFF -> {
-                forceStyleTransition = false
-                val rawDelta = shortestColorDelta(lastSentColor, desiredColor)
-                if (rawDelta != 0 && (rawColorChanged || abs(rawDelta) > 0)) {
-                    val clampedDelta = clamp(rawDelta, -MAX_ANALOGOUS_STEP, MAX_ANALOGOUS_STEP)
-                    val nextC = advanceColor(lastSentColor, clampedDelta)
-                    lastSwapDelta = clampedDelta
-                    lastSentColor = nextC
-                    renderedColorF = nextC.toFloat()
-                    sendColor = nextC
-                }
-            }
-            ColorTransitionMode.SMOOTH_FLOW -> {
-                forceStyleTransition = false
-                val cDelta = shortestColorDeltaFloat(renderedColorF, desiredColor.toFloat())
-                if (abs(cDelta) >= 0.35f) {
-                    var stepMag = clampFloat(abs(cDelta) * 0.10f, 0.35f, 1.0f)
-                    if (stepMag > abs(cDelta)) stepMag = abs(cDelta)
-                    renderedColorF = normalizeColorFloat(renderedColorF + sign(cDelta) * stepMag)
-                }
-                val intColor = normalizeColor(renderedColorF.roundToInt())
-                if (intColor != lastSentColor) {
-                    lastSwapDelta = shortestColorDelta(lastSentColor, intColor)
-                    lastSentColor = intColor
-                    sendColor = intColor
-                }
-            }
-            ColorTransitionMode.VALLEY_SWAP -> {
-                val colorDist = abs(shortestColorDelta(lastSentColor, desiredColor))
-                val allowDip = brightnessMode != BrightnessMode.STEADY
-                if (!allowDip) {
-                    forceStyleTransition = false
-                    if (colorDist >= 3 && (nowMs - lastValleySwapMs >= VALLEY_COOLDOWN_MS)) {
-                        val rawDelta = shortestColorDelta(lastSentColor, desiredColor)
-                        val clampedDelta = clamp(rawDelta, -MAX_ANALOGOUS_STEP, MAX_ANALOGOUS_STEP)
-                        val swapTo = advanceColor(lastSentColor, clampedDelta)
-                        renderedColorF = swapTo.toFloat()
-                        lastSwapDelta = clampedDelta
-                        lastSentColor = swapTo
-                        sendColor = swapTo
-                        valleySwaps++
-                        lastValleySwapMs = nowMs
-                    }
-                    return sendColor
-                }
-                when (valleyState) {
-                    VALLEY_NORMAL -> {
-                        if (colorDist >= 3 && (forceStyleTransition || (nowMs - lastValleySwapMs >= VALLEY_COOLDOWN_MS))) {
-                            valleyState = VALLEY_DIPPING
-                            pendingSwapColor = desiredColor
-                            forceStyleTransition = false
-                        } else {
-                            forceStyleTransition = false
-                        }
-                    }
-                    VALLEY_DIPPING -> {
-                        pendingSwapColor = if (currentStyle == Style.BASE_COLOR_BEAT) baseColor else desiredColor
-                        if (shortestColorDelta(lastSentColor, pendingSwapColor) == 0 && !forceStyleTransition) {
-                            valleyState = VALLEY_NORMAL
-                        } else {
-                            renderedBrightF = max(12f, renderedBrightF - 7.5f)
-                            if (renderedBrightF <= 15f) {
-                                val rawDelta = shortestColorDelta(lastSentColor, pendingSwapColor)
-                                val clampedDelta = clamp(rawDelta, -MAX_ANALOGOUS_STEP, MAX_ANALOGOUS_STEP)
-                                val swapTo = advanceColor(lastSentColor, clampedDelta)
-                                renderedColorF = swapTo.toFloat()
-                                lastSwapDelta = clampedDelta
-                                lastSentColor = swapTo
-                                sendColor = swapTo
-                                valleySwaps++
-                                lastValleySwapMs = nowMs
-                                valleyRisingStartedMs = nowMs
-                                valleyState = VALLEY_RISING
-                            }
-                        }
-                    }
-                    else -> { // VALLEY_RISING
-                        if (nowMs - valleyRisingStartedMs >= VALLEY_RISING_MAX_MS || renderedBrightF >= 30f) {
-                            valleyState = VALLEY_NORMAL
-                        }
-                    }
-                }
-            }
-        }
-        return sendColor
-    }
-
-    @Synchronized
+    /** 停止时执行柔和淡出归位（约 10 步 = 500ms），逐步回到用户原车亮度和原车色号。 */
     fun computeFadeOutStep(
         stepIndex: Int,
         totalSteps: Int,
         targetBaseBright: Int,
         targetBaseColor: Int
     ): StepOutput {
-        val safeBaseColor = normalizeColor(if (targetBaseColor <= 0) baseColor else targetBaseColor)
-        val safeBaseBright = clamp(if (targetBaseBright <= 0) 100 else targetBaseBright, 5, 100)
-        val t = clampFloat((stepIndex + 1f) / max(1, totalSteps), 0f, 1f)
-        var sendColor = -1
-
-        if (colorMode == ColorTransitionMode.VALLEY_SWAP && brightnessMode != BrightnessMode.STEADY) {
-            val dist = abs(shortestColorDelta(lastSentColor, safeBaseColor))
-            if (dist >= 3 && t < 0.55f) {
-                renderedBrightF = max(12f, renderedBrightF + (12f - renderedBrightF) * 0.45f)
-            } else {
-                if (lastSentColor != safeBaseColor) {
-                    lastSwapDelta = shortestColorDelta(lastSentColor, safeBaseColor)
-                    lastSentColor = safeBaseColor
-                    renderedColorF = safeBaseColor.toFloat()
-                    sendColor = safeBaseColor
-                }
-                val phase = max(0f, (t - 0.45f) / 0.55f)
-                renderedBrightF += (safeBaseBright - renderedBrightF) * clampFloat(phase, 0.2f, 1f)
-            }
-        } else {
-            val cDelta = shortestColorDeltaFloat(renderedColorF, safeBaseColor.toFloat())
-            if (abs(cDelta) > 0.2f) {
-                val step = cDelta * clampFloat(0.25f + t * 0.75f, 0.25f, 1f)
-                renderedColorF = normalizeColorFloat(renderedColorF + step)
-            }
-            if (t >= 0.99f) renderedColorF = safeBaseColor.toFloat()
-            val intColor = normalizeColor(renderedColorF.roundToInt())
-            if (intColor != lastSentColor) {
-                lastSwapDelta = shortestColorDelta(lastSentColor, intColor)
-                lastSentColor = intColor
-                sendColor = intColor
-            }
-            renderedBrightF += (safeBaseBright - renderedBrightF) * clampFloat(0.20f + t * 0.80f, 0.2f, 1f)
-        }
-
+        val ratio = clampFloat((stepIndex + 1f) / max(1, totalSteps).toFloat(), 0f, 1f)
+        val tb = clampInt(targetBaseBright, 5, 100)
+        val tc = normalizeColor(targetBaseColor)
+        val b = clampInt((lastBright + (tb - lastBright) * ratio).roundToInt(), 5, 100)
+        val c = if (stepIndex + 1 >= totalSteps) tc else stepOneToward(lastColor, tc)
+        val delta = shortestColorDelta(lastColor, c)
+        lastBright = b
+        lastColor = c
         return StepOutput(
-            bright = clamp(renderedBrightF.roundToInt(), 5, 100),
-            colorToSend = sendColor,
-            currentColor = lastSentColor,
+            bright = b,
+            colorOrNeg = c,
+            currentColor = c,
             modeTag = "淡出归位",
-            hasAudioSignal = false,
-            beatDetected = false,
-            displayEnergy = 0,
-            valleySwaps = valleySwaps,
-            lastSwapDelta = lastSwapDelta
+            lastSwapDelta = delta,
+            quickPushColor = false,
+            albumColorApplied = false
         )
     }
 
-    private fun stepSwayColor(stepMag: Int) {
-        swayOffset += swayDir * stepMag
-        if (swayOffset >= ANALOGOUS_BAND_HALF) {
-            swayOffset = ANALOGOUS_BAND_HALF
-            swayDir = -1
-        } else if (swayOffset <= -ANALOGOUS_BAND_HALF) {
-            swayOffset = -ANALOGOUS_BAND_HALF
-            swayDir = 1
+    private data class AlbumStepResult(
+        val colorOrNeg: Int,
+        val swapDelta: Int,
+        val quickPush: Boolean
+    )
+
+    private fun syncAlbumTargetColor(nowMs: Long) {
+        val p = albumPalette
+        targetColor = if (p != null && !p.isAchromatic && p.primaryCarColor in 1..COLOR_RING_SIZE) {
+            if (albumAccentActive && p.accentCarColor in 1..COLOR_RING_SIZE) p.accentCarColor else p.primaryCarColor
+        } else {
+            baseColor
         }
-        desiredColor = normalizeColor(baseColor + swayOffset)
+        pendingSwap = targetColor != lastColor
+        lastAlbumAccentToggleMs = nowMs
     }
 
-    private fun applyFadeInEnvelope(rawTargetBright: Float, nowMs: Long): Float {
-        if (fadeInStartMs <= 0L) return rawTargetBright
-        val elapsed = nowMs - fadeInStartMs
-        if (elapsed >= FADE_IN_DURATION_MS) return rawTargetBright
-        val t = clampFloat(elapsed / FADE_IN_DURATION_MS.toFloat(), 0f, 1f)
-        val easeOut = 1f - (1f - t) * (1f - t)
-        return startBrightF + (rawTargetBright - startBrightF) * easeOut
+    private fun stepAlbumCoverColor(
+        live: Boolean,
+        m: AmbientAudioAnalyzer.FrameMetrics,
+        bright: Int,
+        nowMs: Long
+    ): AlbumStepResult {
+        val p = albumPalette ?: return AlbumStepResult(-1, 0, false)
+        val primary = normalizeColor(p.primaryCarColor)
+        val accent = normalizeColor(p.accentCarColor)
+
+        // 切歌后先快速直达封面主色；播放中遇到明显强拍时在主色与封面辅助色间优雅呼应
+        if (colorTransitionMode != ColorTransitionMode.FIXED_BASE && accent != primary && live) {
+            val strongBeat = m.beatDetected || m.punch >= 0.56f || (m.bass >= 0.72f && m.onsetDelta > 12f)
+            if (!albumAccentActive && strongBeat && (nowMs - lastAlbumAccentToggleMs) >= ALBUM_ACCENT_COOLDOWN_MS) {
+                albumAccentActive = true
+                lastAlbumAccentToggleMs = nowMs
+            } else if (albumAccentActive && (nowMs - lastAlbumAccentToggleMs) >= ALBUM_ACCENT_HOLD_MS) {
+                albumAccentActive = false
+                lastAlbumAccentToggleMs = nowMs
+            }
+        } else if (!live && albumAccentActive) {
+            albumAccentActive = false
+        }
+
+        targetColor = if (albumAccentActive) accent else primary
+        if (lastColor == targetColor) {
+            pendingSwap = false
+            return AlbumStepResult(-1, 0, false)
+        }
+
+        val delta = shortestColorDelta(lastColor, targetColor)
+        val absDelta = abs(delta)
+
+        // 切歌导致大跨度色号跳变（例如蓝切红）：使用受控快速切色直接落位，不卡在无关中间色上
+        if (absDelta >= QUICK_PUSH_MIN_DELTA && (nowMs - lastQuickPushMs) >= QUICK_PUSH_COOLDOWN_MS) {
+            lastColor = targetColor
+            lastQuickPushMs = nowMs
+            pendingSwap = false
+            return AlbumStepResult(colorOrNeg = lastColor, swapDelta = delta, quickPush = true)
+        }
+
+        // 近色号切换遵循用户选择的换色方式（流光逐帧滑移或波谷暗换）
+        return if (colorTransitionMode == ColorTransitionMode.SMOOTH_FLOW) {
+            if ((nowMs - lastFlowStepMs) >= 65L) {
+                val step = stepOneToward(lastColor, targetColor)
+                val d = shortestColorDelta(lastColor, step)
+                lastColor = step
+                lastFlowStepMs = nowMs
+                AlbumStepResult(colorOrNeg = step, swapDelta = d, quickPush = false)
+            } else {
+                AlbumStepResult(-1, 0, false)
+            }
+        } else {
+            val ready = bright <= 42 || absDelta <= MAX_ANALOGOUS_STEP || (nowMs - lastAlbumAccentToggleMs) >= 600L
+            if (ready) {
+                lastColor = targetColor
+                pendingSwap = false
+                AlbumStepResult(colorOrNeg = lastColor, swapDelta = delta, quickPush = false)
+            } else {
+                AlbumStepResult(-1, 0, false)
+            }
+        }
     }
 
-    private fun updateFallbackDesiredColor(nowMs: Long): Boolean {
-        if (currentStyle == Style.BASE_COLOR_BEAT) {
-            if (desiredColor != baseColor || lastRawColorStepMs == 0L) {
-                desiredColor = baseColor
-                lastRawColorStepMs = nowMs
-                return true
+    private fun computeBrightness(
+        live: Boolean,
+        signalFresh: Boolean,
+        m: AmbientAudioAnalyzer.FrameMetrics,
+        dtMs: Long
+    ): Int {
+        // 模式 5：恒定亮度（不闪）
+        if (brightnessMode == BrightnessMode.STEADY) {
+            smoothBright = baseBright.toFloat()
+            return baseBright
+        }
+
+        // 模式 4：温和慢呼吸（不闪）严格控制在 45..85 缓慢呼吸
+        if (brightnessMode == BrightnessMode.SLOW_BREATH) {
+            slowBreathPhase += dtMs * 0.0018f
+            val wave = (sin(slowBreathPhase.toDouble()) + 1.0) * 0.5
+            val target = 45f + (wave * 40.0).toFloat()
+            smoothBright += (target - smoothBright) * 0.14f
+            return clampInt(smoothBright.roundToInt(), 45, 85)
+        }
+
+        // 无音源 1.8s 后进入柔和兜底呼吸（防死亮/死灭）
+        if (!live) {
+            moodPhase += dtMs * 0.0022f
+            val wave = (sin(moodPhase.toDouble()) + 1.0) * 0.5
+            val target = when (brightnessMode) {
+                BrightnessMode.BEAT_STROBE -> 12f + (wave * 24.0).toFloat()
+                else -> 36f + (wave * 44.0).toFloat()
             }
-            return false
+            smoothBright += (target - smoothBright) * 0.16f
+            return clampInt(smoothBright.roundToInt(), 10, 88)
         }
-        if (currentStyle == Style.ANALOGOUS_SWAY) {
-            if (lastRawColorStepMs == 0L || nowMs - lastRawColorStepMs >= 900L) {
-                if (lastRawColorStepMs != 0L) stepSwayColor(3)
-                else desiredColor = normalizeColor(baseColor + swayOffset)
-                lastRawColorStepMs = nowMs
-                return true
+
+        // 根据风格与频段融合连续驱动强度（0..1）
+        val rawDrive = if (!signalFresh) {
+            // 节拍空隙（未到 1.8s 静音兜底）：快速收暗以凸显拍隙反差
+            0f
+        } else {
+            val blended = when (style) {
+                Style.BASS_PUNCH ->
+                    m.bass * 0.62f + m.punch * 0.68f + m.level * 0.20f
+                Style.DYNAMIC_SPECTRUM ->
+                    m.level * 0.56f + m.high * 0.28f + m.bass * 0.24f + m.punch * 0.42f
+                Style.MOOD_FLOW ->
+                    m.level * 0.62f + m.mid * 0.32f + m.bass * 0.14f
+                Style.STOCK_BALANCED,
+                Style.ANALOGOUS_SWAY,
+                Style.BASE_COLOR_BEAT,
+                Style.ALBUM_COVER -> {
+                    // 抒情/人声段落由中频自然补位，有底鼓冲击时瞬间叠加 punch 爆发
+                    val melodicFloor = max(m.level, m.mid * 0.88f)
+                    melodicFloor * 0.68f + m.bass * 0.22f + m.punch * 0.46f
+                }
             }
-            return false
+            // 兼容原厂峰值能量直推（避免纯稳态测试输入在自适应归一化初期幅度偏低）
+            val energyFloor = when (style) {
+                Style.BASS_PUNCH -> m.bassEnergy / 92f
+                else -> max(m.rawEnergy / 88f, m.bassEnergy / 100f)
+            }
+            clampFloat(max(blended, energyFloor * 0.92f), 0f, 1f)
         }
-        val intervalMs = if (currentStyle == Style.SOFT_AURORA) 1500L else 1200L
-        val step = if (currentStyle == Style.SOFT_AURORA) 2 else 4
-        if (lastRawColorStepMs == 0L || nowMs - lastRawColorStepMs >= intervalMs) {
-            desiredColor = advanceColor(desiredColor, if (lastRawColorStepMs == 0L) 0 else step)
-            lastRawColorStepMs = nowMs
-            return true
+
+        // 模式 2：重音爆闪（平常极暗底 6..12，底鼓/重拍一击爆闪直冲 92..100，拍后秒落）
+        if (brightnessMode == BrightnessMode.BEAT_STROBE) {
+            val beatHit = signalFresh && (
+                m.beatDetected ||
+                    m.punch >= 0.36f ||
+                    m.onsetDelta >= 14f ||
+                    (style == Style.BASS_PUNCH && m.bassEnergy >= 55) ||
+                    m.rawEnergy >= 72
+                )
+            strobeEnv = if (beatHit) {
+                val peak = max(0.88f, clampFloat(rawDrive * 0.65f + m.punch * 0.60f, 0.88f, 1f))
+                max(strobeEnv, peak)
+            } else {
+                // 约 4~5 帧利落收暗回底
+                strobeEnv * 0.42f.pow(dtMs / 40f)
+            }
+            val bright = 7f + 93f * strobeEnv.pow(1.15f)
+            smoothBright = bright
+            return clampInt(bright.roundToInt(), 6, 100)
         }
-        return false
+
+        // 模式 1：音量随动闪（默认推荐）——连续无级 + 自适应场景对比度，快起快落绝不拖泥带水
+        if (brightnessMode == BrightnessMode.VOLUME_FLASH) {
+            val attack = if (rawDrive > flashEnv) 0.92f else 0.44f
+            val dtScale = (dtMs / 40f).coerceIn(0.6f, 2.5f)
+            flashEnv = if (rawDrive > flashEnv) {
+                flashEnv + (rawDrive - flashEnv) * attack
+            } else {
+                flashEnv * (1f - attack).pow(dtScale) + rawDrive * (1f - (1f - attack).pow(dtScale))
+            }
+            // 按风格与当前曲目自适应调整幂次：重低音/电音更锐利，抒情流光更饱满不断层
+            val gamma = when (style) {
+                Style.BASS_PUNCH -> clampFloat(m.recommendedGamma + 0.25f, 1.85f, 2.85f)
+                Style.MOOD_FLOW -> clampFloat(m.recommendedGamma - 0.35f, 1.40f, 2.10f)
+                else -> clampFloat(m.recommendedGamma, 1.55f, 2.70f)
+            }
+            val curved = flashEnv.coerceIn(0f, 1f).pow(gamma)
+            val punchBoost = if (signalFresh) m.punch * 26f else 0f
+            val target = clampFloat(5f + 95f * curved + punchBoost, 5f, 100f)
+            smoothBright = target
+            return clampInt(target.roundToInt(), 5, 100)
+        }
+
+        // 模式 3：柔和随动（30..95 平滑起伏，不刺眼）
+        val target = when (style) {
+            Style.MOOD_FLOW -> {
+                moodPhase += dtMs * 0.0028f
+                val breath = (sin(moodPhase.toDouble()) + 1.0) * 0.5
+                34f + rawDrive * 46f + (breath * 14.0).toFloat()
+            }
+            else -> 30f + rawDrive.pow(1.25f) * 65f
+        }
+        val upAlpha = 0.42f
+        val downAlpha = 0.20f
+        smoothBright += (target - smoothBright) * if (target > smoothBright) upAlpha else downAlpha
+        return clampInt(smoothBright.roundToInt(), 28, 96)
+    }
+
+    private fun pickNextAnalogousTarget(live: Boolean, m: AmbientAudioAnalyzer.FrameMetrics): Int {
+        if (style == Style.BASE_COLOR_BEAT || style == Style.ALBUM_COVER || colorTransitionMode == ColorTransitionMode.FIXED_BASE) {
+            return baseColor
+        }
+        val maxStep = when (style) {
+            Style.ANALOGOUS_SWAY -> 3
+            Style.MOOD_FLOW -> 4
+            Style.STOCK_BALANCED -> 4
+            Style.BASS_PUNCH -> 5
+            Style.DYNAMIC_SPECTRUM -> 6
+            Style.BASE_COLOR_BEAT, Style.ALBUM_COVER -> 0
+        }
+        val desiredStep = if (!live) {
+            if (sin(moodPhase.toDouble()) >= 0.0) 2 else -2
+        } else {
+            val dir = if (m.centroid >= 0.5f) 1 else -1
+            val mag = when {
+                m.beatDetected || m.punch >= 0.55f || m.bassEnergy >= 65 -> maxStep
+                m.rawEnergy >= 45 -> max(2, maxStep - 1)
+                else -> max(1, maxStep / 2)
+            }
+            dir * mag
+        }
+        val clampedStep = clampInt(desiredStep, -MAX_ANALOGOUS_STEP, MAX_ANALOGOUS_STEP)
+        val candidate = normalizeColor(lastColor + clampedStep)
+        return if (style == Style.ANALOGOUS_SWAY) {
+            val offsetFromBase = shortestColorDelta(baseColor, candidate)
+            if (abs(offsetFromBase) <= ANALOGOUS_BAND_HALF) {
+                candidate
+            } else {
+                normalizeColor(baseColor + clampInt(offsetFromBase, -ANALOGOUS_BAND_HALF, ANALOGOUS_BAND_HALF))
+            }
+        } else {
+            candidate
+        }
+    }
+
+    private fun swapCooldownMs(): Long = when (style) {
+        Style.BASS_PUNCH -> 520L
+        Style.DYNAMIC_SPECTRUM -> 480L
+        Style.MOOD_FLOW -> 1_100L
+        Style.ANALOGOUS_SWAY -> 780L
+        else -> 680L
+    }
+
+    private fun flowStepIntervalMs(): Long = when (style) {
+        Style.MOOD_FLOW -> 125L
+        Style.ANALOGOUS_SWAY -> 105L
+        Style.BASS_PUNCH -> 70L
+        Style.DYNAMIC_SPECTRUM -> 65L
+        else -> 85L
     }
 
     companion object {
-        private const val SILENT_DEBOUNCE_MS = 1800L
+        const val COLOR_RING_SIZE = 256
+        const val DEFAULT_BASE_COLOR = 9
+        const val MAX_ANALOGOUS_STEP = 6
+        const val ANALOGOUS_BAND_HALF = 6
+        const val SIGNAL_TIMEOUT_MS = 1_800L
+        const val FRESH_AUDIO_WINDOW_MS = 240L
+
         private const val FADE_IN_DURATION_MS = 450L
-        private const val VALLEY_COOLDOWN_MS = 1400L
-        private const val VALLEY_RISING_MAX_MS = 420L
-        const val MAX_ANALOGOUS_STEP = 10
-        const val ANALOGOUS_BAND_HALF = 18
+        private const val FALLBACK_SWAP_MS = 1_800L
+        private const val QUICK_PUSH_MIN_DELTA = 8
+        private const val QUICK_PUSH_COOLDOWN_MS = 500L
+        private const val ALBUM_ACCENT_COOLDOWN_MS = 1_200L
+        private const val ALBUM_ACCENT_HOLD_MS = 900L
 
-        private const val VALLEY_NORMAL = 0
-        private const val VALLEY_DIPPING = 1
-        private const val VALLEY_RISING = 2
-
-        fun normalizeColor(c: Int): Int = (((c - 1) % 256) + 256) % 256 + 1
-
-        private fun normalizeColorFloat(c: Float): Float {
-            var shifted = (c - 1f) % 256f
-            if (shifted < 0f) shifted += 256f
-            return shifted + 1f
+        fun normalizeColor(c: Int): Int {
+            var r = c % COLOR_RING_SIZE
+            if (r <= 0) r += COLOR_RING_SIZE
+            return r
         }
 
-        private fun advanceColor(current: Int, delta: Int): Int = normalizeColor(current + delta)
-
+        /** 计算 1..256 环形色盘上从 from 到 to 的最短有符号位移（-128..128）。 */
         fun shortestColorDelta(from: Int, to: Int): Int {
-            var d = normalizeColor(to) - normalizeColor(from)
-            if (d > 128) d -= 256
-            if (d < -128) d += 256
+            val a = normalizeColor(from)
+            val b = normalizeColor(to)
+            var d = b - a
+            if (d > COLOR_RING_SIZE / 2) d -= COLOR_RING_SIZE
+            if (d < -COLOR_RING_SIZE / 2) d += COLOR_RING_SIZE
             return d
         }
 
-        private fun shortestColorDeltaFloat(from: Float, to: Float): Float {
-            var d = normalizeColorFloat(to) - normalizeColorFloat(from)
-            if (d > 128f) d -= 256f
-            if (d < -128f) d += 256f
-            return d
+        /** 朝目标色按最短路径移动 1 步。 */
+        fun stepOneToward(from: Int, to: Int): Int {
+            val d = shortestColorDelta(from, to)
+            return when {
+                d > 0 -> normalizeColor(from + 1)
+                d < 0 -> normalizeColor(from - 1)
+                else -> normalizeColor(from)
+            }
         }
 
-        private fun clamp(v: Int, minVal: Int, maxVal: Int): Int = max(minVal, min(maxVal, v))
-
-        private fun clampFloat(v: Float, minVal: Float, maxVal: Float): Float = max(minVal, min(maxVal, v))
+        private fun clampInt(v: Int, lo: Int, hi: Int): Int = min(hi, max(lo, v))
+        private fun clampFloat(v: Float, lo: Float, hi: Float): Float = min(hi, max(lo, v))
     }
 }

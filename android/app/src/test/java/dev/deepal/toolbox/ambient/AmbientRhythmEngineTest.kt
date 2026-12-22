@@ -220,4 +220,62 @@ class AmbientRhythmEngineTest {
         assertEquals(9, fadeOut.currentColor)
         assertEquals(95, fadeOut.bright)
     }
+
+    @Test
+    fun albumCoverStyleQuickPushesOnTrackSwitchAndFallsBackOnAchromaticCover() {
+        val engine = AmbientRhythmEngine()
+        var now = 30_000L
+        engine.reset(
+            baseColorValue = 9,
+            initialBright = 80,
+            style = AmbientRhythmEngine.Style.ALBUM_COVER,
+            brightness = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH,
+            colorTransition = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW,
+            nowMs = now
+        )
+
+        // 切入红色封面（色号 52，距原车 9 跨度 43 ≥ 8）：应触发一次受控快速切色直接落位 52
+        val redPalette = AmbientAlbumColorExtractor.AlbumColorPalette(
+            primaryCarColor = 52,
+            accentCarColor = 48,
+            primaryHueDeg = 2,
+            accentHueDeg = 30,
+            isAchromatic = false
+        )
+        engine.updateAlbumPalette(redPalette, now)
+        now += 40L
+        engine.feedFft(buildFft(bassMag = 65, midMag = 45, highMag = 30), now)
+        val switched = engine.nextStep(now)
+        assertTrue("专辑封面模式应标记封面色生效", switched.albumColorApplied)
+        assertEquals("应快速切至红色主色 52", 52, switched.currentColor)
+        assertTrue("大跨度切歌跳色应触发受控 quickPushColor", switched.quickPushColor)
+
+        // 切入黑白封面时应优雅回退原车基线色 9（逐步平滑归位）
+        val monoPalette = AmbientAlbumColorExtractor.AlbumColorPalette(0, 0, 0, 0, isAchromatic = true)
+        engine.updateAlbumPalette(monoPalette, now + 40L)
+        now += 80L
+        val afterMono = engine.nextStep(now)
+        assertTrue("黑白封面不应再标记封面取色生效", !afterMono.albumColorApplied)
+    }
+
+    @Test
+    fun smoothFlowNeverTriggersQuickPushOnNonAlbumStyles() {
+        val engine = AmbientRhythmEngine()
+        var now = 40_000L
+        engine.reset(
+            baseColorValue = 9,
+            initialBright = 80,
+            style = AmbientRhythmEngine.Style.DYNAMIC_SPECTRUM,
+            brightness = AmbientRhythmEngine.BrightnessMode.VOLUME_FLASH,
+            colorTransition = AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW,
+            nowMs = now
+        )
+        val loud = buildFft(bassMag = 105, midMag = 80, highMag = 75)
+        repeat(60) {
+            now += 40L
+            engine.feedFft(loud, now)
+            val out = engine.nextStep(now)
+            assertTrue("普通流光模式不应触发 quickPushColor 打断顺滑过渡", !out.quickPushColor)
+        }
+    }
 }

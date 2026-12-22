@@ -36,6 +36,39 @@ internal object ServiceNotifications {
         }
     }
 
+    /**
+     * 氛围灯等可按需开启麦克风的前台服务：
+     * - 未请求麦克风时仅挂 SPECIAL_USE（开机自启完全安全）；
+     * - 请求麦克风时尝试升级为 SPECIAL_USE | MICROPHONE，若遇 Android 14+ 后台启动限制抛 SecurityException，
+     *   自动回退为 SPECIAL_USE 并返回 false，由调用方安全降级回系统混音，绝不阻断服务启动。
+     */
+    fun startForegroundSpecialUseOrMic(
+        service: Service,
+        notificationId: Int,
+        notification: Notification,
+        withMicrophone: Boolean
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            service.startForeground(notificationId, notification)
+            return withMicrophone
+        }
+        if (!withMicrophone) {
+            service.startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            return false
+        }
+        return try {
+            service.startForeground(
+                notificationId,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+            true
+        } catch (_: SecurityException) {
+            service.startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            false
+        }
+    }
+
     fun build(
         context: Context,
         channel: String,
