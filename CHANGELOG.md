@@ -672,7 +672,8 @@
 
 - Android 自动缩放滑块轨道新增 25%、50%、100%、150%、200% 五个可点击圆点，支持轻触反馈、拖动避让与常用比例短暂停顿（Windows 版保持 0.4.17 不变）。
 
-[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.2.0...Kotlin
+[未发布]: https://github.com/yukiryo/deepal-toolbox/compare/v2.4.0...Kotlin
+[2.4.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.4...v2.2.0
 [2.1.4]: https://github.com/yukiryo/deepal-toolbox/compare/v2.1.3...v2.1.4
