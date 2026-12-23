@@ -34,7 +34,8 @@ import kotlin.math.sin
  * 氛围灯预览纯数学曲线计算（无 Android 依赖，可独立宿主单测）。
  */
 internal object AmbientPreviewPhysics {
-    private val DEMO_ALBUM_HUES = floatArrayOf(128f, 210f, 4f, 274f)
+    private val DEMO_ALBUM_HUES = floatArrayOf(102f, 342f, 46f, 202f, 0f, 222f)
+    private val DEMO_ALBUM_SATS = floatArrayOf(0.70f, 0.46f, 0.76f, 0.45f, 0.0f, 1.0f)
 
     fun simulatedBrightnessTarget(effect: AmbientEffectPreset, elapsedSec: Double): Float {
         val beatPos = (elapsedSec * 2.0) % 1.0 // 120 BPM
@@ -76,9 +77,18 @@ internal object AmbientPreviewPhysics {
         AmbientColorPreset.SMOOTH_FLOW -> ((baseHueDeg + elapsedSec * 18.0) % 360.0).toFloat()
         AmbientColorPreset.LOCK_CAR_COLOR -> baseHueDeg
         AmbientColorPreset.ALBUM_COVER -> {
-            // 每 3.5 秒平滑切换一张演示专辑封面主色，直观展现切歌直切不闪杂色
+            // 每 3.5 秒平滑切换一张演示专辑封面（含青柠、樱花粉、琥珀金、冰川蓝、纯白、幽邃靛蓝）
             val idx = floor(elapsedSec / 3.5).toInt().mod(DEMO_ALBUM_HUES.size)
             DEMO_ALBUM_HUES[idx]
+        }
+    }
+
+    fun simulatedSatTarget(color: AmbientColorPreset, elapsedSec: Double): Float = when (color) {
+        AmbientColorPreset.SMOOTH_FLOW -> 0.88f
+        AmbientColorPreset.LOCK_CAR_COLOR -> 0.88f
+        AmbientColorPreset.ALBUM_COVER -> {
+            val idx = floor(elapsedSec / 3.5).toInt().mod(DEMO_ALBUM_SATS.size)
+            DEMO_ALBUM_SATS[idx]
         }
     }
 
@@ -209,6 +219,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
 
         private var smoothBright: Float = 0.56f
         private var displayHue: Float = AmbientPreviewPhysics.DEFAULT_BASE_HUE_DEG
+        private var displaySat: Float = 0.88f
         private var elapsedSec: Double = 0.0
         private var lastFrameMs: Long = 0L
 
@@ -318,12 +329,15 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
 
             val targetBright: Float
             val targetHue: Float
+            val targetSat: Float
             if (mirrorLive && liveBright > 0) {
                 targetBright = (liveBright / 100f).coerceIn(0.05f, 1.0f)
                 targetHue = AmbientAlbumColorExtractor.approximateHueForCarColor(liveColor)
+                targetSat = AmbientAlbumColorExtractor.approximateSaturationForCarColor(liveColor)
             } else {
                 targetBright = AmbientPreviewPhysics.simulatedBrightnessTarget(effect, elapsedSec)
                 targetHue = AmbientPreviewPhysics.simulatedHueTarget(color, elapsedSec)
+                targetSat = AmbientPreviewPhysics.simulatedSatTarget(color, elapsedSec)
             }
 
             val rise = when {
@@ -346,11 +360,11 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
                 color == AmbientColorPreset.ALBUM_COVER -> 0.22f
                 else -> 0.12f
             }
-            displayHue = AmbientPreviewPhysics.lerpHueDeg(
-                displayHue,
-                targetHue,
-                (hueRate * dtSec.toFloat() * 25f).coerceIn(0.04f, 1f)
-            )
+            val colorStep = (hueRate * dtSec.toFloat() * 25f).coerceIn(0.04f, 1f)
+            if (targetSat > 0.04f) {
+                displayHue = AmbientPreviewPhysics.lerpHueDeg(displayHue, targetHue, colorStep)
+            }
+            displaySat += (targetSat - displaySat) * colorStep
             invalidate()
         }
 
@@ -362,6 +376,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
 
             val b = smoothBright.coerceIn(0.05f, 1f)
             val hue = displayHue
+            val sat = displaySat.coerceIn(0f, 1f)
             val yLine = h * 0.54f
 
             // 1. 哑光仪表台上下双层饰板底色
@@ -378,7 +393,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
             )
             canvas.drawRect(0f, 0f, w, h, bgPaint)
 
-            // 2. 向下漫反射墙洗光（模拟灯带向下照亮 L06 软包皮质饰板）
+            // 2. 向下漫反射墙洗光（按官方真实饱和度还原：纯白出白光、樱花粉出柔粉光、深蓝出纯蓝光）
             canvas.save()
             canvas.clipRect(0f, yLine, w, h)
             val downRadius = max(w * 0.54f, h * 0.85f)
@@ -387,8 +402,8 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
                 yLine + 4f * density,
                 downRadius,
                 intArrayOf(
-                    hsvColor(hue, 0.90f, 0.96f, ((0.14f + b * 0.46f) * 255f).roundToInt()),
-                    hsvColor(hue, 0.86f, 0.86f, ((0.06f + b * 0.20f) * 255f).roundToInt()),
+                    hsvColor(hue, sat * 0.94f, 0.98f, ((0.14f + b * 0.46f) * 255f).roundToInt()),
+                    hsvColor(hue, sat * 0.88f, 0.88f, ((0.06f + b * 0.20f) * 255f).roundToInt()),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 0.46f, 1f),
@@ -405,7 +420,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
                 yLine,
                 max(w * 0.46f, h * 0.6f),
                 intArrayOf(
-                    hsvColor(hue, 0.78f, 0.96f, ((0.05f + b * 0.16f) * 255f).roundToInt()),
+                    hsvColor(hue, sat * 0.82f, 0.98f, ((0.05f + b * 0.16f) * 255f).roundToInt()),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 1f),
@@ -426,7 +441,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
 
             // 5. 端头自然渐隐的 3 层导光条（无生硬圆头）
             val pad = w * 0.065f
-            val shift = if (color == AmbientColorPreset.SMOOTH_FLOW) 18f else 0f
+            val shift = if (color == AmbientColorPreset.SMOOTH_FLOW && sat >= 0.2f) 18f else 0f
 
             // 外柔光带
             bladePaint.shader = taperedBladeShader(
@@ -434,8 +449,8 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
                 width = w,
                 hue = hue,
                 hueShift = shift,
-                sat = 0.92f,
-                value = 0.96f,
+                sat = sat * 0.96f,
+                value = 0.98f,
                 centerAlpha = ((0.15f + b * 0.36f) * 255f).roundToInt()
             )
             canvas.drawRect(pad, yLine - 3.5f * density, w - pad, yLine + 5.5f * density, bladePaint)
@@ -446,8 +461,8 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
                 width = w,
                 hue = hue,
                 hueShift = shift,
-                sat = 0.88f,
-                value = (0.72f + b * 0.28f).coerceAtMost(1f),
+                sat = sat * 0.92f,
+                value = (0.76f + b * 0.24f).coerceAtMost(1f),
                 centerAlpha = ((0.46f + b * 0.54f) * 255f).roundToInt()
             )
             canvas.drawRect(pad, yLine - 1.0f * density, w - pad, yLine + 2.0f * density, bladePaint)
@@ -459,7 +474,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
                 width = w,
                 hue = hue,
                 hueShift = shift * 0.5f,
-                sat = (0.45f - b * 0.25f).coerceIn(0.12f, 0.5f),
+                sat = (sat * (0.48f - b * 0.24f)).coerceIn(0f, 0.5f),
                 value = 1.0f,
                 centerAlpha = ((0.40f + b * 0.60f) * 255f).roundToInt()
             )
@@ -479,7 +494,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
             pillRect.set(sidePad, topPad, sidePad + pillW, topPad + pillH)
             canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBgPaint)
 
-            dotPaint.color = hsvColor(hue, 0.85f, 1f, 245)
+            dotPaint.color = hsvColor(hue, sat * 0.90f, 1f, 245)
             val dotR = 3.2f * density
             canvas.drawCircle(sidePad + 10f * density, topPad + pillH * 0.5f, dotR, dotPaint)
 
@@ -490,7 +505,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
             val colorName = if (mirrorLive && liveColor > 0) {
                 AmbientAlbumColorExtractor.approximateColorNameForCarColor(liveColor)
             } else {
-                AmbientAlbumColorExtractor.approximateColorNameForHue(hue)
+                AmbientAlbumColorExtractor.approximateColorNameForHue(hue, sat)
             }
             val metricText = "$pct% · $colorName"
             val metricW = metricPaint.measureText(metricText)

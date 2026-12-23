@@ -155,7 +155,8 @@ class AmbientRhythmEngineTest {
             for (transition in AmbientRhythmEngine.ColorTransitionMode.entries) {
                 val engine = AmbientRhythmEngine()
                 var now = 5_000L
-                val baseColor = 9
+                val baseColor = 14
+                val baseHue = L06AmbientPalette.hueOf(baseColor)
                 engine.reset(
                     baseColorValue = baseColor,
                     initialBright = 80,
@@ -164,17 +165,36 @@ class AmbientRhythmEngineTest {
                     colorTransition = transition,
                     nowMs = now
                 )
+                var prevColor = baseColor
                 repeat(80) { step ->
                     now += 150L
                     if (step % 3 == 0) engine.feedFft(loudFft, now)
                     val out = engine.nextStep(now)
-                    assertTrue(
-                        "$style / $transition 出现跨色跳变 delta=${out.lastSwapDelta}",
-                        abs(out.lastSwapDelta) <= AmbientRhythmEngine.MAX_ANALOGOUS_STEP
-                    )
+                    if (out.colorToSend > 0) {
+                        val hueJump = L06AmbientPalette.shortestHueDistance(
+                            L06AmbientPalette.hueOf(prevColor),
+                            L06AmbientPalette.hueOf(out.currentColor)
+                        )
+                        val maxAllowedHueJump = if (transition == AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW) 24f else 36f
+                        assertTrue(
+                            "$style / $transition 出现跨色相突跳 hueJump=$hueJump (${prevColor}->${out.currentColor})",
+                            hueJump <= maxAllowedHueJump
+                        )
+                        if (transition == AmbientRhythmEngine.ColorTransitionMode.SMOOTH_FLOW) {
+                            val satJump = abs(
+                                L06AmbientPalette.saturationOf(prevColor) -
+                                    L06AmbientPalette.saturationOf(out.currentColor)
+                            )
+                            assertTrue(
+                                "$style 顺滑变色不应出现饱和度锯齿跳变 satJump=$satJump",
+                                satJump <= 0.35f
+                            )
+                        }
+                    }
+                    prevColor = out.currentColor
                     if (style == AmbientRhythmEngine.Style.ANALOGOUS_SWAY) {
-                        val offset = abs(AmbientRhythmEngine.shortestColorDelta(baseColor, out.currentColor))
-                        assertTrue("同系邻色偏离过大 offset=$offset", offset <= AmbientRhythmEngine.ANALOGOUS_BAND_HALF)
+                        val hueOffset = L06AmbientPalette.shortestHueDistance(baseHue, L06AmbientPalette.hueOf(out.currentColor))
+                        assertTrue("同系邻色偏离过大 hueOffset=$hueOffset", hueOffset <= AmbientRhythmEngine.ANALOGOUS_HUE_BAND_DEG + 12f)
                     }
                     if (style == AmbientRhythmEngine.Style.BASE_COLOR_BEAT) {
                         assertEquals("原色纯拍不得变色", baseColor, out.currentColor)

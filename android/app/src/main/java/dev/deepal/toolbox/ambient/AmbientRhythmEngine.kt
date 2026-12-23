@@ -132,6 +132,10 @@ class AmbientRhythmEngine {
     private var lastSwapTimeMs: Long = 0L
     private var lastFlowStepMs: Long = 0L
     private var lastStepMs: Long = 0L
+    private var flowHueDeg: Float = 215f
+    private var flowTargetHueDeg: Float = 215f
+    private var flowSat: Float = 0.90f
+    private var fadeStartColor: Int = DEFAULT_BASE_COLOR
 
     fun getStyle(): Style = style
     fun getBrightnessMode(): BrightnessMode = brightnessMode
@@ -231,6 +235,10 @@ class AmbientRhythmEngine {
         this.lastSwapTimeMs = nowMs
         this.lastFlowStepMs = nowMs
         this.lastStepMs = nowMs
+        this.flowHueDeg = L06AmbientPalette.hueOf(this.baseColor)
+        this.flowTargetHueDeg = this.flowHueDeg
+        this.flowSat = L06AmbientPalette.saturationOf(this.baseColor).coerceIn(0.45f, 1.0f)
+        this.fadeStartColor = this.baseColor
         if (style == Style.ALBUM_COVER) {
             syncAlbumTargetColor(nowMs)
         }
@@ -302,12 +310,15 @@ class AmbientRhythmEngine {
 
             if (!allowColorChange) {
                 if (lastColor != baseColor) {
-                    val step = stepOneToward(lastColor, baseColor)
-                    swapDelta = shortestColorDelta(lastColor, step)
-                    lastColor = step
-                    colorOrNeg = step
+                    val step = L06AmbientPalette.interpolateToward(lastColor, baseColor, 0.25f)
+                    val resolved = if (step == lastColor) baseColor else step
+                    swapDelta = shortestColorDelta(lastColor, resolved)
+                    lastColor = resolved
+                    colorOrNeg = resolved
                 }
                 targetColor = baseColor
+                flowHueDeg = L06AmbientPalette.hueOf(lastColor)
+                flowTargetHueDeg = flowHueDeg
                 pendingSwap = false
             } else {
                 val effectiveLevel = if (live) m.level else 0f
@@ -323,27 +334,41 @@ class AmbientRhythmEngine {
                 }
 
                 if (needNewTarget) {
-                    targetColor = pickNextAnalogousTarget(live, m)
+                    val nextHue = pickNextFlowTargetHue(live, m)
+                    flowTargetHueDeg = nextHue
+                    targetColor = L06AmbientPalette.findClosestColor(nextHue, flowSat, minSaturation = 0.30f)
                     lastSwapTimeMs = nowMs
-                    pendingSwap = (targetColor != lastColor)
+                    pendingSwap = (targetColor != lastColor) ||
+                        L06AmbientPalette.shortestHueDistance(flowHueDeg, flowTargetHueDeg) >= 2f
                 }
 
                 if (colorTransitionMode == ColorTransitionMode.SMOOTH_FLOW) {
-                    if (lastColor != targetColor && (nowMs - lastFlowStepMs) >= flowStepIntervalMs()) {
-                        val step = stepOneToward(lastColor, targetColor)
-                        swapDelta = shortestColorDelta(lastColor, step)
-                        lastColor = step
-                        colorOrNeg = step
+                    val hueDiff = signedHueDelta(flowHueDeg, flowTargetHueDeg)
+                    if (abs(hueDiff) >= 1.5f && (nowMs - lastFlowStepMs) >= flowStepIntervalMs()) {
+                        val stepDeg = clampFloat(hueDiff, -MAX_SMOOTH_HUE_STEP_DEG, MAX_SMOOTH_HUE_STEP_DEG)
+                        flowHueDeg = L06AmbientPalette.normalizeHue(flowHueDeg + stepDeg)
+                        val nextCar = L06AmbientPalette.findClosestColor(flowHueDeg, flowSat, minSaturation = 0.30f)
                         lastFlowStepMs = nowMs
-                        if (lastColor == targetColor) pendingSwap = false
+                        if (nextCar != lastColor) {
+                            swapDelta = shortestColorDelta(lastColor, nextCar)
+                            lastColor = nextCar
+                            colorOrNeg = nextCar
+                        }
+                        if (abs(signedHueDelta(flowHueDeg, flowTargetHueDeg)) < 1.5f) {
+                            pendingSwap = false
+                        }
                     }
                 } else if (pendingSwap && targetColor != lastColor) {
-                    // 波谷暗换：亮暗下探或超时保护时在相邻色范围内切换（≤ MAX_ANALOGOUS_STEP）
+                    // 波谷暗换：亮暗下探或超时保护时在相邻色相内切换
                     val inValley = b <= 40 || (nowMs - lastSwapTimeMs) > 900L || brightnessMode == BrightnessMode.STEADY
                     if (inValley) {
-                        swapDelta = shortestColorDelta(lastColor, targetColor)
-                        lastColor = targetColor
-                        colorOrNeg = lastColor
+                        val hueDiff = signedHueDelta(flowHueDeg, flowTargetHueDeg)
+                        val stepDeg = clampFloat(hueDiff, -MAX_VALLEY_HUE_STEP_DEG, MAX_VALLEY_HUE_STEP_DEG)
+                        flowHueDeg = L06AmbientPalette.normalizeHue(flowHueDeg + stepDeg)
+                        val nextCar = L06AmbientPalette.findClosestColor(flowHueDeg, flowSat, minSaturation = 0.30f)
+                        swapDelta = shortestColorDelta(lastColor, nextCar)
+                        lastColor = nextCar
+                        colorOrNeg = nextCar
                         pendingSwap = false
                     }
                 }
@@ -375,11 +400,14 @@ class AmbientRhythmEngine {
         targetBaseBright: Int,
         targetBaseColor: Int
     ): StepOutput {
+        if (stepIndex <= 0) {
+            fadeStartColor = lastColor
+        }
         val ratio = clampFloat((stepIndex + 1f) / max(1, totalSteps).toFloat(), 0f, 1f)
         val tb = clampInt(targetBaseBright, 5, 100)
         val tc = normalizeColor(targetBaseColor)
         val b = clampInt((lastBright + (tb - lastBright) * ratio).roundToInt(), 5, 100)
-        val c = if (stepIndex + 1 >= totalSteps) tc else stepOneToward(lastColor, tc)
+        val c = if (stepIndex + 1 >= totalSteps) tc else L06AmbientPalette.interpolateToward(fadeStartColor, tc, ratio)
         val delta = shortestColorDelta(lastColor, c)
         lastBright = b
         lastColor = c
@@ -540,41 +568,48 @@ class AmbientRhythmEngine {
         return clampInt(smoothBright.roundToInt(), 28, 96)
     }
 
-    private fun pickNextAnalogousTarget(live: Boolean, m: AmbientAudioAnalyzer.FrameMetrics): Int {
+    private fun pickNextFlowTargetHue(live: Boolean, m: AmbientAudioAnalyzer.FrameMetrics): Float {
         if (style == Style.BASE_COLOR_BEAT || style == Style.ALBUM_COVER || colorTransitionMode == ColorTransitionMode.FIXED_BASE) {
-            return baseColor
+            return L06AmbientPalette.hueOf(baseColor)
         }
-        val maxStep = when (style) {
-            Style.ANALOGOUS_SWAY -> 3
-            Style.MOOD_FLOW -> 4
-            Style.STOCK_BALANCED -> 4
-            Style.BASS_PUNCH -> 5
-            Style.DYNAMIC_SPECTRUM -> 6
-            Style.BASE_COLOR_BEAT, Style.ALBUM_COVER -> 0
+        val maxDeg = when (style) {
+            Style.ANALOGOUS_SWAY -> 18f
+            Style.MOOD_FLOW -> 22f
+            Style.STOCK_BALANCED -> 24f
+            Style.BASS_PUNCH -> 28f
+            Style.DYNAMIC_SPECTRUM -> 32f
+            Style.BASE_COLOR_BEAT, Style.ALBUM_COVER -> 0f
         }
-        val desiredStep = if (!live) {
-            if (sin(moodPhase.toDouble()) >= 0.0) 2 else -2
+        val desiredDeg = if (!live) {
+            if (sin(moodPhase.toDouble()) >= 0.0) 12f else -12f
         } else {
-            val dir = if (m.centroid >= 0.5f) 1 else -1
+            val dir = if (m.centroid >= 0.5f) 1f else -1f
             val mag = when {
-                m.beatDetected || m.punch >= 0.55f || m.bassEnergy >= 65 -> maxStep
-                m.rawEnergy >= 45 -> max(2, maxStep - 1)
-                else -> max(1, maxStep / 2)
+                m.beatDetected || m.punch >= 0.55f || m.bassEnergy >= 65 -> maxDeg
+                m.rawEnergy >= 45 -> max(10f, maxDeg * 0.72f)
+                else -> max(6f, maxDeg * 0.45f)
             }
             dir * mag
         }
-        val clampedStep = clampInt(desiredStep, -MAX_ANALOGOUS_STEP, MAX_ANALOGOUS_STEP)
-        val candidate = normalizeColor(lastColor + clampedStep)
+        val candidate = L06AmbientPalette.normalizeHue(flowHueDeg + desiredDeg)
         return if (style == Style.ANALOGOUS_SWAY) {
-            val offsetFromBase = shortestColorDelta(baseColor, candidate)
-            if (abs(offsetFromBase) <= ANALOGOUS_BAND_HALF) {
+            val baseHue = L06AmbientPalette.hueOf(baseColor)
+            val offset = signedHueDelta(baseHue, candidate)
+            if (abs(offset) <= ANALOGOUS_HUE_BAND_DEG) {
                 candidate
             } else {
-                normalizeColor(baseColor + clampInt(offsetFromBase, -ANALOGOUS_BAND_HALF, ANALOGOUS_BAND_HALF))
+                L06AmbientPalette.normalizeHue(baseHue + clampFloat(offset, -ANALOGOUS_HUE_BAND_DEG, ANALOGOUS_HUE_BAND_DEG))
             }
         } else {
             candidate
         }
+    }
+
+    private fun signedHueDelta(fromDeg: Float, toDeg: Float): Float {
+        var d = L06AmbientPalette.normalizeHue(toDeg) - L06AmbientPalette.normalizeHue(fromDeg)
+        if (d > 180f) d -= 360f
+        if (d < -180f) d += 360f
+        return d
     }
 
     private fun swapCooldownMs(): Long = when (style) {
@@ -598,6 +633,9 @@ class AmbientRhythmEngine {
         const val DEFAULT_BASE_COLOR = 9
         const val MAX_ANALOGOUS_STEP = 6
         const val ANALOGOUS_BAND_HALF = 6
+        const val ANALOGOUS_HUE_BAND_DEG = 38f
+        const val MAX_SMOOTH_HUE_STEP_DEG = 6f
+        const val MAX_VALLEY_HUE_STEP_DEG = 24f
         const val SIGNAL_TIMEOUT_MS = 1_800L
         const val FRESH_AUDIO_WINDOW_MS = 240L
 
