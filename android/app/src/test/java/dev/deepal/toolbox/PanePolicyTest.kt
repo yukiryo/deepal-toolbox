@@ -1,5 +1,6 @@
 package dev.deepal.toolbox
 
+import dev.deepal.toolbox.ui.NavigationMode
 import dev.deepal.toolbox.ui.layout.PanePolicy
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -13,6 +14,22 @@ import org.junit.Test
  * - 统一间距：https://m3.material.io/foundations/layout/grids-spacing/spacing
  */
 class PanePolicyTest {
+    @Test fun navigationKeepsTheLogoAndReservesOnlyTheVisibleRailWidth() {
+        for (expanded in listOf(false, true)) {
+            assertEquals(NavigationMode.LOGO, NavigationMode.resolve(419.9f, expanded))
+            assertEquals(NavigationMode.DRAWER, NavigationMode.resolve(420f, expanded))
+            assertEquals(NavigationMode.DRAWER, NavigationMode.resolve(899.9f, expanded))
+        }
+        assertEquals(0, NavigationMode.LOGO.railWidth(72))
+        assertEquals(88, NavigationMode.DRAWER.railWidth(88))
+        assertEquals(NavigationMode.RAIL, NavigationMode.resolve(900f, true))
+        assertEquals(NavigationMode.COLLAPSED, NavigationMode.resolve(900f, false))
+        for (width in listOf(72, 88, 100)) {
+            assertEquals(width, NavigationMode.RAIL.railWidth(width))
+            assertEquals(64, NavigationMode.COLLAPSED.railWidth(width))
+        }
+    }
+
     @Test fun railAndDashboardUseRemainingSpace() {
         for ((w, h, rail) in listOf(Triple(1280,720,100), Triple(853,480,88), Triple(640,360,72))) {
             assertEquals(rail, PanePolicy.railWidth(w.toFloat(), h.toFloat()))

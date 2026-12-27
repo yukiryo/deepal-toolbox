@@ -49,9 +49,7 @@ internal enum class Glyph(val data: String) {
     CAR("M3 11l2-6h14l2 6v8h-3v-2H6v2H3z M3 11h18 M6 14h2m8 0h2"),
     BOX("M3 7h18v13H3z M8 7V4h8v3 M3 12h18 M9 11v3h6v-3"),
     PHONE("M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2M11 18h2"),
-    NEXT("M9 6l6 6-6 6"), BACK("M20 12H4m7-7-7 7 7 7"),
-    FOLD("M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3"),
-    UNFOLD("M3 4h18v16H3z M9 4v16 M14 9l3 3-3 3");
+    NEXT("M9 6l6 6-6 6"), BACK("M20 12H4m7-7-7 7 7 7");
 
     fun drawable(context: Context, ink: Int, size: Int = 24) =
         ShapeDrawable(PathShape(PathParser.createPathFromPathData(data), 24f, 24f)).apply {
@@ -138,10 +136,41 @@ internal fun Context.withTabs(tabs: View, body: View) = LinearLayout(this).apply
     addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 }
 
+internal enum class NavigationMode {
+    LOGO, DRAWER, RAIL, COLLAPSED;
+
+    val usesDrawer get() = this == LOGO || this == DRAWER
+
+    fun railWidth(normal: Int) = when (this) {
+        LOGO -> 0
+        COLLAPSED -> 64
+        else -> normal
+    }
+
+    companion object {
+        fun resolve(widthDp: Float, expanded: Boolean) = when {
+            widthDp < 420f -> LOGO
+            widthDp < 900f -> DRAWER
+            expanded -> RAIL
+            else -> COLLAPSED
+        }
+    }
+}
+
+internal fun Context.navigationLogo(description: String, action: () -> Unit) = ImageView(this).apply {
+    setImageResource(R.drawable.ic_toolbox)
+    setColorFilter(Color.WHITE)
+    background = context.face(context.getColor(R.color.overview_blue), 24f)
+    val p = context.dp(8f)
+    setPadding(p, p, p, p)
+    contentDescription = description
+    tap(action)
+}
+
 internal class NavigationPanel(
     context: Context, private val expanded: Boolean, private val compact: Boolean,
     entries: List<RailDestination>, menu: () -> Unit, go: (RailDestination) -> Unit
-) : ScrollView(context) {
+) : LinearLayout(context) {
     private data class Parts(
         val row: LinearLayout,
         val icon: ImageView,
@@ -150,27 +179,27 @@ internal class NavigationPanel(
     )
 
     private val buttons = mutableMapOf<RailDestination, Parts>()
+    private val logo = context.navigationLogo(if (expanded) "关闭导航" else "展开导航", menu)
 
     init {
         setBackgroundColor(context.getColor(R.color.overview_rail))
-        isVerticalScrollBarEnabled = false
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        val vertical = context.dp(if (compact) 5f else 10f)
+        setPadding(0, vertical, 0, vertical)
+        addView(logo, context.dp(48f), context.dp(48f))
+        // 只滚动五个入口。内容不足一屏时填满 Logo 下方的空间，整组垂直居中。
+        val scroll = ScrollView(context).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+        }
+        addView(scroll, LayoutParams(MATCH_PARENT, 0, 1f))
         val list = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
             val horizontal = context.dp(if (expanded) 12f else 4f)
-            val vertical = context.dp(if (expanded || compact) 5f else 10f)
-            setPadding(horizontal, vertical, horizontal, vertical)
+            setPadding(horizontal, context.dp(4f), horizontal, context.dp(4f))
         }
-        val logo = ImageView(context).apply {
-            setImageResource(R.drawable.ic_toolbox)
-            setColorFilter(Color.WHITE)
-            background = context.face(context.getColor(R.color.overview_blue), 24f)
-            val p = context.dp(8f)
-            setPadding(p,p,p,p)
-            contentDescription = if (expanded) "关闭导航" else "全部工具"
-            tap(menu)
-        }
-        list.addView(logo, context.dp(48f), context.dp(48f))
         // 侧栏图标、标签和整行点击区域共用中轴。抽屉使用固定图标槽位，文字从同一基线开始。
         val rowHeight = context.dp(when { expanded -> 54f; compact -> 51f; else -> 60f })
         val gap = context.dp(when { expanded -> 4f; compact -> 2f; else -> 6f })
@@ -217,10 +246,25 @@ internal class NavigationPanel(
                     topMargin = context.dp(3f)
                 })
             }
-            list.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = gap })
+            list.addView(box, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                if (list.childCount > 0) topMargin = gap
+            })
             buttons[entry] = Parts(box, glyph, label, if (expanded) box else iconIndicator)
         }
-        addView(list, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        scroll.addView(list, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    fun updateMode(mode: NavigationMode, railWidth: Int) {
+        if (expanded) {
+            // 抽屉打开后，关闭按钮仍在原来 Logo 的位置。
+            logo.layoutParams = (logo.layoutParams as LayoutParams).apply {
+                gravity = Gravity.START
+                marginStart = context.dp((railWidth.coerceAtLeast(64) - 48) / 2f)
+            }
+            return
+        }
+        logo.contentDescription = if (mode == NavigationMode.RAIL) "收起导航" else "展开导航"
+        buttons.values.forEach { it.label.visibility = if (mode == NavigationMode.COLLAPSED) GONE else VISIBLE }
     }
 
     fun highlight(selected: RailDestination) {

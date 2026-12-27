@@ -102,7 +102,6 @@ import kotlin.math.roundToInt
 private const val HOME_DESTINATION = 100
 private const val ABOUT_DESTINATION = 101
 private const val FIRST_TOOL_DESTINATION = 1000
-private const val RAIL_MENU_ID = 202
 private const val DISPLAY_MENU_ID = 200
 internal const val UPDATE_INSTALL_HANDOFF_GUIDANCE = "请使用系统安装界面安装更新；如仍失败，请前往 GitHub 下载安装包手动安装。"
 
@@ -137,8 +136,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var content: FrameLayout
     private lateinit var rail: NavigationPanel
     private lateinit var expandedMenu: NavigationPanel
+    private lateinit var toolbarLogo: ImageView
     private var drawer: DrawerLayout? = null
-    private var permanentDrawer = false
     private var sidebarExpanded = true
     private val savedWidths = mutableMapOf<String, Float>()
     private val pages = mutableMapOf<String, ToolPage>()
@@ -147,7 +146,7 @@ class MainActivity : AppCompatActivity() {
     private val pendingSplit = PendingUiResult()
     private var overview: OverviewView? = null
     internal var backendSample: BackendSample? = null
-    private val railVisible get() = (!permanentDrawer || sidebarExpanded) && windowWidthDp >= 420f
+    private val navigationMode get() = NavigationMode.resolve(windowWidthDp, sidebarExpanded)
     private var activeDestination: Int? = null
     private var skipInitialHomeResumeRefresh = false
     private var windowWidthDp = 0f
@@ -202,7 +201,7 @@ class MainActivity : AppCompatActivity() {
      * 侧边导航栏常驻时扣掉它的宽度，折叠展开会改变可用宽度并触发页面重建。
      */
     val pageWidthDp: Float
-        get() = windowWidthDp - if (railVisible) railWidthDp.toFloat() else 0f
+        get() = windowWidthDp - navigationMode.railWidth(railWidthDp)
 
     private val openApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val callback = pendingApkSelection
@@ -588,7 +587,6 @@ class MainActivity : AppCompatActivity() {
         val uiDensity = uiContext.resources.displayMetrics.density
         windowWidthDp = widthPixels / uiDensity
         windowHeightDp = heightPixels / uiDensity
-        permanentDrawer = windowWidthDp >= 900f
         railWidthDp = PanePolicy.railWidth(windowWidthDp, windowHeightDp)
         updateWideLayout()
         drawer = null
@@ -627,9 +625,6 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(uiContext.colorOf(R.color.overview_surface))
             setTitleTextColor(uiContext.colorOf(R.color.overview_ink))
             setNavigationOnClickListener { showHome() }
-            menu.add(0, RAIL_MENU_ID, 0, "全部工具").apply {
-                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            }
             menu.add(0, NIGHT_MODE_MENU_ID, 2, nightModeAccessibilityLabel(requestedNightMode)).apply {
                 setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             }
@@ -642,10 +637,6 @@ class MainActivity : AppCompatActivity() {
             }
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
-                    RAIL_MENU_ID -> {
-                        toggleNavigation()
-                        true
-                    }
                     NIGHT_MODE_MENU_ID -> {
                         toggleNightMode()
                         true
@@ -659,13 +650,22 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        root.addView(toolbar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        toolbarLogo = uiContext.navigationLogo("展开导航", ::toggleNavigation)
+        root.addView(LinearLayout(uiContext).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(toolbarLogo, LinearLayout.LayoutParams(uiContext.dp(48f), uiContext.dp(48f)).apply {
+                marginStart = uiContext.dp(8f)
+            })
+            addView(toolbar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         content = FrameLayout(uiContext)
         content.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             if (view !== content || companionMode || view.width <= 0 || view.height <= 0) return@addOnLayoutChangeListener
             val measuredHeight = view.height / uiDensity
             val oldWidth = pageWidthDp
+            val oldMode = navigationMode
             windowWidthDp = (snackbarHost.width - snackbarHost.paddingLeft - snackbarHost.paddingRight) / uiDensity
+            if (oldMode != navigationMode) updateNavigationLayout()
             val changed = updateWideLayout(measuredHeight)
             if (changed || kotlin.math.abs(pageWidthDp - oldWidth) > 1f) {
                 view.post {
@@ -680,10 +680,9 @@ class MainActivity : AppCompatActivity() {
         root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         val body = LinearLayout(uiContext).apply { orientation = LinearLayout.HORIZONTAL }
         val destinations = RailDestination.entries
-        rail = NavigationPanel(uiContext, false, railWidthDp == 72, destinations, ::openNavigation, ::navigateTo)
-        expandedMenu = NavigationPanel(uiContext, true, false, destinations, ::closeNavigation, ::navigateTo)
-        rail.visibility = if (railVisible) View.VISIBLE else View.GONE
-        body.addView(rail, uiContext.dp(railWidthDp.toFloat()), ViewGroup.LayoutParams.MATCH_PARENT)
+        rail = NavigationPanel(uiContext, false, railWidthDp == 72, destinations, ::toggleNavigation, ::navigateTo)
+        expandedMenu = NavigationPanel(uiContext, true, railWidthDp == 72, destinations, ::closeNavigation, ::navigateTo)
+        body.addView(rail, 0, ViewGroup.LayoutParams.MATCH_PARENT)
         body.addView(root, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         drawer = DrawerLayout(uiContext).apply {
             addView(body, DrawerLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -691,7 +690,9 @@ class MainActivity : AppCompatActivity() {
             addView(expandedMenu, DrawerLayout.LayoutParams(uiContext.dp(width), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 gravity = GravityCompat.START
             })
+            setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED, GravityCompat.START)
         }
+        updateNavigationLayout()
         snackbarHost.addView(drawer, CoordinatorLayout.LayoutParams(
             CoordinatorLayout.LayoutParams.MATCH_PARENT, CoordinatorLayout.LayoutParams.MATCH_PARENT))
         setContentView(snackbarHost)
@@ -722,7 +723,7 @@ class MainActivity : AppCompatActivity() {
             page.refreshLayout()
             renderTool(animate = false)
         } ?: renderHome(animate = isInitialMount && !crossfade && themeTransition == null)
-        if (reopenDrawer) drawer?.openDrawer(GravityCompat.START, false)
+        if (reopenDrawer && navigationMode.usesDrawer) drawer?.openDrawer(GravityCompat.START, false)
     }
 
     private fun usePhoneCompanion(): Boolean {
@@ -769,17 +770,17 @@ class MainActivity : AppCompatActivity() {
         val home = group == RailDestination.HOME
         toolbar.navigationIcon = if (home) null else Glyph.BACK.drawable(uiContext, ink)
         toolbar.navigationContentDescription = if (home) null else "返回总览"
-        toolbar.menu.findItem(RAIL_MENU_ID).apply {
-            title = if (!permanentDrawer) "全部工具" else if (railVisible) "收起导航" else "展开导航"
-            contentDescription = title
-            icon = if (!permanentDrawer) ContextCompat.getDrawable(uiContext, R.drawable.ic_menu)?.mutate()?.apply {
-                setTint(ink)
-            } else (if (railVisible) Glyph.FOLD else Glyph.UNFOLD).drawable(uiContext, ink)
-        }
     }
 
-    private fun openNavigation() {
-        drawer?.openDrawer(GravityCompat.START, ToolboxMotion.isMotionEnabled(uiContext))
+    private fun updateNavigationLayout() {
+        val mode = navigationMode
+        val width = mode.railWidth(railWidthDp)
+        toolbarLogo.visibility = if (mode == NavigationMode.LOGO) View.VISIBLE else View.GONE
+        rail.visibility = if (mode == NavigationMode.LOGO) View.GONE else View.VISIBLE
+        rail.layoutParams = rail.layoutParams.apply { this.width = uiContext.dp(width.toFloat()) }
+        rail.updateMode(mode, width)
+        expandedMenu.updateMode(mode, width)
+        if (!mode.usesDrawer) drawer?.closeDrawer(GravityCompat.START, false)
     }
 
     private fun closeNavigation() {
@@ -787,13 +788,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleNavigation() {
-        if (!permanentDrawer) return openNavigation()
+        if (navigationMode.usesDrawer) {
+            drawer?.openDrawer(GravityCompat.START, ToolboxMotion.isMotionEnabled(uiContext))
+            return
+        }
         rememberPosition()
         sidebarExpanded = !sidebarExpanded
         (rail.parent as? ViewGroup)?.beginSmoothLayoutChange()
-        rail.visibility = if (railVisible) View.VISIBLE else View.GONE
-        val changed = updateWideLayout()
-        ToolboxDiagnostics.event("navigation", "rail", DiagnosticResult.SUCCESS, "visible=$railVisible mode=$paneMode")
+        updateNavigationLayout()
+        val changed = updateWideLayout(content.height / uiContext.resources.displayMetrics.density)
+        ToolboxDiagnostics.event("navigation", "rail", DiagnosticResult.SUCCESS, "visible=$sidebarExpanded mode=$paneMode")
         if (toolPage == null) renderHome(animate = false)
         else if (changed) {
             toolPage?.refreshLayout()
