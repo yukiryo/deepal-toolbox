@@ -39,4 +39,41 @@
     <color name="deepal_on_success_container">#0A381F</color>
     <color name="deepal_warning_container">#FFECC8</color>
     <color name="deepal_on_warning_container">#402800</color>
+
+    <!-- 车机总览与导航 -->
+    <color name="overview_surface">#F1F1FC</color>
+    <color name="overview_rail">#E6E5FA</color>
+    <color name="overview_primary">#304BBB</color>
+    <color name="overview_on_primary">#FFFFFF</color>
+    <color name="overview_active">#C9D3FF</color>
+    <color name="overview_on_active">#1B3387</color>
+    <color name="overview_ink">#192552</color>
+    <color name="overview_muted">#495478</color>
+    <color name="overview_blue">#224ACC</color>
+    <color name="overview_lime">#DEFF72</color>
+    <color name="overview_edge">#4266DB</color>
+    <color name="overview_plane">#183AB0</color>
+    <color name="overview_idle">#839AE9</color>
+    <color name="overview_auto">#F8FAFF</color>
+    <color name="overview_land">#CED8FF</color>
+    <color name="overview_navy">#183672</color>
+    <color name="overview_off">#E9EDFF</color>
+    <color name="overview_on_off">#414F71</color>
+    <color name="overview_live">#CBF0E2</color>
+    <color name="overview_on_live">#105348</color>
+    <color name="overview_melon">#FFB591</color>
+    <color name="overview_warm">#502718</color>
+    <color name="overview_hot">#682F19</color>
+    <color name="overview_on_hot">#FFF5EB</color>
+    <color name="overview_feature">#FFCFB8</color>
+    <color name="overview_highlight">#FFE4D8</color>
+    <color name="overview_peach">#FFDFD0</color>
+    <color name="overview_apricot">#FFC6AC</color>
+    <color name="overview_sheet">#FFFFFF</color>
+    <color name="overview_soft">#E1E6FF</color>
+    <color name="overview_ice">#E3E1FF</color>
+    <color name="overview_iris">#3A357F</color>
+    <color name="overview_violet">#5148A0</color>
+    <color name="overview_track">#E7EAFA</color>
+    <color name="overview_line">#C8D2E5</color>
 </resources>

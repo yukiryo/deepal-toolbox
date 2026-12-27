@@ -7,6 +7,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HudLyricsPagePolicyTest {
+    @Test fun directNavigationDefaultsToHudAndCannotRebuildAnUnrequestedMediaTab() {
+        val root = java.io.File("src/main/java/dev/deepal/toolbox")
+        val main = java.io.File(root, "MainActivity.kt").readText()
+        val open = main.substringAfter("private fun openTool(").substringBefore("private fun renderTool(")
+        assertTrue(open.contains("tab ?: MediaTab.HUD"))
+        assertTrue(open.contains("saved.openTab("))
+        val page = java.io.File(root, "tools/HudLyricsPage.kt").readText()
+        assertEquals(1, Regex("(?m)^        startPolling\\(\\)$").findAll(page).count())
+        assertTrue(page.contains("rememberTab()"))
+        val phone = java.io.File(root, "companion/CompanionScreen.kt").readText()
+        assertTrue(phone.contains("pendingResult.deliver()"))
+        assertTrue(phone.contains("setOnCancelListener { declinePending() }"))
+        assertTrue(phone.contains("pendingExternalApk !== pending"))
+    }
+
+    @Test fun mediaMountIsLazyAndReflowDoesNotCancelJobsOrSaveTwice() {
+        val root = java.io.File("src/main/java/dev/deepal/toolbox")
+        val page = java.io.File(root, "tools/HudLyricsPage.kt").readText()
+        val reflow = page.substringAfter("override fun refreshLayout()").substringBefore("private fun mount(")
+        assertFalse(reflow.contains("dispose("))
+        assertFalse(reflow.contains("cancel("))
+        assertTrue(page.contains("bodies.getOrPut(tab)"))
+        assertTrue(page.contains("selected == tab) return"))
+        assertTrue(page.contains("if (initialSpeedTested || disposed) return"))
+        assertTrue(page.contains("if (view.isAttachedToWindow) update()"))
+        assertTrue(page.contains("pureDraft ?: state.pureMusicCustom"))
+        assertTrue(page.contains("unmatchedDraft ?: state.unmatchedCustom"))
+        val main = java.io.File(root, "MainActivity.kt").readText()
+        val split = main.substringAfter("fun openInstallFromSplit(").substringBefore("private fun externalApkUriFromIntent")
+        assertTrue(split.contains("canLeaveTool(fromSplit = true)"))
+        assertFalse(split.contains("toolPage?.dispose()"))
+        for (source in listOf("External", "Update")) {
+            val function = main.substringAfter("fun openInstallFrom$source(").substringBefore("val next = AdbInstallPage")
+            assertTrue(function.contains("canLeaveTool()"))
+        }
+    }
+
 
     @Test
     fun refreshButtonEnabledOnlyWhenActiveGrantedAndIdle() {

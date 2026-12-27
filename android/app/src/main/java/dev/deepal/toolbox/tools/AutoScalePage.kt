@@ -110,7 +110,8 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
 
     override fun refreshLayout() {
         if (disposed) return
-        closeDialog()
+        // 重排不改变选择请求的代次，列表加载和未确认的选择继续归原弹窗处理。
+        activeDialog?.let { activity.fitDialogWindow(it) }
         val context = activity.uiContext
         // 修正版 M3 两窗格：主窗格放应用列表（无卡中卡），支持窗格固定 360dp 满高承接本机 ADB 与监测服务状态。
         // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
@@ -386,6 +387,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         pollJob?.cancel()
         pollJob = scope.launch {
             while (!disposed) {
+                if (!view.isAttachedToWindow) { delay(POLL_INTERVAL_MS); continue }
                 val requestedEpoch = operationEpoch
                 if (!isBusy) {
                     val pruned = if (

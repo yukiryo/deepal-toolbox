@@ -87,7 +87,12 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private var context: Context = activity
     private var collector: Job? = null
     private var mounted = false
+    private val pendingResult = PendingUiResult()
+    internal val taskInProgress: Boolean
+        get() = pendingResult.waiting || (collector != null && model.state.value.let { it.busy || it.quickInstall.busy })
     private var navState = CompanionNavState()
+    private val positions = mutableMapOf<CompanionNavState, PagePosition>()
+    private var displayed: Pair<CompanionNavState, View>? = null
     private val updateSettingsState = UpdateSettingsPanel.State()
     private var moreSection: CompanionMoreSection? = null
     private var wasBusy = false
@@ -153,15 +158,17 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     // 无论首帧是手机还是车机，都在 Activity STARTED 前注册；旋转后无需重新注册。
     private val pickApks = activity.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (mounted && uris.isNotEmpty()) confirm("安装选中的 APK", "将 ${uris.size} 个 APK 安装到已连接的车机。分片应用请同时选择 base APK 和全部分片。") {
-            model.installDocuments(uris)
+        if (uris.isNotEmpty()) pendingResult.receive(mounted) {
+            confirm("安装选中的 APK", "将 ${uris.size} 个 APK 安装到已连接的车机。分片应用请同时选择 base APK 和全部分片。") {
+                model.installDocuments(uris)
+            }
         }
     }
     private val pickFile = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (mounted && uri != null) model.pushDocument(uri)
+        if (uri != null) pendingResult.receive(mounted) { model.pushDocument(uri) }
     }
     private val saveScreenshot = activity.registerForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
-        if (mounted && uri != null) model.saveScreenshot(uri)
+        if (uri != null) pendingResult.receive(mounted) { model.saveScreenshot(uri) }
     }
 
     fun createView(uiContext: Context): CoordinatorLayout {
@@ -296,10 +303,12 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
                 model.state.collect { state -> if (mounted) update(state) }
             }
         }
+        pendingResult.deliver()
         return root
     }
 
     fun detach() {
+        rememberPage()
         mounted = false
         activity.dismissMessage()
         dismissQuickSheetForDetach()
@@ -428,7 +437,13 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         recentItems = null; scanItems = null; localItems = emptyList(); carItems = emptyList()
     }
 
+    private fun rememberPage() {
+        displayed?.let { (key, view) -> positions.getOrPut(key) { PagePosition() }.remember(view) }
+        displayed = null
+    }
+
     private fun renderPage(direction: PageDirection = PageDirection.NONE) {
+        rememberPage()
         releasePage()
         moreMenuItem?.isVisible = CompanionUiPolicy.showsMoreAction(navState.showingMore, navState.managingApps)
         syncNavigationSelection()
@@ -462,6 +477,8 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
             else -> toolsPage().also { activeScrollContainer = it }
         }
         page.transitionPage(content, direction, animate = direction != PageDirection.NONE)
+        displayed = navState to content
+        if (!pendingFocusQuickInstallCard) positions[navState]?.restore(content)
         updateCapsuleVisibility(animate = direction != PageDirection.NONE)
         update(model.state.value)
         if (!navState.showingMore && navState.tab == CompanionDestination.INSTALL) {
@@ -816,7 +833,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
 
     fun installExternalApkToCar(stagedFile: File, displayName: String, sizeBytes: Long) {
         val current = model.state.value
-        if (canOperate(current)) {
+        if (canOperate(current) && !current.quickInstall.busy) {
             if (navState.showingMore || navState.managingApps || navState.tab != CompanionDestination.INSTALL) {
                 select(CompanionDestination.INSTALL)
             }
@@ -844,20 +861,32 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         if (!state.session.connected || state.busy || state.quickInstall.busy) return
         if (promptedPendingFile == pending.file || pendingExternalDialog?.isShowing == true) return
         promptedPendingFile = pending.file
+        fun declinePending() {
+            if (model.state.value.pendingExternalApk !== pending) return
+            promptedPendingFile = null
+            model.clearPendingExternalApk()
+        }
         val dialog = MaterialAlertDialogBuilder(context)
             .setTitle("安装已暂存的外部安装包")
             .setMessage("车机已连接，是否立即将「${pending.displayName}」（${size(pending.sizeBytes)}）安装到车机？")
             .setPositiveButton("立即安装") { _, _ ->
-                if (!mounted) return@setPositiveButton
+                if (!mounted || model.state.value.pendingExternalApk !== pending) return@setPositiveButton
+                if (!canOperate(model.state.value) || model.state.value.quickInstall.busy) {
+                    promptedPendingFile = null
+                    activity.showMessage("车机暂不可用，已保留安装包")
+                    return@setPositiveButton
+                }
                 select(CompanionDestination.INSTALL)
                 model.installPendingExternalApk()
             }
-            .setNegativeButton("暂不安装") { _, _ ->
-                model.clearPendingExternalApk()
-            }
+            .setNegativeButton("暂不安装") { _, _ -> declinePending() }
+            .setOnCancelListener { declinePending() }
             .create()
         dialog.setOnDismissListener {
-            if (pendingExternalDialog === dialog) pendingExternalDialog = null
+            if (pendingExternalDialog === dialog) {
+                pendingExternalDialog = null
+                if (model.state.value.pendingExternalApk !== pending) maybePromptPendingExternalApk(model.state.value)
+            }
         }
         pendingExternalDialog = dialog
         dialog.show()

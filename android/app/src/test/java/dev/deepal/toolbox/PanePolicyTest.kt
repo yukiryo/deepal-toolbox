@@ -13,6 +13,22 @@ import org.junit.Test
  * - 统一间距：https://m3.material.io/foundations/layout/grids-spacing/spacing
  */
 class PanePolicyTest {
+    @Test fun railAndDashboardUseRemainingSpace() {
+        for ((w, h, rail) in listOf(Triple(1280,720,100), Triple(853,480,88), Triple(640,360,72))) {
+            assertEquals(rail, PanePolicy.railWidth(w.toFloat(), h.toFloat()))
+        }
+        assertEquals(true, PanePolicy.overviewColumns(765f, 410f, 1f))
+        assertEquals(false, PanePolicy.overviewColumns(568f, 290f, 1f))
+        assertEquals(false, PanePolicy.overviewColumns(765f, 410f, 1.5f))
+        assertEquals(false, PanePolicy.overviewColumns(1180f, 200f, 1f))
+        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(765f, 480f, 1f))
+        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(900f, 320f, 1f))
+        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(900f, 720f, 2f))
+        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.toolMode(1180f, 720f, 1f))
+        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(1400f, 720f, 2f))
+        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(930f, 432f - 54f - 52f, 1f))
+    }
+
 
     @Test
     fun compactAndMediumUseStackedPanes() {

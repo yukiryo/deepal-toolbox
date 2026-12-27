@@ -50,7 +50,7 @@ import kotlinx.coroutines.withContext
  * 点卡片跳转和一行状态。页面只负责挂载和每秒刷新，安装、卸载、媒体会话与诊断都在 mediacard 模块内。
  */
 class MediaCardPanel(
-    private val context: Context,
+    private var context: Context,
     private val host: Host
 ) {
     interface Host {
@@ -84,7 +84,19 @@ class MediaCardPanel(
     private var dialog: AlertDialog? = null
     private val appLabels = HashMap<String, String>()
 
-    val view: View = buildCard()
+    internal val operationPending get() = busy || pickerJob?.isActive == true
+    private var pickerJob: Job? = null
+    private var cardView: View = buildCard()
+    val view: View get() = cardView
+
+    internal fun rebind(next: Context): View {
+        if (context !== next) {
+            context = next
+            lastSnapshot = null
+            cardView = buildCard()
+        }
+        return cardView
+    }
 
     private var presentCheckInFlight: String? = null
     private var lastVerifiedMissingPackage: String? = null
@@ -431,7 +443,8 @@ class MediaCardPanel(
             host.showMessage("已安装 ${MediaCardSlots.label(state.installedPackage)}，先卸载才能换")
             return
         }
-        scope.launch {
+        if (pickerJob?.isActive == true) return
+        pickerJob = scope.launch {
             val occupied = withContext(Dispatchers.IO) {
                 slots.filter { slot -> MediaCardSlots.visibleInstalled(appContext, slot.packageName) }
                     .map { it.packageName }
@@ -585,7 +598,8 @@ class MediaCardPanel(
 
     private fun chooseJumpTarget() {
         if (disposed || busy) return
-        scope.launch {
+        if (pickerJob?.isActive == true) return
+        pickerJob = scope.launch {
             val apps = withContext(Dispatchers.IO) { LandscapeCompatController.launchableApps(appContext) }
             if (disposed) return@launch
             val entries = ArrayList<AppEntry>(apps.size + 1)

@@ -36,7 +36,7 @@ import dev.deepal.toolbox.ui.updateBadge
  * 免 root、免安装桥，通过车机 SystemUI 标准场景窗在顶部灵动岛展示歌名或实时歌词。
  */
 class SceneIslandPanel(
-    private val context: Context,
+    private var context: Context,
     private val host: Host
 ) {
     interface Host {
@@ -64,7 +64,17 @@ class SceneIslandPanel(
     private var statusView: MaterialTextView? = null
     private var errorView: MaterialTextView? = null
 
-    val view: View = buildCard()
+    private var cardView: View = buildCard()
+    val view: View get() = cardView
+
+    internal fun rebind(next: Context): View {
+        if (context !== next) {
+            context = next
+            lastSnapshot = null
+            cardView = buildCard()
+        }
+        return cardView
+    }
 
     fun refresh() {
         if (disposed) return

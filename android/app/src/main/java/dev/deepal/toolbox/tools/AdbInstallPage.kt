@@ -110,6 +110,8 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
 
+internal fun installPickerNoResultDetail(retained: Boolean) = "reason=no_result retained=$retained"
+
 /**
  * 安装 APK 页面：
  * 遵循 Material Design 3 与 Android 官方交互规范：
@@ -248,7 +250,11 @@ class AdbInstallPage(
             probeLocalAdb(autoTriggered = true)
         }
         if (quickCarInstallSource != null) {
-            view.post { if (!disposed) startQuickCarInstall(quickCarInstallSource) }
+            // 跟随本次安装会话，视图重排不会吞掉或重发这次请求。
+            scope.launch {
+                kotlinx.coroutines.yield()
+                if (!disposed) startQuickCarInstall(quickCarInstallSource)
+            }
         }
     }
 
@@ -991,23 +997,25 @@ class AdbInstallPage(
         logAction("installer", "select", "打开 APK 选择器")
         activity.chooseApk { uri ->
             if (disposed || quickMode) return@chooseApk
+            // 取消、请求被替换和启动失败都会返回空值，保留当前选择及其来源提示。
+            if (uri == null) {
+                logAction("installer", "select", installPickerNoResultDetail(selectedApk != null), DiagnosticResult.FAILURE)
+                return@chooseApk
+            }
+            val rawName = uri.queryDisplayName(activity, fallback = "")
             selectedApk = uri
-            val rawName = uri?.queryDisplayName(activity, fallback = "")
-            fileText = if (uri == null) "尚未选择 APK" else ApkFileNamingPolicy.displayNameForUi(rawName)
-            statusText = when {
-                uri == null -> "已取消选择，可继续处理当前 APK。"
-                ApkFileNamingPolicy.isNumberedApkName(rawName) ->
-                    "已选择 QQ/微信安装包（安装时将自动按标准 APK 处理）。请先核对来源，再开始安装。"
-                else -> "已选择安装包。请先核对来源，再开始安装。"
+            fileText = ApkFileNamingPolicy.displayNameForUi(rawName)
+            statusText = if (ApkFileNamingPolicy.isNumberedApkName(rawName)) {
+                "已选择 QQ/微信安装包（安装时将自动按标准 APK 处理）。请先核对来源，再开始安装。"
+            } else {
+                "已选择安装包。请先核对来源，再开始安装。"
             }
-            if (uri != null) {
-                ToolboxDiagnostics.event(
-                    "installer",
-                    "select_kind",
-                    DiagnosticResult.SUCCESS,
-                    ApkFileNamingPolicy.formatDiagnosticDetail("install_page", ApkFileNamingPolicy.kindLabel(rawName))
-                )
-            }
+            ToolboxDiagnostics.event(
+                "installer",
+                "select_kind",
+                DiagnosticResult.SUCCESS,
+                ApkFileNamingPolicy.formatDiagnosticDetail("install_page", ApkFileNamingPolicy.kindLabel(rawName))
+            )
             updateControls()
         }
     }

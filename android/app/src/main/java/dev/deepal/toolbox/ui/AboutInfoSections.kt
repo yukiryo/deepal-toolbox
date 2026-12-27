@@ -61,12 +61,18 @@ internal class AboutInfoSections(
         context.addSpace(diagnostics, 12)
         val export = context.button("导出诊断日志", ButtonStyle.TONAL, onExport)
         diagnostics.addView(export, fillWrap())
-        exportCollector = activity.lifecycleScope.launch {
-            activity.exportDiagnosticsBusy.collect { busy ->
-                export.isEnabled = !busy
-                export.text = if (busy) "正在整理诊断日志…" else "导出诊断日志"
+        export.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                exportCollector?.cancel()
+                exportCollector = activity.lifecycleScope.launch {
+                    activity.exportDiagnosticsBusy.collect { busy ->
+                        export.isEnabled = !busy
+                        export.text = if (busy) "正在整理诊断日志…" else "导出诊断日志"
+                    }
+                }
             }
-        }
+            override fun onViewDetachedFromWindow(v: View) = dispose()
+        })
 
         context.addSupportingNotice(
             if (compact) context.addPaneCard(parent) else parent,

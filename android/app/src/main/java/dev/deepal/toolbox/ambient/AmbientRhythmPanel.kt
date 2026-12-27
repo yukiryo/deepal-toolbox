@@ -57,7 +57,7 @@ import dev.deepal.toolbox.ui.updateBadge
  * - 3. 高级设置：标准 M3 分隔线 + 默认折叠双行列表项（收纳「采集音源」与「接管 QQ 音乐」）。
  */
 class AmbientRhythmPanel(
-    private val context: Context,
+    private var context: Context,
     private val host: Host
 ) {
     interface Host {
@@ -95,7 +95,18 @@ class AmbientRhythmPanel(
     private var statusView: MaterialTextView? = null
     private var errorView: MaterialTextView? = null
 
-    val view: View = buildCard()
+    private var cardView: View = buildCard()
+    val view: View get() = cardView
+
+    internal fun rebind(next: Context): View {
+        if (context !== next) {
+            previewView?.dispose()
+            context = next
+            lastSnapshot = null
+            cardView = buildCard()
+        }
+        return cardView
+    }
 
     fun refresh() {
         if (disposed) return

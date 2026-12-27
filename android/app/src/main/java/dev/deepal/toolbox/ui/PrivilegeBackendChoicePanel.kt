@@ -63,6 +63,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
                 switching = pending
                 displayBackend = selected
                 if (pending) {
+                    activity.backendSample = null
                     result.text = "正在切换到 ${optionsStateLabel(selected)}…"
                 } else if (status != null) {
                     val message = PrivilegeBackendChoicePolicy.resultMessage(selected, status)
@@ -151,6 +152,9 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
             }
             if (!isAttachedToWindow) return@launch
             val currentSelected = PrivilegeRuntime.selected(activity.applicationContext)
+            activity.backendSample = probed[selected]?.takeIf {
+                currentSelected == selected && !switching && !recovering && recoveryOld == null
+            }?.let { BackendSample(it, android.os.SystemClock.elapsedRealtime()) }
             latestState = probed[currentSelected] ?: PrivilegeRuntime.cachedState(activity.applicationContext, currentSelected)
             availabilities = PrivilegeBackend.entries.associateWith { backend ->
                 probed[backend]?.availability ?: PrivilegeRuntime.cachedState(activity.applicationContext, backend).availability

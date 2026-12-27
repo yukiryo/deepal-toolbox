@@ -18,6 +18,39 @@ import java.io.File
  * 3. 主窗格列禁止裸 `addView(...)` 非卡片内容（已包卡片的视图需标 `// allow-bare-pane: 原因`）。
  */
 class LayoutPanelGuardTest {
+    @Test fun reflowKeepsPickerAndPendingSelectionWhileClosingTheActivityStillReleasesIt() {
+        val root = resolveSourceDir()
+        for (file in listOf("AutoScalePage.kt", "ForceLandscapePage.kt")) {
+            val source = File(root, file).readText()
+            val refresh = source.substringAfter("override fun refreshLayout() {").substringBefore("\n    }")
+            if ("closeDialog()" in refresh || "activeDialog" !in refresh) fail("$file 重排会丢弃选择或未返回的结果")
+            if ("closeDialog()" !in source.substringAfter("override fun dispose()")) fail("$file 销毁时未释放选择器")
+        }
+    }
+    @Test fun normalNavigationMustNotUseTheDisabledStateLayer() {
+        val root = resolveSourceDir().parentFile
+        val nav = File(root, "ui/NavigationViews.kt").readText()
+        if ("-android.R.attr.state_enabled" !in nav || "addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))" !in nav)
+            fail("普通状态必须透明，禁用蒙层不得作为默认状态")
+        val overview = File(root, "ui/OverviewState.kt").readText()
+        if ("getApplicationInfo(" !in overview || "MediaCardSlots.isInstalled(" in overview)
+            fail("总览只应通过本机包管理器核对已记录卡片，不可发起连接")
+    }
+
+
+    @Test fun overviewMustStayReadOnlyAndUseTheSharedBreakpoints() {
+        val root = resolveSourceDir().parentFile
+        val overview = File(root, "ui/OverviewView.kt").readText()
+        val state = File(root, "ui/OverviewState.kt").readText()
+        for (call in listOf("PrivilegeRuntime.state(", "LocalAdbRuntime.", "requestPermissions(",
+            "MediaCardPanel(", "HudGateway.", ".edit()", "ToolboxPreferences.readSnapshot(")) {
+            if (call in overview || call in state) fail("总览不应执行 $call")
+        }
+        if ("PanePolicy.overviewColumns(" !in overview || "R.drawable.ic_toolbox" !in overview) fail("总览断点或原版图标缺失")
+        val main = File(root, "MainActivity.kt").readText()
+        if ("PanePolicy.railWidth(" !in main || "RailDestination.entries" !in main) fail("导航没有使用统一分组或可用宽度")
+        if ("PanePolicy.toolMode(" !in File(root, "ui/ViewKit.kt").readText()) fail("工具页绕过可用尺寸判断")
+    }
 
     private val allowMarker = "allow-two-column"
     private val allowBarePaneMarker = "allow-bare-pane"

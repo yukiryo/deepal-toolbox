@@ -52,6 +52,22 @@ object PanePolicy {
     /** M3 列表行高（dp）：三行。 */
     const val LIST_ROW_THREE_LINE_DP = 88f
 
+    internal fun railWidth(width: Float, height: Float): Int = when {
+        width < 720f || height < 440f -> 72
+        width >= 1100f && height >= 600f -> 100
+        else -> 88
+    }
+
+    // 总览只需容纳入口。工具页另留足正文、固定支持窗格、外边距和间隙。
+    internal fun overviewColumns(width: Float, height: Float, fontScale: Float): Boolean =
+        width >= 700f * fontScale.coerceAtLeast(1f) && height >= 350f
+
+    internal fun toolMode(width: Float, height: Float, fontScale: Float): PaneMode {
+        val body = minOf(width, MAX_PAGE_WIDTH_DP) - 2 * PAGE_HORIZONTAL_MARGIN_DP - PANE_SPACER_DP - SUPPORTING_PANE_WIDTH_DP
+        return if (height >= 400f && body >= 408f * fontScale.coerceAtLeast(1f)) paneMode(width)
+            else PaneMode.STACKED
+    }
+
     enum class PaneMode { SIDE_BY_SIDE, STACKED }
 
     /** ≥840dp（Expanded）并排；不足则上下堆叠（支持窗格落到主窗格下方）。 */

@@ -180,11 +180,11 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 当前正式版 | `2.4.0` / versionCode 98（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
-| 上一正式版 | `2.3.0` / versionCode 97（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.3.0)） |
+| 当前正式版 | `2.5.2` / versionCode 101（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
+| 上一正式版 | `2.5.1` / versionCode 100（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.5.1)） |
 | 已发布版本 | 57 个 Release（含 Pre-release） |
 | 代码规模 | 156 个 Kotlin 源文件，约 5.0 万行非空代码 |
-| 单元测试 | 65 个测试文件、778 项 `@Test` |
+| 单元测试 | 67 个测试文件、801 项 `@Test` |
 | 支持系统 | Android 8.0（API 26）及以上，targetSdk 36 |
 | 开源协议 | GNU GPL-3.0 |
 

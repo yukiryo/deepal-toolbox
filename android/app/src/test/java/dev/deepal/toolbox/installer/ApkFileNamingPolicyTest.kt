@@ -1,6 +1,9 @@
 package dev.deepal.toolbox.installer
 
 import dev.deepal.toolbox.diagnostics.DiagnosticRedactor
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
+import dev.deepal.toolbox.tools.installPickerNoResultDetail
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -178,6 +181,44 @@ class ApkFileNamingPolicyTest {
         )
         assertEquals("entry=external_view kind=apk_numbered size_bytes=123456 target=car reason=missing_manifest", detail)
         assertEquals(detail, DiagnosticRedactor.redact(detail))
+    }
+
+    @Test
+    fun installPickerReturnsBeforeChangingSelectionWhenNoDocumentIsDelivered() {
+        val page = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
+        val callback = page.substringAfter("private fun chooseApk()", "").substringBefore("private fun installApk()")
+            .replace(Regex("""(?s)/\*.*?\*/|//[^\r\n]*"""), "")
+            .replace(Regex("""\s+"""), "")
+            .substringAfter("activity.chooseApk{uri->", "")
+        val guard = callback.indexOf("if(uri==null){")
+        val write = callback.indexOf("selectedApk=uri")
+        assertTrue("必须先判空再写入选择", guard >= 0 && guard < write)
+        assertEquals("if(disposed||quickMode)return@chooseApk", callback.take(guard))
+        assertEquals(
+            """logAction("installer","select",installPickerNoResultDetail(selectedApk!=null),DiagnosticResult.FAILURE)return@chooseApk""",
+            callback.substringAfter("if(uri==null){").substringBefore("}")
+        )
+        assertTrue(callback.contains("fileText=ApkFileNamingPolicy.displayNameForUi(rawName)"))
+        assertTrue(callback.contains("ApkFileNamingPolicy.isNumberedApkName(rawName)"))
+        assertTrue(page.contains("install?.isEnabled = !isBusy && selectedApk != null"))
+    }
+
+    @Test
+    fun installPickerReportOnlyExposesRetentionAndFileKind() {
+        val events = tempFolder.newFile("events.current.txt")
+        for (retained in listOf(false, true)) {
+            val detail = installPickerNoResultDetail(retained)
+            assertEquals("reason=no_result retained=$retained", detail)
+            events.appendText(requireNotNull(ToolboxDiagnostics.formatEventLine("installer", "select", DiagnosticResult.FAILURE, detail, null)))
+        }
+        val name = "content://private-provider/secret-dir/private-name.apk.1"
+        val detail = ApkFileNamingPolicy.formatDiagnosticDetail("install_page", ApkFileNamingPolicy.kindLabel(name))
+        events.appendText(requireNotNull(ToolboxDiagnostics.formatEventLine("installer", "select_kind", DiagnosticResult.SUCCESS, detail, null)))
+        val report = ToolboxDiagnostics.readReportContent(tempFolder.root, "")
+        assertTrue(report.contains("reason=no_result retained=false"))
+        assertTrue(report.contains("reason=no_result retained=true"))
+        assertTrue(report.contains("entry=install_page kind=apk_numbered"))
+        assertFalse(listOf("content:", "private-provider", "secret-dir", "private-name").any { it in report })
     }
 
     @Test

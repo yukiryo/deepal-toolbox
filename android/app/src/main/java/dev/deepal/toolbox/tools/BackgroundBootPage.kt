@@ -223,7 +223,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             while (true) {
                 delay(1000)
                 if (disposed) break
-                update()
+                if (view.isAttachedToWindow) update()
             }
         }
     }

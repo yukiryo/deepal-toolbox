@@ -296,6 +296,10 @@ fun FrameLayout.transitionPage(
         FrameLayout.LayoutParams.MATCH_PARENT,
         FrameLayout.LayoutParams.MATCH_PARENT
     )
+    // 快速切回时同一页面可能还在执行上一次离场动画。
+    incoming.animate().cancel()
+    incoming.setTag(R.id.deepal_motion_exiting, false)
+    incoming.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     (incoming.parent as? ViewGroup)?.removeView(incoming)
 
     val staleExiting = mutableListOf<View>()
@@ -358,7 +362,7 @@ fun FrameLayout.transitionPage(
                     .scaleY(0.985f)
                     .setDuration(MotionPolicy.DURATION_PAGE_EXIT_MS)
                     .setInterpolator(ToolboxMotion.EMPHASIZED_ACCELERATE)
-                    .withEndAction { (departing.parent as? ViewGroup)?.removeView(departing) }
+                    .withEndAction { if (departing.getTag(R.id.deepal_motion_exiting) == true) removeView(departing) }
                     .start()
 
                 incoming.alpha = 0f
@@ -383,7 +387,7 @@ fun FrameLayout.transitionPage(
                     .scaleY(0.985f)
                     .setDuration(MotionPolicy.DURATION_PAGE_EXIT_MS)
                     .setInterpolator(ToolboxMotion.EMPHASIZED_ACCELERATE)
-                    .withEndAction { (departing.parent as? ViewGroup)?.removeView(departing) }
+                    .withEndAction { if (departing.getTag(R.id.deepal_motion_exiting) == true) removeView(departing) }
                     .start()
 
                 incoming.alpha = 0f
@@ -407,7 +411,7 @@ fun FrameLayout.transitionPage(
                     .scaleY(0.985f)
                     .setDuration(140L)
                     .setInterpolator(ToolboxMotion.EMPHASIZED_ACCELERATE)
-                    .withEndAction { (departing.parent as? ViewGroup)?.removeView(departing) }
+                    .withEndAction { if (departing.getTag(R.id.deepal_motion_exiting) == true) removeView(departing) }
                     .start()
 
                 incoming.alpha = 0f

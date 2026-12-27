@@ -125,7 +125,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
 
     override fun refreshLayout() {
         if (disposed) return
-        closeDialog()
+        activeDialog?.let { activity.fitDialogWindow(it) }
         lastRenderSignature = null
         lastListHintText = null
         lastStateText = null
@@ -250,6 +250,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                     delay(POLL_INTERVAL_MS)
                     if (disposed) break
                 }
+                if (!view.isAttachedToWindow) { firstTick = false; continue }
                 val epochAtStart = operationEpoch
                 if (!isBusy && activeDialog == null) {
                     val shouldPrune = firstTick || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)

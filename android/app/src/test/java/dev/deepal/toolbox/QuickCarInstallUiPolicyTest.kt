@@ -179,9 +179,14 @@ class QuickCarInstallUiPolicyTest {
             assertEquals(eligible, OnboardingPolicy.showPhoneQuickInstallBanner(1, eligible))
         }
         val main = source("MainActivity.kt")
-        val home = main.substringAfter("private fun renderHome(").substringBefore("private fun createHomeToolCard")
+        val home = main.substringAfter("private fun renderHome(").substringBefore("internal fun isPhoneQuickInstallEligible")
         assertTrue(home.contains("if (isPhoneQuickInstallEligible())"))
-        assertTrue(home.indexOf("QuickInstallSource.HOME_CARD") < home.indexOf("TOOLS.chunked(2)"))
+        val start = home.indexOf("if (isPhoneQuickInstallEligible())")
+        val button = home.indexOf("openQuickInstallToCar(QuickInstallSource.HOME_CARD)")
+        assertTrue(start >= 0 && button > start && button < home.indexOf("OverviewView("))
+        assertTrue(main.contains("DeviceRoleDetector.detect(this) == DeviceRole.PHONE_OR_OTHER"))
+        assertTrue(main.substringAfter("fun openQuickInstallToCar(").substringBefore("private fun openTool(")
+            .contains("quickCarInstallSource = source"))
     }
 
     @Test fun quickEventsSurviveTheRealReportFormatterWithoutSensitiveValues() {

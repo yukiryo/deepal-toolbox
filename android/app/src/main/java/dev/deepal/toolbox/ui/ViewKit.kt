@@ -384,7 +384,9 @@ fun Context.twoPanePageRoot(
     focusContent: (LinearLayout) -> Unit,
     supportingContent: (LinearLayout) -> Unit
 ): View {
-    val mode = PanePolicy.paneMode(widthDp)
+    val heightDp = (this as? ToolDisplayContext)?.paneHeightDp
+        ?: (resources.displayMetrics.heightPixels / resources.displayMetrics.density)
+    val mode = PanePolicy.toolMode(widthDp, heightDp, resources.configuration.fontScale)
     val focus = paneColumn()
     focusContent(focus)
 

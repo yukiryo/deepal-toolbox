@@ -18,38 +18,9 @@ import dev.deepal.toolbox.hud.HudState
 import dev.deepal.toolbox.hud.HudStatusPolicy
 import dev.deepal.toolbox.island.SceneIslandPanel
 import dev.deepal.toolbox.mediacard.MediaCardPanel
-import dev.deepal.toolbox.ui.BadgeTone
-import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.CardStyle
-import dev.deepal.toolbox.ui.ExpandableOptionView
-import dev.deepal.toolbox.ui.InlineInputField
-import dev.deepal.toolbox.ui.PageRefreshPolicy
-import dev.deepal.toolbox.ui.PageRefreshSnapshot
-import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addDivider
-import dev.deepal.toolbox.ui.addListRow
-import dev.deepal.toolbox.ui.addPaneCard
-import dev.deepal.toolbox.ui.addSpace
-import dev.deepal.toolbox.ui.addSupportingNotice
-import dev.deepal.toolbox.ui.addSupportingSection
-import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.card
-import dev.deepal.toolbox.ui.column
-import dev.deepal.toolbox.ui.dp
-import dev.deepal.toolbox.ui.inlineInput
-import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.materialSwitch
-import dev.deepal.toolbox.ui.setTextAnimated
-import dev.deepal.toolbox.ui.setTextImmediate
-import dev.deepal.toolbox.ui.setVisibilityAnimated
-import dev.deepal.toolbox.ui.statusBadge
-import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoPanePageRoot
-import dev.deepal.toolbox.ui.updateBadge
+import dev.deepal.toolbox.ui.*
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,15 +31,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class HudLyricsPage(private val activity: MainActivity) : ToolPage {
-    override val isBusy: Boolean = false
+class HudLyricsPage internal constructor(
+    private val activity: MainActivity, private var selected: MediaTab
+) : ToolPage {
+    constructor(activity: MainActivity) : this(activity, MediaTab.HUD)
+    override val isBusy: Boolean get() = mediaCardPanel?.operationPending == true
     override lateinit var view: View
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var disposed = false
     private var updating = false
     private var lastEnsureAt = 0L
-    private var state = HudGateway.state(activity)
+    private lateinit var state: HudState
     private var toggle: MaterialSwitch? = null
     private var status: MaterialTextView? = null
     private var statusChip: MaterialTextView? = null
@@ -105,36 +79,130 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     private var ambientRhythmPanel: AmbientRhythmPanel? = null
     private var lastSnapshot: PageRefreshSnapshot? = null
 
+    private val bodies = mutableMapOf<MediaTab, View>()
+    private val positions = MediaTab.entries.associateWith { PagePosition() }
+    private var pureDraft: String? = null
+    private var unmatchedDraft: String? = null
+
     init {
         refreshLayout()
         startPolling()
-        triggerInitialSpeedTest()
+    }
+
+    // 切换窗口后直接进入目标视图，避免先加载旧标签触发无关操作。
+    internal fun openTab(tab: MediaTab, reflow: Boolean, source: String) {
+        if (reflow) {
+            rebuild(tab, source)
+        } else if (selected != tab) {
+            mount(body(tab), false, tab, source)
+        }
+    }
+
+    internal fun select(tab: MediaTab) {
+        if (disposed || selected == tab) return
+        val detail = "page=media tab=$tab source=tab"
+        if (mediaCardPanel?.operationPending == true && selected == MediaTab.CARD) {
+            ToolboxDiagnostics.event("media_ui", "select", DiagnosticResult.FAILURE, "$detail reason=busy")
+            activity.showMessage("请等待主页卡片操作完成")
+            return
+        }
+        ToolboxDiagnostics.event("media_ui", "select", DiagnosticResult.START, detail)
+        val next = runCatching { body(tab) }.getOrElse {
+            ToolboxDiagnostics.event("media_ui", "select", DiagnosticResult.FAILURE, "$detail type=${it.javaClass.simpleName}")
+            activity.showError("媒体视图暂时无法打开，请重试。")
+            return
+        }
+        rememberTab()
+        mount(next, true, tab, "tab")
+    }
+
+    internal fun rememberTab() {
+        bodies[selected]?.let { positions.getValue(selected).remember(it) }
     }
 
     override fun refreshLayout() {
         if (disposed) return
-        val context = activity.uiContext
-        updating = false
-        lastSnapshot = null
-        mediaCardPanel?.dispose()
-        mediaCardPanel = null
-        sceneIslandPanel?.dispose()
-        sceneIslandPanel = null
-        ambientRhythmPanel?.dispose()
-        ambientRhythmPanel = null
-        // 修正版 M3 两窗格：主窗格按顺序承接 HUD、主页媒体卡片、桌面灵动岛与氛围灯音乐律动分组，支持窗格固定 360dp 满高承接状态、歌词与说明。
-        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
-        view = context.twoPanePageRoot(
-            widthDp = activity.pageWidthDp,
-            title = "媒体增强",
-            subtitle = "同步歌词到车机 HUD、主页媒体卡片、桌面灵动岛与车机氛围灯音乐律动。",
-            focusContent = { focus -> buildSettingsPane(focus) },
-            supportingContent = { supporting -> buildStatusPane(supporting) }
-        )
-        applyState(state)
+        rememberTab()
+        rebuild(selected, "layout")
     }
 
-    /** 主窗格：同步开关、歌词来源、歌词显示、主页媒体卡片与媒体读取权限（同页顺排）。 */
+    private fun rebuild(tab: MediaTab, source: String) {
+        bodies.clear()
+        val next = body(tab)
+        view = activity.uiContext.column(0)
+        mount(next, false, tab, source)
+    }
+
+    private fun mount(next: View, animate: Boolean, tab: MediaTab, source: String) {
+        selected = tab
+        val host = view as LinearLayout
+        host.removeAllViews()
+        val tabs = activity.uiContext.sectionTabs(MediaTab.entries.map { it.label }, selected.ordinal,
+            activity.pageWidthDp) { select(MediaTab.entries[it]) }
+        host.addView(activity.uiContext.withTabs(tabs, next))
+        positions.getValue(selected).restore(next)
+        if (animate) next.crossfadeIn()
+        ToolboxDiagnostics.event("media_ui", "mount", DiagnosticResult.SUCCESS,
+            "page=media tab=$selected source=$source")
+    }
+
+    private fun body(tab: MediaTab) = bodies.getOrPut(tab) {
+        val context = activity.uiContext
+        when (tab) {
+            MediaTab.HUD -> {
+                state = HudGateway.state(activity)
+                lastSnapshot = null
+                val root = context.twoPanePageRoot(widthDp = activity.pageWidthDp,
+                    focusContent = ::buildSettingsPane, supportingContent = ::buildStatusPane)
+                applyState(state)
+                triggerInitialSpeedTest()
+                root
+            }
+            else -> {
+                val panel = when (tab) {
+                    MediaTab.CARD -> (mediaCardPanel ?: createMediaCardPanel().also { mediaCardPanel = it }).rebind(context)
+                    MediaTab.ISLAND -> (sceneIslandPanel ?: createSceneIslandPanel().also { sceneIslandPanel = it }).rebind(context)
+                    MediaTab.AMBIENT -> (ambientRhythmPanel ?: createAmbientRhythmPanel().also { ambientRhythmPanel = it }).rebind(context)
+                    else -> error("HUD 独立布局")
+                }
+                (panel.parent as? android.view.ViewGroup)?.removeView(panel)
+                context.scroll(context.column(16).apply { addView(panel) })
+            }
+        }
+    }
+
+    private fun createMediaCardPanel() = MediaCardPanel(activity.uiContext, object : MediaCardPanel.Host {
+            override fun showMessage(message: String) = activity.showMessage(message)
+            override fun showError(message: String) = activity.showError(message)
+            override fun fitDialog(dialog: AlertDialog) = activity.fitDialogWindow(dialog)
+        })
+
+    private fun createSceneIslandPanel() = SceneIslandPanel(activity.uiContext, object : SceneIslandPanel.Host {
+            override fun showMessage(message: String) = activity.showMessage(message)
+            override fun showError(message: String) = activity.showError(message)
+            override fun openNotificationAccessSettings() {
+                val result = HudGateway.openAccessSettings(activity)
+                if (result.isFailure) activity.showError("未能打开媒体读取权限页面，请在系统设置中进入通知使用权。")
+            }
+
+            override fun requestPostNotificationsPermission(onResult: (Boolean) -> Unit) =
+                activity.requestPostNotificationsPermission(onResult)
+
+            override fun openNotificationSettings() = activity.openBackgroundNotificationSettings()
+            override fun onOptionExpanded() = Unit
+        })
+
+    private fun createAmbientRhythmPanel() = AmbientRhythmPanel(activity.uiContext, object : AmbientRhythmPanel.Host {
+            override fun showMessage(message: String) = activity.showMessage(message)
+            override fun showError(message: String) = activity.showError(message)
+            override fun requestAudioPermission(onResult: (Boolean) -> Unit) =
+                activity.requestRecordAudioPermission(onResult)
+
+            override fun openAppSettings() = activity.openAppSettings()
+            override fun onOptionExpanded() = Unit
+        })
+
+    /** HUD 的同步、歌词来源、自定义显示与读取权限。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
         val syncCard = context.addPaneCard(focus, "同步到 HUD")
@@ -175,8 +243,6 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 pureDisplayOptionView?.collapse()
                 unmatchedDisplayOptionView?.collapse()
-                sceneIslandPanel?.collapseOptions()
-                ambientRhythmPanel?.collapseOptions()
             }
         }
         renderedSourceItems = initialSourceItems
@@ -219,6 +285,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 if (disposed || which !in pureModes.indices) return@setItems
                 val mode = pureModes[which]
                 pureSaveJob?.cancel()
+                pureDraft = null
                 if (mode == HudDisplayOptions.MODE_CUSTOM) {
                     pureCustomInput?.requestFocusAndKeyboard()
                     val currentText = pureCustomInput?.text.orEmpty()
@@ -231,20 +298,18 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 sourceOptionView?.collapse()
                 unmatchedDisplayOptionView?.collapse()
-                sceneIslandPanel?.collapseOptions()
-                ambientRhythmPanel?.collapseOptions()
             }
         }
         context.addCardInset(displayCard, pureDisplayOptionView!!)
         pureCustomInput = context.inlineInput(
             displayCard,
             hint = "自定义纯音乐显示内容",
-            value = state.pureMusicCustom,
+            value = pureDraft ?: state.pureMusicCustom,
             maxLength = HudDisplayOptions.MAX_CUSTOM_LENGTH,
             helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存",
             horizontalInsetDp = 0
         ) { text ->
-            if (state.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) {
+            if (!updating && state.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM) {
                 scheduleSaveCustom(true, text)
             }
         }.apply {
@@ -263,6 +328,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
                 if (disposed || which !in unmatchedModes.indices) return@setItems
                 val mode = unmatchedModes[which]
                 unmatchedSaveJob?.cancel()
+                unmatchedDraft = null
                 if (mode == HudDisplayOptions.MODE_CUSTOM) {
                     unmatchedCustomInput?.requestFocusAndKeyboard()
                     val currentText = unmatchedCustomInput?.text.orEmpty()
@@ -275,84 +341,23 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             onExpandListener = {
                 sourceOptionView?.collapse()
                 pureDisplayOptionView?.collapse()
-                sceneIslandPanel?.collapseOptions()
-                ambientRhythmPanel?.collapseOptions()
             }
         }
         context.addCardInset(displayCard, unmatchedDisplayOptionView!!)
         unmatchedCustomInput = context.inlineInput(
             displayCard,
             hint = "自定义未匹配显示内容",
-            value = state.unmatchedCustom,
+            value = unmatchedDraft ?: state.unmatchedCustom,
             maxLength = HudDisplayOptions.MAX_CUSTOM_LENGTH,
             helperText = "最多 ${HudDisplayOptions.MAX_CUSTOM_LENGTH} 个字符，实时保存",
             horizontalInsetDp = 0
         ) { text ->
-            if (state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) {
+            if (!updating && state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) {
                 scheduleSaveCustom(false, text)
             }
         }.apply {
             visibility = if (state.unmatchedDisplay == HudDisplayOptions.MODE_CUSTOM) View.VISIBLE else View.GONE
         }
-
-        val mediaCard = MediaCardPanel(context, object : MediaCardPanel.Host {
-            override fun showMessage(message: String) = activity.showMessage(message)
-            override fun showError(message: String) = activity.showError(message)
-            override fun fitDialog(dialog: AlertDialog) = activity.fitDialogWindow(dialog)
-        })
-        mediaCardPanel = mediaCard
-        // allow-bare-pane: MediaCardPanel.view 内部已用 CardStyle.FILLED 卡片承托
-        focus.addView(
-            mediaCard.view,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-
-        val islandPanel = SceneIslandPanel(context, object : SceneIslandPanel.Host {
-            override fun showMessage(message: String) = activity.showMessage(message)
-            override fun showError(message: String) = activity.showError(message)
-            override fun openNotificationAccessSettings() {
-                val result = HudGateway.openAccessSettings(activity)
-                if (result.isFailure) activity.showError("未能打开媒体读取权限页面，请在系统设置中进入通知使用权。")
-            }
-
-            override fun requestPostNotificationsPermission(onResult: (Boolean) -> Unit) =
-                activity.requestPostNotificationsPermission(onResult)
-
-            override fun openNotificationSettings() = activity.openBackgroundNotificationSettings()
-            override fun onOptionExpanded() {
-                sourceOptionView?.collapse()
-                pureDisplayOptionView?.collapse()
-                unmatchedDisplayOptionView?.collapse()
-                ambientRhythmPanel?.collapseOptions()
-            }
-        })
-        sceneIslandPanel = islandPanel
-        // allow-bare-pane: SceneIslandPanel.view 内部已用 CardStyle.FILLED 卡片承托
-        focus.addView(
-            islandPanel.view,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-
-        val ambientPanel = AmbientRhythmPanel(context, object : AmbientRhythmPanel.Host {
-            override fun showMessage(message: String) = activity.showMessage(message)
-            override fun showError(message: String) = activity.showError(message)
-            override fun requestAudioPermission(onResult: (Boolean) -> Unit) =
-                activity.requestRecordAudioPermission(onResult)
-
-            override fun openAppSettings() = activity.openAppSettings()
-            override fun onOptionExpanded() {
-                sourceOptionView?.collapse()
-                pureDisplayOptionView?.collapse()
-                unmatchedDisplayOptionView?.collapse()
-                sceneIslandPanel?.collapseOptions()
-            }
-        })
-        ambientRhythmPanel = ambientPanel
-        // allow-bare-pane: AmbientRhythmPanel.view 内部已用 CardStyle.FILLED 卡片承托
-        focus.addView(
-            ambientPanel.view,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
 
         val permissionCard = context.addPaneCard(focus, "媒体读取权限")
         permissionChip = context.statusBadge("检查中")
@@ -466,7 +471,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             while (!disposed) {
                 delay(1000)
                 if (disposed) break
-                update()
+                if (view.isAttachedToWindow) update()
             }
         }
     }
@@ -479,11 +484,14 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
 
     private fun update() {
         if (disposed) return
+        when (selected) {
+            MediaTab.CARD -> return mediaCardPanel!!.refresh()
+            MediaTab.ISLAND -> return sceneIslandPanel!!.refresh()
+            MediaTab.AMBIENT -> return ambientRhythmPanel!!.refresh()
+            MediaTab.HUD -> Unit
+        }
         val next = HudGateway.state(activity)
         applyState(next)
-        mediaCardPanel?.refresh()
-        sceneIslandPanel?.refresh()
-        ambientRhythmPanel?.refresh()
         val now = SystemClock.elapsedRealtime()
         if (next.enabled && next.notificationAccess && !next.running && now - lastEnsureAt >= 4000) {
             lastEnsureAt = now
@@ -533,7 +541,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     /** 歌词显示设置不属于播放态，永远直接赋值，避免设置项每秒参与动画。 */
     private fun updateDisplaySettings(next: HudState) {
         showIconToggle?.isChecked = next.showIcon
-        if (pureCustomInput?.isFocused != true) {
+        if (pureDraft == null && pureCustomInput?.isFocused != true) {
             pureDisplayOptionView?.setHeaderText("纯音乐时显示：" + HudDisplayOptions.summary(
                 next.pureMusicDisplay,
                 next.pureMusicCustom,
@@ -543,7 +551,7 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
             pureCustomInput?.setVisibleAnimated(next.pureMusicDisplay == HudDisplayOptions.MODE_CUSTOM)
             setInputText(pureCustomInput, next.pureMusicCustom)
         }
-        if (unmatchedCustomInput?.isFocused != true) {
+        if (unmatchedDraft == null && unmatchedCustomInput?.isFocused != true) {
             unmatchedDisplayOptionView?.setHeaderText("未匹配到歌词时显示：" + HudDisplayOptions.summary(
                 next.unmatchedDisplay,
                 next.unmatchedCustom,
@@ -826,11 +834,13 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
         val prefix = if (pureMusic) "纯音乐时显示：" else "未匹配到歌词时显示："
         optionView?.setHeaderText(prefix + HudDisplayOptions.summary(HudDisplayOptions.MODE_CUSTOM, text, defaultText).compact())
 
+        if (pureMusic) pureDraft = text else unmatchedDraft = text
         val oldJob = if (pureMusic) pureSaveJob else unmatchedSaveJob
         oldJob?.cancel()
         val newJob = scope.launch {
             delay(180)
             if (disposed) return@launch
+            if (pureMusic) pureDraft = null else unmatchedDraft = null
             saveDisplay(pureMusic, HudDisplayOptions.MODE_CUSTOM, text)
         }
         if (pureMusic) pureSaveJob = newJob else unmatchedSaveJob = newJob
@@ -866,14 +876,10 @@ class HudLyricsPage(private val activity: MainActivity) : ToolPage {
     override fun dispose() {
         if (disposed) return
         disposed = true
-        if (pureCustomInput?.isFocused == true) {
-            saveDisplay(true, HudDisplayOptions.MODE_CUSTOM, pureCustomInput?.text.orEmpty())
-        }
-        if (unmatchedCustomInput?.isFocused == true) {
-            saveDisplay(false, HudDisplayOptions.MODE_CUSTOM, unmatchedCustomInput?.text.orEmpty())
-        }
         pureSaveJob?.cancel()
         unmatchedSaveJob?.cancel()
+        pureDraft?.let { saveDisplay(true, HudDisplayOptions.MODE_CUSTOM, it) }
+        unmatchedDraft?.let { saveDisplay(false, HudDisplayOptions.MODE_CUSTOM, it) }
         speedTestJob?.cancel()
         refreshJob?.cancel()
         mediaCardPanel?.dispose()

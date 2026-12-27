@@ -22,6 +22,7 @@ import dev.deepal.toolbox.update.GitHubProxyManager
 import dev.deepal.toolbox.update.ProxyNode
 import dev.deepal.toolbox.update.SpeedTextPolicy
 import dev.deepal.toolbox.update.UpdatePreferences
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,10 @@ internal class UpdateSettingsPanel(
     private val compact: Boolean
 ) {
     class State {
+        var active: UpdateSettingsPanel? = null
+        var proxyDialog: AlertDialog? = null
+        var refreshing = false
+        var testing = false
         var patExpanded = false
         var tokenInitLogged = false
     }
@@ -46,7 +51,6 @@ internal class UpdateSettingsPanel(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var disposed = false
     private var tokenLogJob: Job? = null
-    private var proxyDialog: AlertDialog? = null
     private val proxyOption = ExpandableOptionView(context)
     private val proxySummary = context.text(speedSummary(), TextStyles.BodyMedium)
     private val speedButton = context.button("测速", ButtonStyle.TONAL) { testSpeed() }
@@ -69,13 +73,23 @@ internal class UpdateSettingsPanel(
             context.addListRow(card, "下载加速节点", trailing = speedButton)
         }
         context.addCardInset(card, proxySummary)
+        state.active = this
+        state.proxyDialog?.let { activity.fitDialogWindow(it) }
         bindProxyOptions()
-        scope.launch {
-            val refreshed = runCatching {
-                GitHubProxyManager.refreshRemoteProxyNodes(activity.applicationContext, force = false)
-            }.getOrDefault(false)
-            ensureActive()
-            if (refreshed && !disposed) bindProxyOptions()
+        syncSpeed()
+        if (!state.refreshing) {
+            state.refreshing = true
+            activity.lifecycleScope.launch {
+                try {
+                    val refreshed = runCatching {
+                        GitHubProxyManager.refreshRemoteProxyNodes(activity.applicationContext, force = false)
+                    }.getOrDefault(false)
+                    ensureActive()
+                    if (refreshed) state.active?.bindProxyOptions()
+                } finally {
+                    state.refreshing = false
+                }
+            }
         }
         context.addCardInset(card, proxyOption)
         addSwitch(card, "启动时检查更新", UpdatePreferences.isCheckOnStartup(activity)) { enabled ->
@@ -103,15 +117,20 @@ internal class UpdateSettingsPanel(
         }
     }
 
+    private fun syncSpeed() {
+        speedButton.isEnabled = !state.testing
+        proxySummary.setTextAnimated(if (state.testing) "正在按真实下载速度测速…" else speedSummary())
+    }
+
     private fun testSpeed() {
-        if (disposed || !speedButton.isEnabled) return
-        speedButton.isEnabled = false
-        proxySummary.setTextAnimated("正在按真实下载速度测速…")
-        scope.launch {
+        if (disposed || state.testing) return
+        state.testing = true
+        syncSpeed()
+        activity.lifecycleScope.launch {
             try {
                 val results = GitHubProxyManager.testAllProxies(activity.applicationContext, force = true)
                 ensureActive()
-                bindProxyOptions()
+                state.active?.bindProxyOptions()
                 val fastest = results.firstOrNull { it.isAvailable }
                 val message = if (fastest == null) "测速完成，节点响应超时，已回退直连"
                     else "测速完成，最快节点：${fastest.node.name}（${SpeedTextPolicy.formatSpeedDetail(fastest.speedBps, fastest.latencyMs)}）"
@@ -124,10 +143,8 @@ internal class UpdateSettingsPanel(
                 ToolboxDiagnostics.eventChain("update", "speed_test", "测速失败", error)
                 activity.showMessage("测速失败，请稍后重试。")
             } finally {
-                if (!disposed) {
-                    speedButton.isEnabled = true
-                    proxySummary.setTextAnimated(speedSummary())
-                }
+                state.testing = false
+                state.active?.syncSpeed()
             }
         }
     }
@@ -204,7 +221,7 @@ internal class UpdateSettingsPanel(
     }
 
     private fun promptCustomProxyUrl() {
-        if (disposed || proxyDialog != null) return
+        if (disposed || state.proxyDialog != null) return
         val box = outlinedInput("https://your-proxy.com/").apply {
             setPadding(context.dp(20f), context.dp(12f), context.dp(20f), 0)
         }
@@ -237,12 +254,14 @@ internal class UpdateSettingsPanel(
                 }
             }
             .setNegativeButton("取消", null)
-            .setOnDismissListener {
-                proxyDialog = null
-                if (!disposed) updateProxyHeader()
+            .setOnDismissListener { dismissed ->
+                if (state.proxyDialog === dismissed) {
+                    state.proxyDialog = null
+                    state.active?.updateProxyHeader()
+                }
             }
             .create()
-        proxyDialog = dialog
+        state.proxyDialog = dialog
         dialog.show()
         activity.fitDialogWindow(dialog)
     }
@@ -362,10 +381,13 @@ internal class UpdateSettingsPanel(
     fun dispose() {
         if (disposed) return
         disposed = true
+        if (state.active === this) state.active = null
         scope.cancel()
         checkButton.removeCallbacks(enableCheck)
-        proxyDialog?.dismiss()
-        proxyDialog = null
+        if (activity.isFinishing || activity.isDestroyed) {
+            state.proxyDialog?.dismiss()
+            state.proxyDialog = null
+        }
         if (::tokenInput.isInitialized) tokenInput.transformationMethod = PasswordTransformationMethod.getInstance()
     }
 }
