@@ -62,6 +62,13 @@ object PanePolicy {
     internal fun overviewColumns(width: Float, height: Float, fontScale: Float): Boolean =
         width >= 700f * fontScale.coerceAtLeast(1f) && height >= 350f
 
+    // 媒体预览和参数两区均可独立滚动。扣掉两侧各 16dp、栏间 16dp 后，
+    // 左边至少留 320dp，右边按 1.16 倍分配，放得下三项互斥选择和四种效果。
+    internal fun mediaColumns(width: Float, height: Float, fontScale: Float): Boolean {
+        val previewWidth = (minOf(width, MAX_PAGE_WIDTH_DP) - 48f) / 2.16f
+        return previewWidth >= 320f * fontScale.coerceAtLeast(1f) && height >= 330f
+    }
+
     internal fun toolMode(width: Float, height: Float, fontScale: Float): PaneMode {
         val body = minOf(width, MAX_PAGE_WIDTH_DP) - 2 * PAGE_HORIZONTAL_MARGIN_DP - PANE_SPACER_DP - SUPPORTING_PANE_WIDTH_DP
         return if (height >= 400f && body >= 408f * fontScale.coerceAtLeast(1f)) paneMode(width)

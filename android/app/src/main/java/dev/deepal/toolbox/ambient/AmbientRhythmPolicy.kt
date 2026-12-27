@@ -298,7 +298,7 @@ object AmbientRhythmPolicy {
         }
         return when {
             !hasAudioPermission ->
-                "未允许音频节拍权限：请点击下方按钮授权后开启氛围灯音乐律动。"
+                "请点「允许音频节拍权限（录音权限）」授权，再开启氛围灯音乐律动。"
             !state.enabled ->
                 "已关闭（当前：$effectLabel · $colorLabel$sourceTag）。开启开关或随开机自动恢复生效。"
             state.lastError.isNotBlank() && state.lastOutcome == AmbientRhythmSettings.OUTCOME_ERROR ->

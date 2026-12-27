@@ -14,7 +14,9 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
+import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.companion.CompanionRow
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.*
@@ -54,25 +56,35 @@ internal class UpdateSettingsPanel(
     private val proxyOption = ExpandableOptionView(context)
     private val proxySummary = context.text(speedSummary(), TextStyles.BodyMedium)
     private val speedButton = context.button("测速", ButtonStyle.TONAL) { testSpeed() }
-    private val checkButton = context.button("立即检查更新") { checkForUpdate() }
+    private val checkButton: View = if (compact) CompanionRow(
+        context, Glyph.RETRY, "检查更新", "当前版本 v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}", ::checkForUpdate
+    ) else context.button("立即检查更新") { checkForUpdate() }
     private val enableCheck = Runnable { checkButton.isEnabled = true }
     private val patPanel = context.cardColumn()
     private lateinit var patBadge: MaterialTextView
     private lateinit var tokenInput: TextInputEditText
 
     fun addTo(parent: LinearLayout) {
-        val card = context.addPaneCard(parent, "版本更新与 GitHub 仓库")
-        val description = if (compact) "从 GitHub Release 检查更新；按真实下载速度测速选择节点，节点列表可在线刷新。"
-            else "支持从 GitHub Release 检测更新，按真实下载速度并发测速选择最快节点，并在线刷新节点列表。"
-        context.addCardInset(card, context.text(description, TextStyles.BodyMedium))
+        val card = if (compact) {
+            context.column(0).apply {
+                addView(context.text("版本与更新", TextStyles.TitleMedium, TextTone.PRIMARY))
+                context.addSpace(this, 8)
+                addView(checkButton)
+                addUpdateSwitches(this)
+                parent.addView(this)
+            }
+        } else {
+            context.addM3ePaneCard(parent, "版本更新与 GitHub 仓库", Glyph.INSTALL)
+        }
         speedButton.minimumHeight = context.dp(48f)
         if (compact) {
-            context.addCardInset(card, context.text("下载加速节点", TextStyles.BodyLarge))
-            context.addCardInset(card, speedButton)
+            context.addM3eRow(card, "下载加速节点", speedButton, detail = proxySummary, glyph = Glyph.WIFI)
         } else {
-            context.addListRow(card, "下载加速节点", trailing = speedButton)
+            val description = "支持从 GitHub Release 检测更新，按真实下载速度并发测速选择最快节点，并在线刷新节点列表。"
+            context.addCardInset(card, context.text(description, TextStyles.BodyMedium))
+            context.addM3eRow(card, "下载加速节点", speedButton)
+            context.addCardInset(card, proxySummary)
         }
-        context.addCardInset(card, proxySummary)
         state.active = this
         state.proxyDialog?.let { activity.fitDialogWindow(it) }
         bindProxyOptions()
@@ -92,6 +104,12 @@ internal class UpdateSettingsPanel(
             }
         }
         context.addCardInset(card, proxyOption)
+        if (!compact) addUpdateSwitches(card)
+        addTokenSettings(card)
+        if (!compact) context.addCardInset(card, checkButton)
+    }
+
+    private fun addUpdateSwitches(card: LinearLayout) {
         addSwitch(card, "启动时检查更新", UpdatePreferences.isCheckOnStartup(activity)) { enabled ->
             UpdatePreferences.setCheckOnStartup(activity, enabled)
             logAction("update", "config", "启动检查更新=$enabled", DiagnosticResult.SUCCESS)
@@ -100,21 +118,16 @@ internal class UpdateSettingsPanel(
             UpdatePreferences.setCheckPeriodic(activity, enabled)
             logAction("update", "config", "定时检查更新=$enabled", DiagnosticResult.SUCCESS)
         }
-        addTokenSettings(card)
-        context.addCardInset(card, checkButton)
     }
 
     private fun addSwitch(card: LinearLayout, title: String, checked: Boolean, onChanged: (Boolean) -> Unit) {
-        if (compact) {
-            context.addCardInset(card, context.materialSwitch(title, checked, onChanged).apply { setSingleLine(false) })
-        } else {
-            val control = MaterialSwitch(context).apply {
-                isChecked = checked
-                minimumHeight = context.dp(48f)
-                setOnCheckedChangeListener { _, enabled -> onChanged(enabled) }
-            }
-            context.addListRow(card, title, trailing = control)
+        val control = MaterialSwitch(context).apply {
+            isChecked = checked
+            minimumHeight = context.dp(48f)
+            if (compact) contentDescription = title
+            setOnCheckedChangeListener { _, enabled -> onChanged(enabled) }
         }
+        context.addM3eRow(card, title, control, glyph = if (compact) Glyph.RETRY else null)
     }
 
     private fun syncSpeed() {
@@ -279,22 +292,11 @@ internal class UpdateSettingsPanel(
         val savedToken = UpdatePreferences.getToken(activity)
         val configured = savedToken.isNotBlank()
         patBadge = context.statusBadge(patLabel(configured), patTone(configured))
-        if (compact) {
-            val toggle = context.cardColumn().apply {
-                background = context.roundedRipple(Color.TRANSPARENT)
-                isFocusable = true
-                attachPressFeedback(0.985f)
-                setOnClickListener { togglePatPanel() }
-                addView(context.text(title, TextStyles.BodyLarge))
-                context.addSpace(this, 4)
-                addView(context.text(subtitle, TextStyles.BodyMedium))
-                context.addSpace(this, 8)
-                addView(patBadge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            }
-            context.addCardInset(card, toggle)
-        } else {
-            context.addListRow(card, title, subtitle, trailing = patBadge, onClick = ::togglePatPanel)
-        }
+        context.addM3eRow(card, title, patBadge,
+            detail = context.text(if (compact) "正常更新无需填写" else subtitle, TextStyles.BodyMedium, TextTone.SECONDARY),
+            glyph = if (compact) Glyph.LINK else Glyph.INFO, last = compact
+        )
+        card.getChildAt(card.childCount - 1)?.setOnClickListener { togglePatPanel() }
         val box = outlinedInput(if (compact) "访问令牌 (PAT)" else "GitHub 访问令牌 (PAT)").apply {
             helperText = "仅用于提升 GitHub 限流配额，输入即生效，绝不写入日志"
             endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
@@ -338,6 +340,7 @@ internal class UpdateSettingsPanel(
             logVisibility(TokenDisplayPolicy.DEFAULT_HIDDEN, isInitial = true)
         }
         patPanel.visibility = if (state.patExpanded) View.VISIBLE else View.GONE
+        if (compact) patPanel.addView(context.text(subtitle, TextStyles.BodyMedium, TextTone.SECONDARY))
         context.addCardInset(patPanel, box)
         context.addCardInset(card, patPanel)
     }

@@ -2,13 +2,14 @@ package dev.deepal.toolbox.companion
 
 import android.content.Context
 import android.view.Gravity
-import android.view.MenuItem
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnAttach
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.slider.Slider
 import dev.deepal.toolbox.R
@@ -26,16 +27,11 @@ internal class CarPreviewScreen(
     fun createView(): CoordinatorLayout {
         val shell = context.column(0)
         toolbar.apply {
-            title = "车机预览"
+            title = "车机界面预览"
             minimumHeight = context.dp(56f)
+            setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
+            navigationIcon?.setTint(context.colorOf(R.color.deepal_on_surface))
             setNavigationOnClickListener { back() }
-            menu.add("退出预览").apply {
-                setIcon(android.R.drawable.ic_menu_close_clear_cancel)
-                icon?.setTint(context.colorOf(R.color.deepal_on_surface))
-                contentDescription = "退出预览并清空示例"
-                setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-            }
-            setOnMenuItemClickListener { exit(); true }
         }
         shell.addView(toolbar, fillWrap())
         shell.addView(page, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -44,11 +40,12 @@ internal class CarPreviewScreen(
         return CoordinatorLayout(context).apply {
             setBackgroundColor(context.colorOf(R.color.deepal_surface))
             addView(shell, CoordinatorLayout.LayoutParams(-1, -1))
-            ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
-                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+                val bars = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                shell.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 WindowInsetsCompat.CONSUMED
             }
+            doOnAttach { ViewCompat.requestApplyInsets(it) }
         }
     }
 
@@ -61,31 +58,25 @@ internal class CarPreviewScreen(
         val tool = state.tool
         val config = context.resources.configuration
         val wide = tool == null && previewColumns(config.screenWidthDp, config.screenHeightDp, config.fontScale) == 2
-        if (tool == null) {
-            toolbar.navigationIcon = null
-        } else {
-            toolbar.setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
-            toolbar.navigationIcon?.setTint(context.colorOf(R.color.deepal_on_surface))
-            toolbar.navigationContentDescription = "返回预览首页"
+        toolbar.navigationContentDescription = if (tool == null) "退出预览并清空示例" else "返回预览首页"
+        val body = context.column(0).apply {
+            val inset = context.dp(16f)
+            setPadding(inset, context.dp(12f), inset, context.dp(24f))
         }
-        val body = context.column(16)
         if (tool == null) {
-            body.addView(context.card(context.column(18).apply {
-                addView(context.text("离线体验", TextStyles.TitleLarge, TextTone.ON_PRIMARY_CONTAINER))
-                context.addSpace(this, 6)
-                addView(context.text("选择工具试一试。仅使用示例数据，退出后清空。", TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
-            }, CardStyle.TONAL), fillWrap())
-            tools.entries.chunked(if (wide) 2 else 1).forEach { group ->
-                context.addSpace(body, 10)
+            body.addView(context.text("仅使用示例数据，退出后清空。", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+                background = context.face(context.colorOf(R.color.overview_track), 16f)
+                setPadding(context.dp(12f), context.dp(10f), context.dp(12f), context.dp(10f))
+            }, fillWrap())
+            context.addSpace(body, 12)
+            val rows = tools.entries.chunked(if (wide) 2 else 1)
+            rows.forEachIndexed { index, group ->
+                if (index > 0) context.addSpace(body, 3)
                 val row = LinearLayout(context)
                 group.forEach { (destination, item) ->
-                    val tile = context.card(toolHeader(item), CardStyle.FILLED).apply {
-                        isFocusable = true
-                        attachPressFeedback()
-                        setOnClickListener {
-                            preview.open(destination)
-                            render(PageDirection.FORWARD)
-                        }
+                    val tile = compactToolRow(item, index == 0, index == rows.lastIndex) {
+                        preview.open(destination)
+                        render(PageDirection.FORWARD)
                     }
                     row.addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply {
                         if (row.childCount > 0) marginStart = context.dp(14f)
@@ -101,7 +92,7 @@ internal class CarPreviewScreen(
             body.addView(context.text("仅在预览中生效，不会更改手机或车机。", TextStyles.BodyMedium), fillWrap())
         }
         context.addSpace(body, 16)
-        body.addView(context.button("退出预览", ButtonStyle.OUTLINED, exit), fillWrap())
+        body.addView(context.button("退出预览", ButtonStyle.TONAL, exit), fillWrap())
         page.transitionPage(context.scroll(body, if (wide) 1040 else 600), direction, animate = direction != PageDirection.NONE)
     }
 
@@ -116,6 +107,26 @@ internal class CarPreviewScreen(
             addView(context.text(item.summary, TextStyles.BodyMedium))
         }
         addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = inset })
+    }
+
+    private fun compactToolRow(item: Tool, first: Boolean, last: Boolean, onClick: () -> Unit) = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        val inset = context.dp(12f)
+        setPadding(inset, context.dp(8f), inset, context.dp(8f))
+        val top = if (first) 18f else 5f
+        val bottom = if (last) 18f else 5f
+        background = context.face(context.colorOf(R.color.overview_sheet), top, top, bottom, bottom)
+        val accent = context.colorOf(R.color.overview_primary)
+        addView(ImageView(context).apply {
+            setImageResource(item.icon)
+            setColorFilter(accent)
+        }, LinearLayout.LayoutParams(context.dp(22f), context.dp(22f)))
+        addView(context.caption(item.title, 16f, context.colorOf(R.color.overview_ink), true),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = inset; marginEnd = context.dp(6f) })
+        addView(ImageView(context).apply {
+            setImageDrawable(Glyph.NEXT.drawable(context, accent, 20))
+        }, LinearLayout.LayoutParams(context.dp(24f), context.dp(24f)))
+        tap(onClick)
     }
 
     private fun sample(tool: PreviewTool, state: CompanionPreviewState) = context.column(18).apply {
@@ -178,10 +189,10 @@ internal class CarPreviewScreen(
 
     private companion object {
         val tools = mapOf(
-            PreviewTool.MODIFY_APK to Tool("修改 APK", "添加分屏兼容或应用内 DPI 调节", R.drawable.ic_split),
             PreviewTool.APP_SCALING to Tool("应用自动缩放", "为不同应用设置缩放比例", R.drawable.ic_text_size),
             PreviewTool.LANDSCAPE_LOCK to Tool("强制锁定横屏", "让指定应用以横屏打开", R.drawable.ic_landscape),
             PreviewTool.MEDIA_ENHANCEMENT to Tool("媒体增强", "歌词、媒体卡片与氛围灯", R.drawable.ic_hud_lyrics),
+            PreviewTool.MODIFY_APK to Tool("修改 APK", "添加分屏兼容或应用内 DPI 调节", R.drawable.ic_split),
             PreviewTool.INSTALL_APK to Tool("安装 APK", "在车机上安装应用", R.drawable.ic_adb_install),
             PreviewTool.BACKGROUND_BOOT to Tool("后台与开机", "保持运行，开机后恢复功能", R.drawable.ic_background)
         )

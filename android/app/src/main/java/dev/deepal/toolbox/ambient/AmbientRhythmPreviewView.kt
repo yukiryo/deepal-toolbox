@@ -127,9 +127,10 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
     init {
         radius = context.dp(16f).toFloat()
         cardElevation = 0f
-        strokeWidth = context.dp(1f)
-        strokeColor = context.colorOf(R.color.deepal_outline_variant)
-        setCardBackgroundColor(context.colorOf(R.color.deepal_surface_container_low))
+        // v5 的实时预览是柔和深蓝实底，去掉旧版粗灰描边。
+        strokeWidth = 0
+        strokeColor = Color.TRANSPARENT
+        setCardBackgroundColor(0xff111b32.toInt())
         isClickable = true
         isFocusable = true
         contentDescription = "氛围灯效果实时预览，轻点可切换实时镜像或模拟演示"

@@ -9,6 +9,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.ambient.AmbientRhythmSettings
 import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.background.BootRestoreService
@@ -25,12 +26,12 @@ import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.ToolPage
 import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
 import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addDivider
-import dev.deepal.toolbox.ui.addListRow
-import dev.deepal.toolbox.ui.addPaneCard
+import dev.deepal.toolbox.ui.Glyph
+import dev.deepal.toolbox.ui.addM3eRow
+import dev.deepal.toolbox.ui.addM3ePaneCard
 import dev.deepal.toolbox.ui.addSpace
-import dev.deepal.toolbox.ui.addSupportingNotice
-import dev.deepal.toolbox.ui.addSupportingSection
+import dev.deepal.toolbox.ui.addM3eSupportingNotice
+import dev.deepal.toolbox.ui.addM3eSupportingSection
 import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.logAction
 import dev.deepal.toolbox.ui.materialSwitch
@@ -89,8 +90,6 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
         // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
-            title = "后台与开机",
-            subtitle = "保持工具箱在后台稳定运行，并在车机启动或快速唤醒后自动恢复已开启的功能。",
             focusContent = { focus -> buildSettingsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -100,7 +99,7 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     /** 主窗格：后台与开机开关、将恢复的功能清单与后台权限。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        val protectCard = context.addPaneCard(focus, "后台与开机")
+        val protectCard = context.addM3ePaneCard(focus, "运行与恢复", Glyph.BOOT, R.color.overview_peach)
         backgroundToggle = context.materialSwitch("", backgroundEnabled) { value ->
             if (updating || disposed) return@materialSwitch
             backgroundEnabled = value
@@ -112,12 +111,10 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             } else activity.showError("未能保存保持后台设置，请重试。")
             update()
         }.apply { contentDescription = "保持后台并隐藏后台卡片" }
-        context.addListRow(protectCard, "保持后台", trailing = backgroundToggle)
         backgroundStatus = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        context.addCardInset(protectCard, backgroundStatus!!)
-        context.addDivider(protectCard, verticalMarginDp = 4)
+        context.addM3eRow(protectCard, "保持后台", backgroundToggle!!, backgroundStatus)
         bootToggle = context.materialSwitch("", bootEnabled) { value ->
             if (updating || disposed) return@materialSwitch
             bootEnabled = value
@@ -126,29 +123,29 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             update()
             if (value) activity.requestBackgroundPermissions()
         }.apply { contentDescription = "开机后恢复已开启功能，并在所选执行方式就绪时恢复规则" }
-        context.addListRow(protectCard, "开机自动恢复", "开机后恢复已开启功能，并在所选执行方式就绪时自动恢复监测与横屏规则。", trailing = bootToggle)
+        context.addM3eRow(
+            protectCard, "开机自动恢复", bootToggle!!,
+            context.text("开机或唤醒后恢复已开启的功能，待执行方式就绪后同步缩放与横屏规则。", TextStyles.BodyMedium),
+            last = true
+        )
 
-        val restoreCard = context.addPaneCard(focus, "将恢复的功能")
-        bgRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(restoreCard, "保持后台", trailing = bgRestoreBadge)
-        landscapeRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(restoreCard, "强制锁定横屏", trailing = landscapeRestoreBadge)
-        autoScaleRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(restoreCard, "应用自动缩放", trailing = autoScaleRestoreBadge)
-        hudRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(restoreCard, "HUD 歌词桥", trailing = hudRestoreBadge)
-        mediaCardRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(restoreCard, "主页媒体卡片", trailing = mediaCardRestoreBadge)
-        islandRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(restoreCard, "桌面灵动岛", trailing = islandRestoreBadge)
-        ambientRestoreBadge = context.statusBadge("未开启")
-        context.addListRow(restoreCard, "氛围灯音乐律动", trailing = ambientRestoreBadge)
+        val restoreCard = context.addM3ePaneCard(focus, "将恢复的功能", Glyph.APP)
+        fun feature(title: String, glyph: Glyph, last: Boolean = false) = context.statusBadge("未开启").also {
+            context.addM3eRow(restoreCard, title, it, glyph = glyph, last = last)
+        }
+        bgRestoreBadge = feature("保持后台", Glyph.BOOT)
+        landscapeRestoreBadge = feature("强制锁定横屏", Glyph.WIDE)
+        autoScaleRestoreBadge = feature("应用自动缩放", Glyph.SCALE)
+        hudRestoreBadge = feature("HUD 歌词桥", Glyph.HUD)
+        mediaCardRestoreBadge = feature("主页媒体卡片", Glyph.CARD)
+        islandRestoreBadge = feature("桌面灵动岛", Glyph.ISLAND)
+        ambientRestoreBadge = feature("氛围灯音乐律动", Glyph.AMBIENT, last = true)
 
-        val permissionCard = context.addPaneCard(focus, "后台权限")
+        val permissionCard = context.addM3ePaneCard(focus, "后台权限", Glyph.TUNE)
         batteryBadge = context.statusBadge("检查中")
-        context.addListRow(permissionCard, "电池优化白名单", trailing = batteryBadge)
+        context.addM3eRow(permissionCard, "电池优化白名单", batteryBadge!!)
         notifBadge = context.statusBadge("检查中")
-        context.addListRow(permissionCard, "运行状态通知", trailing = notifBadge)
+        context.addM3eRow(permissionCard, "运行状态通知", notifBadge!!, last = true)
         requestPermissions = context.button("前往关闭电池优化", style = ButtonStyle.FILLED) {
             logAction("background", "permission", "申请后台权限")
             activity.requestBackgroundPermissions()
@@ -173,9 +170,10 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     /** 支持窗格：所选执行方式同步状态、最近恢复记录与运行边界说明（无嵌套卡片）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
-        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
+        val backendStatus = context.addM3eSupportingSection(supporting, "系统操作状态", Glyph.TUNE)
+        context.addSpace(backendStatus, 10)
         backendStatus.addView(PrivilegeBackendStatusPanel(activity))
-        val adbSec = context.addSupportingSection(supporting, "所选执行方式开机恢复")
+        val adbSec = context.addM3eSupportingSection(supporting, "所选执行方式开机恢复", Glyph.BOOT)
         context.addSpace(adbSec, 12)
         localAdbStatusText = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -203,14 +201,15 @@ class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
-        val historySec = context.addSupportingSection(supporting, "最近恢复记录")
+        val historySec = context.addM3eSupportingSection(supporting, "最近恢复记录", Glyph.CARD)
         context.addSpace(historySec, 8)
         history = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
         historySec.addView(history)
 
-        context.addSupportingNotice(
+        context.addM3eSupportingNotice(
             supporting,
             "运行边界说明",
+            Glyph.INFO,
             listOf(
                 "开机后工具箱会按已选方式等待服务就绪，并自动同步「应用自动缩放」与「强制锁定横屏」。",
                 "系统强制停止、厂商深度清理或车机自启动限制仍可能中断后台与恢复流程。"

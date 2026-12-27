@@ -25,7 +25,8 @@ import dev.deepal.toolbox.ui.PageRefreshPolicy
 import dev.deepal.toolbox.ui.PageRefreshSnapshot
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.addCardHeader
+import dev.deepal.toolbox.ui.twoPanePageRoot
+import dev.deepal.toolbox.ui.caption
 import dev.deepal.toolbox.ui.addCardInset
 import dev.deepal.toolbox.ui.addDivider
 import dev.deepal.toolbox.ui.addListRow
@@ -95,17 +96,15 @@ class AmbientRhythmPanel(
     private var statusView: MaterialTextView? = null
     private var errorView: MaterialTextView? = null
 
-    private var cardView: View = buildCard()
-    val view: View get() = cardView
-
-    internal fun rebind(next: Context): View {
-        if (context !== next) {
-            previewView?.dispose()
-            context = next
-            lastSnapshot = null
-            cardView = buildCard()
-        }
-        return cardView
+    internal fun rebind(next: Context, widthDp: Float): View {
+        previewView?.dispose()
+        context = next
+        lastSnapshot = null
+        val root = context.twoPanePageRoot(
+            widthDp, mediaPreview = true, focusContent = ::buildPreview, supportingContent = ::buildOptions
+        )
+        render()
+        return root
     }
 
     fun refresh() {
@@ -125,27 +124,38 @@ class AmbientRhythmPanel(
         previewView?.dispose()
     }
 
-    private fun buildCard(): View {
-        val content = context.column(16)
-        chip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
-        context.addCardHeader(content, "氛围灯音乐律动", chip, titleAppearance = TextStyles.TitleMedium)
-        context.addSpace(content, 4)
-
-        toggle = context.materialSwitch("", state.enabled) { value ->
-            onToggle(value)
-        }.apply { contentDescription = "开启或关闭氛围灯音乐律动" }
-        context.addListRow(
-            content,
-            "开启音乐律动",
-            subtitle = "仅分析节拍，无音源自动呼吸，原车关灯自动待机",
-            trailing = toggle
-        )
-        context.addSpace(content, 4)
-
-        // 实时「实车暗槽光刃」效果预览卡
+    private fun buildPreview(focus: LinearLayout) {
+        val content = context.column(14)
+        val row = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = context.dp(56f)
+        }
+        val heading = context.column(0).apply {
+            addView(context.caption("氛围灯音乐律动", 18f, Color.WHITE, true))
+            chip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
+            context.addSpace(this, 5)
+            addView(chip)
+        }
+        row.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+        toggle = context.materialSwitch("", state.enabled) { onToggle(it) }.apply {
+            contentDescription = "开启或关闭氛围灯音乐律动"
+            minimumHeight = context.dp(48f)
+        }
+        row.addView(toggle)
+        row.setOnClickListener { toggle?.performClick() }
+        row.isFocusable = false
+        row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        content.addView(row)
         previewView = AmbientRhythmPreviewView(context)
         context.addCardInset(content, previewView!!)
+        context.addCardInset(content, context.caption("仅分析节拍，无音源自动呼吸，原车关灯自动待机", 13f, 0xffdce5ff.toInt()))
+        focus.addView(context.card(content, CardStyle.FILLED).apply {
+            setCardBackgroundColor(0xff111b32.toInt())
+            radius = context.dp(26f).toFloat()
+        })
+    }
 
+    private fun buildOptions(content: LinearLayout) {
         // 1. 律动效果（标准 M3 单选 Filter Chip 组）
         context.addSpace(content, 4)
         context.addCardInset(
@@ -173,17 +183,22 @@ class AmbientRhythmPanel(
         }
         colorPresets.forEachIndexed { index, preset ->
             val child = colorGroup.getChildAt(index)
-            if (child != null) colorSegmentButtonIds[preset] = child.id
+            if (child is MaterialButton) {
+                child.setPadding(context.dp(4f), context.dp(6f), context.dp(4f), context.dp(6f))
+                child.maxLines = 3
+                colorSegmentButtonIds[preset] = child.id
+            }
         }
         colorSegmentGroup = colorGroup
         context.addCardInset(content, colorGroup)
 
         // 专辑封面色未授权「通知使用权」时的 M3 轻量提醒条
         albumPermissionBanner = context.text(
-            "需在下方「媒体读取权限」开启通知使用权以读取歌曲封面，未授权时自动回退原车色。",
+            "需授权",
             TextStyles.BodySmall,
             TextTone.PRIMARY
         ).apply {
+            contentDescription = "请在「媒体读取权限」中开启通知使用权以读取歌曲封面，未授权时自动回退原车色。"
             setTextColor(context.colorOf(R.color.deepal_on_warning_container))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -194,6 +209,9 @@ class AmbientRhythmPanel(
             visibility = View.GONE
         }
         context.addCardInset(content, albumPermissionBanner!!)
+        albumPermissionBanner!!.layoutParams = (albumPermissionBanner!!.layoutParams as LinearLayout.LayoutParams).apply {
+            width = LinearLayout.LayoutParams.WRAP_CONTENT
+        }
 
         // 录音权限引导按钮（仅缺权限时显示）
         grantPermissionButton = context.button("允许音频节拍权限（录音权限）", style = ButtonStyle.FILLED) {
@@ -250,6 +268,8 @@ class AmbientRhythmPanel(
             trailing = qqTakeOverToggle
         )
         advancedBodyContainer = advBody
+        advBody.visibility = if (advancedExpanded) View.VISIBLE else View.GONE
+        advancedChevronView?.rotation = if (advancedExpanded) 180f else 0f
         content.addView(advBody)
 
         statusView = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
@@ -264,12 +284,18 @@ class AmbientRhythmPanel(
         }
         context.addCardInset(content, errorView!!)
 
-        render()
-        return context.card(content, CardStyle.FILLED)
     }
 
     private fun buildEffectChipGroup(): ChipGroup {
-        val group = ChipGroup(context).apply {
+        val group = object : ChipGroup(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val available = MeasureSpec.getSize(widthMeasureSpec)
+                val half = (available - chipSpacingHorizontal) / 2
+                val itemWidth = if (half >= context.dp(136f * resources.configuration.fontScale)) half else available
+                for (i in 0 until childCount) getChildAt(i).layoutParams.width = itemWidth
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
             isSingleSelection = true
             isSelectionRequired = true
             chipSpacingHorizontal = context.dp(8f)
@@ -285,7 +311,7 @@ class AmbientRhythmPanel(
             checkedStates,
             intArrayOf(
                 context.colorOf(R.color.deepal_secondary_container),
-                Color.TRANSPARENT
+                context.colorOf(R.color.deepal_surface_container_high)
             )
         )
         val textColors = ColorStateList(
@@ -299,7 +325,7 @@ class AmbientRhythmPanel(
             checkedStates,
             intArrayOf(
                 Color.TRANSPARENT,
-                context.colorOf(R.color.deepal_outline)
+                Color.TRANSPARENT
             )
         )
         val checkIcon = ContextCompat.getDrawable(context, R.drawable.ic_check)
@@ -317,13 +343,16 @@ class AmbientRhythmPanel(
                 checkedIcon = checkIcon?.constantState?.newDrawable()?.mutate()
                 checkedIconTint = checkTint
                 shapeAppearanceModel = shapeAppearanceModel.toBuilder()
-                    .setAllCornerSizes(context.dp(8f).toFloat())
+                    .setAllCornerSizes(context.dp(20f).toFloat())
                     .build()
-                chipStrokeWidth = context.dp(1f).toFloat()
+                chipStrokeWidth = 0f
                 chipStrokeColor = strokeColors
                 chipBackgroundColor = bgColors
                 setTextColor(textColors)
-                chipMinHeight = context.dp(36f).toFloat()
+                chipMinHeight = context.dp(48f).toFloat()
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                text?.let { setPadding(context.dp(8f), context.dp(4f), context.dp(8f), context.dp(4f)) }
                 setEnsureMinTouchTargetSize(true)
                 ensureAccessibleTouchTarget(context.dp(48f))
             }

@@ -1,5 +1,6 @@
 package dev.deepal.toolbox.ui
 
+import android.graphics.drawable.StateListDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -8,6 +9,7 @@ import android.widget.RadioGroup
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.radiobutton.MaterialRadioButton
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.autoscale.AutoScaleSwitchStatus
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
@@ -87,11 +89,17 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
         PrivilegeBackend.entries.forEach { backend ->
             val radio = MaterialRadioButton(context).apply {
                 id = View.generateViewId()
-                minimumHeight = context.dp(56f)
+                minimumHeight = context.dp(48f)
+                background = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_checked), context.roundedRipple(context.colorOf(R.color.overview_active), 20f))
+                    addState(intArrayOf(), context.roundedRipple(context.colorOf(R.color.overview_sheet), 12f))
+                }
                 textSize = 16f
                 setPadding(context.dp(4f), context.dp(8f), context.dp(4f), context.dp(8f))
             }
-            radioGroup.addView(radio, RadioGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            radioGroup.addView(radio, RadioGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                if (radioGroup.childCount > 0) topMargin = context.dp(4f)
+            })
             options[backend] = radio
         }
         radioGroup.setOnCheckedChangeListener { _, checked ->
@@ -99,7 +107,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
         }
         addView(radioGroup, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(progress, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(4f)))
-        context.addSpace(this, 4)
+        context.addSpace(this, 12)
         addView(detail, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         context.addSpace(this, 8)
         addView(actionHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))

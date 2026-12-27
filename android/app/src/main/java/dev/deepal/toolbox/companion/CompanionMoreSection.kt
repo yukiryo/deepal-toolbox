@@ -3,6 +3,7 @@ package dev.deepal.toolbox.companion
 import android.view.View
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
+import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.tools.UpdateSettingsPanel
 import dev.deepal.toolbox.ui.*
 
@@ -14,23 +15,21 @@ internal class CompanionMoreSection(
     private val context = activity.uiContext
     private val updates = UpdateSettingsPanel(activity, updateSettingsState, compact = true)
     private val info = AboutInfoSections(activity, compact = true, onExport = { activity.exportDiagnostics() })
-    private val preview = context.materialSwitch("车机界面预览") { enabled ->
-        if (enabled) enterPreview()
-    }.apply {
-        setTextAppearance(TextStyles.TitleMedium)
-        setTextColor(context.colorOf(R.color.deepal_on_primary_container))
-        setSingleLine(false)
-        isSaveEnabled = false
-    }
+    private val preview = CompanionRow(context, Glyph.SCREEN, "车机界面预览", "无需连接，退出后清空示例", onSelect = enterPreview)
 
-    val view: View = context.scroll(context.paneColumn(horizontalPaddingDp = 16, verticalPaddingDp = 16).apply {
-        val card = context.column(16).apply {
-            addView(preview)
-            addView(context.text("无需连接，体验六个车机工具。退出后清空示例。", TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
+    val view: View = context.scroll(context.paneColumn(horizontalPaddingDp = 16, verticalPaddingDp = 12).apply {
+        val brand = android.widget.LinearLayout(context).apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(context.iconPlate(R.drawable.ic_toolbox, 44f, 24f, 15f))
+            addView(context.column(0).apply {
+                addView(context.caption("深蓝L06工具箱", 17f, context.colorOf(R.color.overview_ink), true))
+                addView(context.caption("v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}", 14f, context.colorOf(R.color.overview_muted)))
+            }, android.widget.LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = context.dp(12f) })
         }
-        context.addCard(this, card, CardStyle.TONAL)
+        addView(brand)
+        addView(preview)
         updates.addTo(this)
-        info.addTo(this)
+        info.addTo(this, includeBrand = false)
     }, maxWidthDp = 600)
 
     fun bind(state: CompanionState) {
@@ -38,7 +37,7 @@ internal class CompanionMoreSection(
     }
 
     fun dispose() {
-        preview.setOnCheckedChangeListener(null)
+        preview.setOnClickListener(null)
         updates.dispose()
         info.dispose()
     }

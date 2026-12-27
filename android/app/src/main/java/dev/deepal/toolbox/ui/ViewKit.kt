@@ -20,6 +20,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -381,18 +383,25 @@ fun Context.twoPanePageRoot(
     widthDp: Float,
     title: String? = null,
     subtitle: String? = null,
+    mediaPreview: Boolean = false,
     focusContent: (LinearLayout) -> Unit,
     supportingContent: (LinearLayout) -> Unit
 ): View {
     val heightDp = (this as? ToolDisplayContext)?.paneHeightDp
         ?: (resources.displayMetrics.heightPixels / resources.displayMetrics.density)
-    val mode = PanePolicy.toolMode(widthDp, heightDp, resources.configuration.fontScale)
+    val font = resources.configuration.fontScale
+    val mode = when {
+        !mediaPreview -> PanePolicy.toolMode(widthDp, heightDp, font)
+        PanePolicy.mediaColumns(widthDp, heightDp, font) -> PanePolicy.PaneMode.SIDE_BY_SIDE
+        else -> PanePolicy.PaneMode.STACKED
+    }
     val focus = paneColumn()
     focusContent(focus)
 
     val resultView: View = if (mode == PanePolicy.PaneMode.SIDE_BY_SIDE) {
         val supporting = SupportingSectionColumnView(this).apply {
-            setPadding(dp(20f), dp(12f), dp(20f), dp(12f))
+            val inset = dp(if (mediaPreview) 14f else 20f)
+            setPadding(inset, dp(12f), inset, dp(12f))
         }
         supportingContent(supporting)
 
@@ -411,7 +420,7 @@ fun Context.twoPanePageRoot(
         )
 
         val scaffold = TwoPaneScaffold(this).apply {
-            bindSideBySide(focusArea, supporting)
+            bindSideBySide(focusArea, supporting, mediaPreview)
         }
         val bounded = MaxWidthFrameLayout(this, dp(PanePolicy.MAX_PAGE_WIDTH_DP)).apply {
             markMotionRoot()
@@ -523,6 +532,52 @@ fun Context.addPaneCard(pane: LinearLayout, title: String? = null): LinearLayout
         )
     )
     return content
+}
+
+/** 后台与关于复用总览配色。保留原卡片容器，继续由两窗格控制间距和滚动。 */
+internal fun Context.addM3ePaneCard(
+    pane: LinearLayout,
+    title: String,
+    glyph: Glyph,
+    @ColorRes backgroundRes: Int = R.color.overview_sheet
+): LinearLayout = addPaneCard(pane, title).also { styleM3ePaneCard(it, glyph, backgroundRes) }
+
+internal fun Context.styleM3ePaneCard(
+    content: LinearLayout,
+    glyph: Glyph?,
+    @ColorRes backgroundRes: Int = R.color.overview_sheet
+) {
+    val warm = backgroundRes == R.color.overview_peach
+    content.paneCardHost().apply {
+        setCardBackgroundColor(colorOf(backgroundRes))
+        shapeAppearanceModel = shapeAppearanceModel.toBuilder()
+            .setAllCornerSizes(dp(24f).toFloat())
+            .setTopRightCornerSize(dp(if (warm || backgroundRes == R.color.overview_blue) 40f else 24f).toFloat())
+            .build()
+    }
+    val inset = dp(16f)
+    content.setPadding(inset, inset, inset, inset)
+    if (glyph != null) {
+        (content.getChildAt(0) as MaterialTextView).styleSectionTitle(glyph, warm)
+    }
+}
+
+private fun MaterialTextView.styleSectionTitle(glyph: Glyph, warm: Boolean = false) {
+    val ink = context.colorOf(if (warm) R.color.overview_warm else R.color.overview_ink)
+    val accent = context.colorOf(if (warm) R.color.overview_warm else R.color.overview_primary)
+    setTextColor(ink)
+    setTypeface(typeface, android.graphics.Typeface.BOLD)
+    textSize = 19f
+    includeFontPadding = false
+    gravity = Gravity.CENTER_VERTICAL
+    compoundDrawablePadding = context.dp(10f)
+    setCompoundDrawablesRelativeWithIntrinsicBounds(glyph.drawable(context, accent), null, null, null)
+}
+
+internal fun Context.addM3eSupportingSection(
+    supporting: LinearLayout, title: String, glyph: Glyph
+): LinearLayout = addSupportingSection(supporting).apply {
+    addView(text(title, TextStyles.TitleMedium).apply { styleSectionTitle(glyph) })
 }
 
 /** 卡内子分组容器：卡里需要整块显隐的内容，由 [addCardInset] 控制项间间距。 */
@@ -675,6 +730,55 @@ fun Context.addListRow(
     )
 }
 
+/** 同组行只在首尾使用大圆角。状态文字可由页面原有的轮询逻辑独立刷新。 */
+internal fun Context.addM3eRow(
+    column: LinearLayout,
+    title: String,
+    trailing: View,
+    detail: MaterialTextView? = null,
+    glyph: Glyph? = null,
+    last: Boolean = false
+) {
+    val first = column.getChildAt(column.childCount - 1)?.getTag(R.id.deepal_list_row) != true
+    val top = if (first) 18f else 5f
+    val bottom = if (last) 18f else 5f
+    val switch = trailing as? MaterialSwitch
+    val surface = colorOf(if (switch != null) R.color.overview_sheet else R.color.overview_track)
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        isBaselineAligned = false
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(if (detail == null) 52f else 68f)
+        setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+        setTag(R.id.deepal_list_row, true)
+        background = face(surface, top, top, bottom, bottom)
+        if (switch != null) {
+            // 读屏焦点和选中状态只交给真实开关，整行触摸转发同一个点击事件。
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { if (switch.isEnabled) switch.performClick() }
+            attachPressFeedback(.988f)
+        }
+    }
+    if (glyph != null) {
+        row.addView(ImageView(this).apply {
+            setImageDrawable(glyph.drawable(context, colorOf(R.color.overview_primary), 21))
+        }, LinearLayout.LayoutParams(dp(24f), dp(24f)).apply { marginEnd = dp(10f) })
+    }
+    val copy = cardColumn().apply {
+        addView(caption(title, if (switch != null) 17f else 16f, colorOf(R.color.overview_ink), switch != null))
+        if (detail != null) {
+            addSpace(this, 2)
+            detail.setTextColor(colorOf(R.color.overview_muted))
+            addView(detail)
+        }
+    }
+    row.addView(copy, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+    row.addView(trailing, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10f) })
+    column.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+        topMargin = dp(if (first) 12f else 3f)
+    })
+}
+
 /**
  * 支持窗格内的无嵌套分区：外层支持窗格本身已是独立圆角 M3 容器，内部分区直接以 1dp 分隔线隔开，
  * 避免“大容器套大卡片”的卡中卡视觉负担。
@@ -684,22 +788,25 @@ fun Context.addSupportingSection(
     title: String? = null,
     trailing: View? = null
 ): LinearLayout {
-    if (supporting.childCount > 0) {
-        addDivider(supporting, verticalMarginDp = 14)
-    }
+    val hasPrevious = supporting.childCount > 0
     val section = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setTag(R.id.deepal_supporting_section, true)
     }
     if (title != null) {
         addCardHeader(section, title, trailing)
+        (section.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.let { heading ->
+            (heading as? MaterialTextView)?.setTypeface(heading.typeface, android.graphics.Typeface.BOLD)
+        }
     }
     supporting.addView(
         section,
         LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        )
+        ).apply {
+            if (hasPrevious) topMargin = dp(16f)
+        }
     )
     return section
 }
@@ -711,7 +818,24 @@ fun Context.addSupportingNotice(
     lines: List<String>
 ) {
     val section = addSupportingSection(supporting)
-    section.addView(text(title, TextStyles.TitleMedium, TextTone.PRIMARY))
+    section.addView(text(title, TextStyles.TitleMedium, TextTone.PRIMARY).apply {
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+    })
+    addSpace(section, 8)
+    lines.forEachIndexed { index, line ->
+        section.addView(text("• $line", TextStyles.BodyMedium, TextTone.SECONDARY))
+        if (index < lines.lastIndex) addSpace(section, 6)
+    }
+}
+
+/** 支持窗格中的 M3E 说明分区，标题与其他分区共用图标、字号和间距。 */
+internal fun Context.addM3eSupportingNotice(
+    supporting: LinearLayout,
+    title: String,
+    glyph: Glyph,
+    lines: List<String>
+) {
+    val section = addM3eSupportingSection(supporting, title, glyph)
     addSpace(section, 8)
     lines.forEachIndexed { index, line ->
         section.addView(text("• $line", TextStyles.BodyMedium, TextTone.SECONDARY))

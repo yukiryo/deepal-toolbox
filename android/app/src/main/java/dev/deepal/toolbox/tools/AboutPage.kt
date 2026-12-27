@@ -3,6 +3,7 @@ package dev.deepal.toolbox.tools
 import android.view.View
 import android.widget.LinearLayout
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.ui.*
 
@@ -31,8 +32,11 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
             focusContent = { focus ->
+                sections.addBrandTo(focus)
                 val backendCard = context.addPaneCard(focus, "执行方式")
-                context.addCardInset(backendCard, PrivilegeBackendChoicePanel(activity))
+                context.styleM3ePaneCard(backendCard, Glyph.TUNE, R.color.overview_ice)
+                context.addSpace(backendCard, 8)
+                backendCard.addView(PrivilegeBackendChoicePanel(activity))
                 panel.addTo(focus)
             },
             supportingContent = { supporting -> sections.addTo(supporting, ::addGuide) }
@@ -41,7 +45,7 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
 
     private fun addGuide(supporting: LinearLayout) {
         val context = activity.uiContext
-        val guideSection = context.addSupportingSection(supporting, "新手引导")
+        val guideSection = context.addM3eSupportingSection(supporting, "新手引导", Glyph.INFO)
         context.addSpace(guideSection, 6)
         guideSection.addView(
             context.text("快速回顾 6 大工具说明与系统操作执行方式等常用环境状态。", TextStyles.BodyMedium)

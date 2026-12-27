@@ -37,7 +37,11 @@ class TwoPaneScaffold @JvmOverloads constructor(
         setPadding(hMargin, vMargin, hMargin, vMargin)
     }
 
-    fun bindSideBySide(focusArea: View, supportingContent: View) {
+    fun bindSideBySide(focusArea: View, supportingContent: View, balanced: Boolean = false) {
+        if (balanced) {
+            val edge = context.dp(16f)
+            setPadding(edge, context.dp(10f), edge, context.dp(10f))
+        }
         paneMode = PanePolicy.PaneMode.SIDE_BY_SIDE
         removeAllViews()
 
@@ -55,7 +59,7 @@ class TwoPaneScaffold @JvmOverloads constructor(
         addView(
             focusScroll,
             LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                marginEnd = context.dp(PanePolicy.paneSpacerDp(PanePolicy.PaneMode.SIDE_BY_SIDE))
+                marginEnd = context.dp(if (balanced) 16f else PanePolicy.paneSpacerDp(PanePolicy.PaneMode.SIDE_BY_SIDE))
             }
         )
 
@@ -85,7 +89,8 @@ class TwoPaneScaffold @JvmOverloads constructor(
         }
         addView(
             supportingContainer,
-            LayoutParams(
+            if (balanced) LayoutParams(0, LayoutParams.MATCH_PARENT, 1.16f)
+            else LayoutParams(
                 context.dp(PanePolicy.supportingPaneWidthDp(PanePolicy.PaneMode.SIDE_BY_SIDE)),
                 LayoutParams.MATCH_PARENT
             )
@@ -98,8 +103,9 @@ class TwoPaneScaffold @JvmOverloads constructor(
             maxCardElevation = 0f
             radius = context.dp(PanePolicy.SUPPORTING_PANE_CORNER_DP).toFloat()
             strokeWidth = context.dp(PanePolicy.SEPARATOR_DP)
-            strokeColor = context.colorOf(R.color.deepal_outline_variant)
-            setCardBackgroundColor(context.colorOf(R.color.deepal_surface_container))
+            // 与总览/应用/媒体共用同一层级的画布色，支持窗格不再呈旧版灰卡片。
+            setCardBackgroundColor(context.colorOf(R.color.overview_sheet))
+            strokeColor = context.colorOf(R.color.overview_line)
         }
     }
 }

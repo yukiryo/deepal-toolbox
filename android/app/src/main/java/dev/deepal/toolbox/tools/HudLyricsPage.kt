@@ -158,12 +158,13 @@ class HudLyricsPage internal constructor(
                 triggerInitialSpeedTest()
                 root
             }
+            MediaTab.AMBIENT -> (ambientRhythmPanel ?: createAmbientRhythmPanel().also { ambientRhythmPanel = it })
+                .rebind(context, activity.pageWidthDp)
             else -> {
                 val panel = when (tab) {
                     MediaTab.CARD -> (mediaCardPanel ?: createMediaCardPanel().also { mediaCardPanel = it }).rebind(context)
                     MediaTab.ISLAND -> (sceneIslandPanel ?: createSceneIslandPanel().also { sceneIslandPanel = it }).rebind(context)
-                    MediaTab.AMBIENT -> (ambientRhythmPanel ?: createAmbientRhythmPanel().also { ambientRhythmPanel = it }).rebind(context)
-                    else -> error("HUD 独立布局")
+                    else -> error("该标签使用独立布局")
                 }
                 (panel.parent as? android.view.ViewGroup)?.removeView(panel)
                 context.scroll(context.column(16).apply { addView(panel) })

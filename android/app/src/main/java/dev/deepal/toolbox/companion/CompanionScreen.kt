@@ -105,7 +105,6 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private var imeVisible = false
     private var syncingNavigation = false
     private var moreMenuItem: MenuItem? = null
-    private var activeScrollContainer: View? = null
     private var capsuleLayoutListener: View.OnLayoutChangeListener? = null
     private var rootLayoutListener: View.OnLayoutChangeListener? = null
     private lateinit var root: CoordinatorLayout
@@ -119,8 +118,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private var progressRow: LinearLayout? = null
     private var progressPercent: MaterialTextView? = null
     private var connectionScroll: ScrollView? = null
-    private var connectionTitle: MaterialTextView? = null
-    private var connectionMessage: MaterialTextView? = null
+    private var connectionHeader: ConnectionHeader? = null
     private var connectionHint: MaterialTextView? = null
     private var recentList: LinearLayout? = null
     private var scanList: LinearLayout? = null
@@ -263,14 +261,15 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         updateCapsuleWidth(context.dp(context.resources.configuration.screenWidthDp.toFloat()))
         navigationCapsule = MaterialCardView(context).apply {
             shapeAppearanceModel = ShapeAppearanceModel.builder().setAllCornerSizes(RelativeCornerSize(0.5f)).build()
-            setCardBackgroundColor(context.colorOf(R.color.deepal_surface_container_low))
+            // v5 的底部导航是白色胶囊，保留轻阴影与清晰触区。
+            setCardBackgroundColor(context.colorOf(R.color.overview_sheet))
             strokeWidth = context.dp(1f)
             strokeColor = context.colorOf(R.color.deepal_outline_variant)
-            cardElevation = context.dp(6f).toFloat()
-            maxCardElevation = context.dp(6f).toFloat()
+            cardElevation = context.dp(4f).toFloat()
+            maxCardElevation = context.dp(4f).toFloat()
             useCompatPadding = false
             preventCornerOverlap = false
-            setContentPadding(context.dp(8f), context.dp(2f), context.dp(8f), context.dp(2f))
+            setContentPadding(context.dp(5f), context.dp(1f), context.dp(5f), context.dp(1f))
             addView(navigation, FrameLayout.LayoutParams(-2, -2))
         }
         capsuleLayoutListener = View.OnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
@@ -289,6 +288,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
             marginStart = context.dp(16f)
             marginEnd = context.dp(16f)
         })
+        navigationCapsule.post { applyCapsuleScrollInset() }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
@@ -323,7 +323,6 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
             capsuleLayoutListener?.let(navigationCapsule::removeOnLayoutChangeListener)
         }
         capsuleLayoutListener = null
-        activeScrollContainer = null
         moreMenuItem = null
         releasePage()
         if (::page.isInitialized) page.removeAllViews()
@@ -404,17 +403,15 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     }
 
     private fun applyCapsuleScrollInset() {
-        val container = activeScrollContainer ?: return
         val showCapsule = CompanionUiPolicy.showsNavigationCapsule(navState.showingMore, navState.managingApps, imeVisible)
         val bottomInset = if (showCapsule) {
-            val height = if (::navigationCapsule.isInitialized && navigationCapsule.height > 0) navigationCapsule.height else context.dp(68f)
-            height + context.dp(12f) + context.dp(16f)
+            val height = navigationCapsule.height.takeIf { it > 0 } ?: context.dp(68f)
+            height + context.dp(12f) + context.dp(8f)
         } else {
             0
         }
-        if (container.paddingBottom != bottomInset) {
-            container.setPadding(container.paddingLeft, container.paddingTop, container.paddingRight, bottomInset)
-        }
+        // 限定整个页面的可见区域，滚动时内容和点击区域都在导航胶囊上方。
+        if (page.paddingBottom != bottomInset) page.setPadding(0, 0, 0, bottomInset)
     }
 
     private fun openInstallFromQuickShortcut() {
@@ -427,12 +424,11 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     private fun releasePage() {
         moreSection?.dispose()
         moreSection = null
-        activeScrollContainer = null
         wasBusy = false
         bindings.clear()
         installQuickCardHost = null
         connectionScroll = null
-        connectionTitle = null; connectionMessage = null; connectionHint = null; recentList = null; scanList = null
+        connectionHeader = null; connectionHint = null; recentList = null; scanList = null
         localList = null; carList = null; listSummary = null
         recentItems = null; scanItems = null; localItems = emptyList(); carItems = emptyList()
     }
@@ -463,18 +459,14 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         }
         val content = when {
             navState.showingMore -> {
-                activeScrollContainer = null
                 CompanionMoreSection(activity, updateSettingsState) {
                     if (mounted && !model.state.value.busy) enterPreview()
                 }.also { moreSection = it }.view
             }
-            navState.tab == CompanionDestination.CONNECTION -> connectionPage().also {
-                connectionScroll = it
-                activeScrollContainer = it
-            }
-            navState.tab == CompanionDestination.INSTALL -> installPage().also { activeScrollContainer = it }
-            navState.managingApps -> carAppsPage().also { activeScrollContainer = it }
-            else -> toolsPage().also { activeScrollContainer = it }
+            navState.tab == CompanionDestination.CONNECTION -> connectionPage().also { connectionScroll = it }
+            navState.tab == CompanionDestination.INSTALL -> installPage()
+            navState.managingApps -> carAppsPage()
+            else -> toolsPage()
         }
         page.transitionPage(content, direction, animate = direction != PageDirection.NONE)
         displayed = navState to content
@@ -497,95 +489,29 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         }
     }
 
-    private fun connectionPage(): ScrollView = context.scroll(column().apply {
-        val status = column(18).apply {
-            val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-            row.addView(context.iconPlate(R.drawable.ic_companion_connection,
-                backgroundColor = R.color.deepal_surface_container_lowest, iconTint = R.color.deepal_primary))
-            connectionTitle = context.text("", TextStyles.HeadlineSmall, TextTone.ON_PRIMARY_CONTAINER).also {
-                row.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = context.dp(12f) })
-            }
-            addView(row, fillWrap())
-            context.addSpace(this, 12)
-            connectionMessage = context.text("", TextStyles.BodyLarge, TextTone.ON_PRIMARY_CONTAINER).also {
-                it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                addView(it, fillWrap())
-            }
-            connectionHint = context.text("", TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER).also {
-                addView(it, fillWrap().apply { topMargin = context.dp(6f) })
-            }
-            context.addSpace(this, 8)
-            action("搜索当前网络", visible = { !it.busy && !it.session.connected }) { model.scan() }
-            action("去安装应用", visible = ::canOperate) { select(CompanionDestination.INSTALL) }
-            val stop = action("断开连接", ButtonStyle.TEXT, enabled = { it.action != CompanionAction.DISCONNECT },
-                visible = { it.busy || it.session.connected }) { model.disconnect() }
+    private fun connectionPage(): ScrollView = context.scroll(column(0).apply {
+        val inset = context.dp(if (resources.configuration.screenWidthDp <= 360) 12f else 16f)
+        setPadding(inset, 0, inset, inset)
+        val header = ConnectionHeader(context).apply {
+            stylePrimary(action("搜索当前网络", visible = { !it.busy && !it.session.connected }) { model.scan() }, Glyph.SEARCH)
+            stylePrimary(action("去安装应用", visible = ::canOperate) { select(CompanionDestination.INSTALL) }, Glyph.INSTALL)
+            val cancel = action("取消搜索", enabled = { it.action != CompanionAction.DISCONNECT },
+                visible = { it.busy }) { model.disconnect() }
+            stylePrimary(cancel, Glyph.DISMISS)
             bindings += { state ->
-                stop.text = when {
+                cancel.text = when {
                     state.action == CompanionAction.SCAN && !state.session.connected -> "取消搜索"
-                    state.busy && state.action != CompanionAction.DISCONNECT -> "取消并断开"
-                    else -> "断开连接"
+                    state.action == CompanionAction.DISCONNECT -> "正在断开"
+                    else -> "取消并断开"
                 }
             }
         }
-        addView(context.card(status, CardStyle.TONAL), fillWrap())
-        lateinit var quickSummary: MaterialTextView
-        lateinit var quickGoButton: MaterialButton
-        val quickRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val inset = context.dp(14f)
-            setPadding(inset, inset, inset, inset)
-            addView(context.iconPlate(
-                R.drawable.ic_toolbox,
-                boxSizeDp = 42f,
-                iconSizeDp = 22f,
-                cornerDp = 14f,
-                backgroundColor = R.color.deepal_primary,
-                iconTint = R.color.deepal_on_primary
-            ))
-            val labels = column(0).apply {
-                addView(context.text("一键安装工具箱到车机", TextStyles.TitleMedium, TextTone.PRIMARY))
-                quickSummary = context.text(
-                    CompanionUiPolicy.quickInstallConnectionSummary(false, BuildConfig.VERSION_NAME),
-                    TextStyles.BodySmall,
-                    TextTone.SECONDARY
-                ).also { addView(it, fillWrap().apply { topMargin = context.dp(2f) }) }
-            }
-            // allow-two-column: 工具箱图标、文字与右侧去安装按钮同行排布，不是双列面板
-            addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = context.dp(12f) })
-            quickGoButton = MaterialButton(context, null, R.attr.deepalTonalButtonStyle).apply {
-                text = "去安装"
-                minimumHeight = context.dp(40f)
-                minHeight = context.dp(40f)
-                minWidth = 0
-                minimumWidth = 0
-                insetTop = 0
-                insetBottom = 0
-                cornerRadius = context.dp(999f)
-                setPaddingRelative(context.dp(14f), 0, context.dp(14f), 0)
-                isSingleLine = true
-                maxLines = 1
-                attachPressFeedback(0.972f)
-                setOnClickListener { openInstallFromQuickShortcut() }
-            }
-            addView(quickGoButton, LinearLayout.LayoutParams(-2, -2).apply { marginStart = context.dp(10f) })
+        connectionHeader = header
+        addView(header, fillWrap())
+        connectionHint = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).also {
+            addView(it, fillWrap().apply { topMargin = context.dp(8f) })
         }
-        val quickShortcutCard = context.card(quickRow, CardStyle.FILLED).apply {
-            radius = context.dp(18f).toFloat()
-            strokeWidth = context.dp(1f)
-            strokeColor = context.colorOf(R.color.deepal_outline_variant)
-            isClickable = true
-            isFocusable = true
-            attachPressFeedback(0.985f)
-            setOnClickListener { openInstallFromQuickShortcut() }
-        }
-        bindings += { state ->
-            quickSummary.text = CompanionUiPolicy.quickInstallConnectionSummary(state.session.connected, BuildConfig.VERSION_NAME)
-            val enabled = !state.quickInstall.busy
-            quickShortcutCard.isEnabled = enabled
-            quickGoButton.isEnabled = enabled
-        }
-        addView(quickShortcutCard, fillWrap().apply { topMargin = context.dp(12f) })
+        action("断开连接", ButtonStyle.TEXT, visible = ::canOperate) { model.disconnect() }
         scanList = column(0).also { addView(it, fillWrap()) }
         recentList = column(0).also { addView(it, fillWrap()) }
         gap()
@@ -605,17 +531,33 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
         }
         fun manualTitle() = if (manualExpanded) "收起手动连接" else "手动输入地址"
         manual.visibility = if (manualExpanded) View.VISIBLE else View.GONE
-        lateinit var expand: MaterialButton
-        expand = context.button(manualTitle(), ButtonStyle.OUTLINED) {
+        val manualNote = "支持 IPv4 与 IPv6"
+        lateinit var expand: CompanionRow
+        expand = CompanionRow(context, Glyph.TUNE, manualTitle(), manualNote, onSelect = {
             manualExpanded = !manualExpanded
             manual.visibility = if (manualExpanded) View.VISIBLE else View.GONE
-            expand.text = manualTitle()
+            expand.bind(manualTitle(), manualNote, manualExpanded)
             if (manualExpanded) manual.fadeInShort()
             ToolboxDiagnostics.event("companion_ui", "manual_entry", DiagnosticResult.SUCCESS, "expanded=$manualExpanded")
-        }
-        expand.setIconResource(R.drawable.ic_expand_more)
+        })
+        expand.bind(manualTitle(), manualNote, manualExpanded)
         addView(expand, fillWrap())
         addView(manual, fillWrap())
+        val title = "一键安装工具箱到车机"
+        val shortcut = CompanionRow(
+            context, Glyph.BOX, title, "", onSelect = ::openInstallFromQuickShortcut,
+            backgroundRes = R.color.overview_ice,
+            iconBackgroundRes = R.color.deepal_primary,
+            iconTintRes = R.color.deepal_on_primary,
+            accentRes = R.color.overview_iris,
+            textRes = R.color.overview_iris,
+            detailRes = R.color.overview_iris
+        )
+        bindings += { state ->
+            shortcut.bind(title, CompanionUiPolicy.quickInstallConnectionSummary(state.session.connected, BuildConfig.VERSION_NAME))
+            shortcut.isEnabled = !state.quickInstall.busy
+        }
+        addView(shortcut, fillWrap().apply { topMargin = context.dp(12f) })
     }, 600)
 
     private fun installPage(): View = ListView(context).apply {
@@ -789,8 +731,7 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
             text = CompanionUiPolicy.progressLabel(state.progress)
             visibility = if (state.progress == null) View.GONE else View.VISIBLE
         }
-        connectionTitle?.text = status.title
-        connectionMessage?.apply { if (text != status.message) text = status.message }
+        connectionHeader?.bind(state, status)
         connectionHint?.apply {
             text = status.hint
             visibility = if (status.hint.isBlank()) View.GONE else View.VISIBLE
@@ -1340,20 +1281,12 @@ class CompanionScreen(private val activity: MainActivity, private val enterPrevi
     }
 
     private fun LinearLayout.deviceRow(name: String, address: String, connect: () -> Unit) {
-        val row = column(12).apply {
-            minimumHeight = context.dp(56f)
-            gravity = Gravity.CENTER_VERTICAL
-            background = context.roundedRipple(context.colorOf(R.color.deepal_surface_container_low))
-            isFocusable = true
-            addView(context.text(name.ifBlank { address }, TextStyles.BodyLarge))
-            if (name.isNotBlank() && name != address) body(address)
-            setOnClickListener {
-                if (mounted && !model.state.value.busy) {
-                    revealConnectionStatus()
-                    connect()
-                }
+        val row = CompanionRow(context, Glyph.CAR, name.ifBlank { address }, address.takeIf { name.isNotBlank() && name != address }.orEmpty(), onSelect = {
+            if (mounted && !model.state.value.busy) {
+                revealConnectionStatus()
+                connect()
             }
-        }
+        })
         addView(row, fillWrap().apply { bottomMargin = context.dp(6f) })
     }
 

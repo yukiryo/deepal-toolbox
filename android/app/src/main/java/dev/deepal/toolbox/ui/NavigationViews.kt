@@ -15,6 +15,7 @@ import android.widget.*
 import androidx.core.graphics.PathParser
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.R
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
 
 /** 工具页使用内容区高度，扣除顶栏、系统栏和组内标签。 */
 internal class ToolDisplayContext(base: Context) : android.view.ContextThemeWrapper(base, R.style.Theme_Deepal) {
@@ -36,6 +37,18 @@ internal enum class Glyph(val data: String) {
     CARD("M3 4h18v16H3z M7 8h4v8H7z M15 9h3m-3 4h3"),
     ISLAND("M7 6h10a5 5 0 0 1 0 10H7A5 5 0 0 1 7 6Z M7 10v2m4-4v6m4-4v2M8 20h8"),
     AMBIENT("M3 17q9-6 18 0M3 21q9-6 18 0M12 3v6M4 7l3 4m13-4-3 4"),
+    WIFI("M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0M12 20v-.5"),
+    SEARCH("M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6"),
+    LINK("M9 15l6-6M10 7l2-2a5 5 0 0 1 7 7l-2 2M14 17l-2 2a5 5 0 0 1-7-7l2-2"),
+    OK("M4 12l5 5L20 6"),
+    ALERT("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6M12 16v.1"),
+    CLOCK("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3.5 2"),
+    RETRY("M4 10a8 8 0 1 1 1 7M4 4v6h6"),
+    DISMISS("M6 6l12 12M18 6L6 18"),
+    SCREEN("M3 4h18v14H3zM9 21h6M12 18v3"),
+    CAR("M3 11l2-6h14l2 6v8h-3v-2H6v2H3z M3 11h18 M6 14h2m8 0h2"),
+    BOX("M3 7h18v13H3z M8 7V4h8v3 M3 12h18 M9 11v3h6v-3"),
+    PHONE("M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2M11 18h2"),
     NEXT("M9 6l6 6-6 6"), BACK("M20 12H4m7-7-7 7 7 7"),
     FOLD("M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3"),
     UNFOLD("M3 4h18v16H3z M9 4v16 M14 9l3 3-3 3");
@@ -129,7 +142,14 @@ internal class NavigationPanel(
     context: Context, private val expanded: Boolean, private val compact: Boolean,
     entries: List<RailDestination>, menu: () -> Unit, go: (RailDestination) -> Unit
 ) : ScrollView(context) {
-    private val buttons = mutableMapOf<RailDestination, Triple<LinearLayout, ImageView, TextView>>()
+    private data class Parts(
+        val row: LinearLayout,
+        val icon: ImageView,
+        val label: TextView,
+        val indicator: View
+    )
+
+    private val buttons = mutableMapOf<RailDestination, Parts>()
 
     init {
         setBackgroundColor(context.getColor(R.color.overview_rail))
@@ -137,8 +157,9 @@ internal class NavigationPanel(
         val list = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            val p = context.dp(if (compact) 4f else 10f)
-            setPadding(context.dp(4f), p, context.dp(4f), p)
+            val horizontal = context.dp(if (expanded) 12f else 4f)
+            val vertical = context.dp(if (expanded || compact) 5f else 10f)
+            setPadding(horizontal, vertical, horizontal, vertical)
         }
         val logo = ImageView(context).apply {
             setImageResource(R.drawable.ic_toolbox)
@@ -150,40 +171,74 @@ internal class NavigationPanel(
             tap(menu)
         }
         list.addView(logo, context.dp(48f), context.dp(48f))
+        // 侧栏图标、标签和整行点击区域共用中轴。抽屉使用固定图标槽位，文字从同一基线开始。
+        val rowHeight = context.dp(when { expanded -> 54f; compact -> 51f; else -> 60f })
+        val gap = context.dp(when { expanded -> 4f; compact -> 2f; else -> 6f })
         for (entry in entries) {
             val box = LinearLayout(context).apply {
                 orientation = if (expanded) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-                gravity = if (expanded) Gravity.CENTER_VERTICAL else Gravity.CENTER
-                minimumHeight = context.dp(if (compact) 51f else 60f)
+                isBaselineAligned = false
+                gravity = if (expanded) Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
+                if (expanded) setPaddingRelative(context.dp(16f), 0, context.dp(16f), 0)
+                minimumHeight = rowHeight
                 contentDescription = entry.label
                 tap { go(entry) }
             }
-            val glyph = ImageView(context)
-            glyph.scaleType = ImageView.ScaleType.CENTER
-            val label = context.caption(entry.label, if (expanded) 17f else 13f, Color.BLACK, true).apply {
+            val glyph = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            box.addView(glyph, context.dp(56f), context.dp(32f))
-            box.addView(label)
-            list.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                topMargin = context.dp(if (compact) 2f else 7f)
-            })
-            buttons[entry] = Triple(box, glyph, label)
+            val size = when { expanded -> 17f; compact -> 12f; else -> 13f }
+            val label = context.caption(entry.label, size, context.getColor(R.color.overview_muted), true).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                gravity = if (expanded) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.CENTER
+                textAlignment = if (expanded) View.TEXT_ALIGNMENT_VIEW_START else View.TEXT_ALIGNMENT_CENTER
+                letterSpacing = 0f
+                maxLines = 1
+            }
+            val iconSlot = FrameLayout(context)
+            val iconIndicator = FrameLayout(context).apply {
+                addView(glyph, FrameLayout.LayoutParams(context.dp(24f), context.dp(24f), Gravity.CENTER))
+            }
+            if (expanded) {
+                // 固定 40dp 图标槽位保证图标与文字在每个缩放倍率下都从同一列开始。
+                box.addView(iconIndicator, LinearLayout.LayoutParams(context.dp(40f), context.dp(32f)))
+                box.addView(label, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply {
+                    marginStart = context.dp(8f)
+                })
+            } else {
+                // 导航栏图标胶囊固定 56dp，图标与下方标签均占满同一列，避免 WRAP_CONTENT
+                // 导致文字和图标的视觉中轴漂移。点击区域仍是整行 48dp 以上。
+                iconSlot.addView(iconIndicator, FrameLayout.LayoutParams(context.dp(56f), context.dp(32f), Gravity.CENTER))
+                box.addView(iconSlot, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(32f)).apply {
+                    topMargin = context.dp(2f)
+                })
+                box.addView(label, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    topMargin = context.dp(3f)
+                })
+            }
+            list.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = gap })
+            buttons[entry] = Parts(box, glyph, label, if (expanded) box else iconIndicator)
         }
-        addView(list)
+        addView(list, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     fun highlight(selected: RailDestination) {
+        if (!expanded && buttons[selected]?.row?.isSelected == false) {
+            logAction("navigation", "selection", "group=$selected compact=$compact", DiagnosticResult.SUCCESS)
+        }
         buttons.forEach { (dest, parts) ->
-            val (box, icon, label) = parts
+            val box = parts.row
+            val icon = parts.icon
+            val label = parts.label
             val active = dest == selected
             val ink = context.getColor(if (active) R.color.overview_on_active else R.color.overview_muted)
             if (active && !box.isSelected && box.isLaidOut) icon.pulseSubtle(1.09f)
             box.isSelected = active
             label.setTextColor(ink)
             icon.setImageDrawable(Glyph.entries[dest.ordinal].drawable(context, ink))
-            val indicator = if (active) context.face(context.getColor(R.color.overview_active), 28f) else null
-            if (expanded) box.background = indicator else icon.background = indicator
+            val target = if (expanded) box else parts.indicator
+            target.background = if (active) context.face(context.getColor(R.color.overview_active), 32f) else null
         }
     }
 }

@@ -91,7 +91,7 @@ internal class OverviewView(
         }
 
     private fun flag(text: String, live: Boolean, media: Boolean = false) =
-        label(text, 13f, color(when {
+        label(text.removePrefix("已"), 12.5f, color(when {
             media && live -> R.color.overview_on_hot
             media -> R.color.overview_warm
             live -> R.color.overview_on_live
@@ -104,7 +104,7 @@ internal class OverviewView(
                 live -> color(R.color.overview_live)
                 else -> color(R.color.overview_off)
             }, 30f)
-            setPadding(px(7), px(4), px(7), px(4))
+            setPadding(px(6), px(4), px(6), px(4))
         }
 
     private fun adapt() = row(true).apply {
