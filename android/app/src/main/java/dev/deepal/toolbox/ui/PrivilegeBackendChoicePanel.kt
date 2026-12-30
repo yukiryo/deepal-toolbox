@@ -1,11 +1,14 @@
 package dev.deepal.toolbox.ui
 
+import android.content.res.ColorStateList
 import android.graphics.drawable.StateListDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.RadioGroup
+import androidx.core.graphics.ColorUtils
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.radiobutton.MaterialRadioButton
 import dev.deepal.toolbox.MainActivity
@@ -43,8 +46,8 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
     }
     private val actionHost = LinearLayout(context).apply { orientation = VERTICAL }
     private val recoveryHost = LinearLayout(context).apply { orientation = VERTICAL }
-    private val detail = context.text("正在检测执行方式…", TextStyles.BodyMedium, TextTone.SECONDARY)
-    private val result = context.text("", TextStyles.BodySmall, TextTone.SECONDARY).apply {
+    private val detail = context.caption("正在检测执行方式…", 14f, context.colorOf(R.color.tool_muted))
+    private val result = context.caption("", 12f, context.colorOf(R.color.tool_muted)).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private var latestState: PrivilegeBackendState? = null
@@ -86,19 +89,35 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
 
     init {
         orientation = VERTICAL
+        val primary = context.colorOf(R.color.tool_primary)
+        val ink = context.colorOf(R.color.tool_ink)
+        val disabled = ColorUtils.setAlphaComponent(ink, 97)
+        val checked = intArrayOf(android.R.attr.state_checked)
+        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), checked, intArrayOf())
+        val tint = ColorStateList(states, intArrayOf(disabled, primary, primary))
+        val labels = ColorStateList(states, intArrayOf(disabled, context.colorOf(R.color.tool_on_container), ink))
         PrivilegeBackend.entries.forEach { backend ->
             val radio = MaterialRadioButton(context).apply {
                 id = View.generateViewId()
-                minimumHeight = context.dp(48f)
+                minimumHeight = context.toolPx(48f)
+                minWidth = 0
+                minimumWidth = 0
+                gravity = Gravity.CENTER_VERTICAL
+                isFocusable = true
+                isClickable = true
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                contentDescription = "选择${backend.label}执行方式"
+                buttonTintList = tint
+                setTextColor(labels)
                 background = StateListDrawable().apply {
-                    addState(intArrayOf(android.R.attr.state_checked), context.roundedRipple(context.colorOf(R.color.overview_active), 20f))
-                    addState(intArrayOf(), context.roundedRipple(context.colorOf(R.color.overview_sheet), 12f))
+                    addState(checked, context.roundedRipple(context.colorOf(R.color.tool_container), 16f, primary))
+                    addState(intArrayOf(), context.roundedRipple(context.colorOf(R.color.tool_low), 16f, primary))
                 }
                 textSize = 16f
-                setPadding(context.dp(4f), context.dp(8f), context.dp(4f), context.dp(8f))
+                setPadding(context.toolPx(4f), context.toolPx(8f), context.toolPx(4f), context.toolPx(8f))
             }
             radioGroup.addView(radio, RadioGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                if (radioGroup.childCount > 0) topMargin = context.dp(4f)
+                if (radioGroup.childCount > 0) topMargin = context.toolPx(4f)
             })
             options[backend] = radio
         }
@@ -134,6 +153,18 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
         })
     }
 
+    private var summary: ((String, Boolean) -> Unit)? = null
+
+    internal fun bindSummary(onStatus: (String, Boolean) -> Unit) {
+        summary = onStatus
+        actionKey = null
+        render()
+    }
+
+    internal fun refreshAfterConfig() {
+        if (isAttachedToWindow) refresh()
+    }
+
     private fun requestSwitch(target: PrivilegeBackend) {
         if (switching || recovering || PrivilegeRuntime.operationState != PrivilegeOperationState.IDLE || target == displayBackend) {
             render()
@@ -147,7 +178,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
         if (backend == PrivilegeBackend.LOCAL_ADB) "本机 ADB（推荐）" else "Shizuku"
 
     private fun refresh() {
-        if (probeJob?.isActive == true) return
+        if (!isAttachedToWindow || probeJob?.isActive == true) return
         probeJob = scope.launch {
             val selected = PrivilegeRuntime.selected(activity.applicationContext)
             val recoveryOld = PrivilegeRuntime.switchRecoveryRecord(activity.applicationContext).record?.oldBackend
@@ -183,10 +214,18 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
             switching = switching || recovering,
             operationState = operationState
         )
+        val status = when {
+            switching -> "正在切换"
+            recovering || current?.recoveryPending == true -> "待恢复"
+            current == null -> "检测中"
+            else -> optionsState.first { it.backend == displayBackend }.availabilityLabel
+        }
+        summary?.invoke("${displayBackend.label} · $status", !blocked)
         rendering = true
         optionsState.forEach { option ->
             val radio = options[option.backend] ?: return@forEach
             radio.text = "${option.title} · ${option.availabilityLabel}"
+            radio.contentDescription = "选择${option.title}执行方式，${option.availabilityLabel}"
             radio.isChecked = option.selected
             radio.isEnabled = option.enabled
         }
@@ -208,7 +247,10 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
         if (nextActionKey != actionKey) {
             actionKey = nextActionKey
             actionHost.removeAllViews()
-            if (action != PrivilegeBackendAction.NONE) addAvailabilityAction(action, !blocked)
+            if (action != PrivilegeBackendAction.NONE &&
+                (summary == null || action != PrivilegeBackendAction.CONFIGURE_ADB)) {
+                addAvailabilityAction(action, !blocked)
+            }
         }
         val old = PrivilegeRuntime.switchRecoveryRecord(activity.applicationContext).record?.oldBackend
         val oldAction = old?.let {
@@ -223,7 +265,7 @@ class PrivilegeBackendChoicePanel(private val activity: MainActivity) : LinearLa
                     button.isEnabled = !blocked
                     recoveryHost.addView(button, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
                 }
-                recoveryHost.addView(context.button("恢复旧执行方式（${old.label}）", style = ButtonStyle.TONAL) {
+                recoveryHost.addView(context.toolButton("恢复旧执行方式（${old.label}）", Glyph.RETRY, ButtonStyle.TONAL) {
                     recovering = true
                     result.text = "正在恢复旧窗口并等待旧服务退出…"
                     ToolboxDiagnostics.event("privilege_ui", "backend_recover", DiagnosticResult.START, "old=$old")

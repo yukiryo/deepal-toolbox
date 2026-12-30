@@ -1,35 +1,14 @@
 package dev.deepal.toolbox.island
 
 import android.content.Context
+import android.graphics.Rect
 import android.view.View
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.materialswitch.MaterialSwitch
+import android.widget.LinearLayout
+import androidx.core.view.doOnPreDraw
 import com.google.android.material.textview.MaterialTextView
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
-import dev.deepal.toolbox.ui.BadgeTone
-import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.CardStyle
-import dev.deepal.toolbox.ui.ExpandableOptionView
-import dev.deepal.toolbox.ui.PageRefreshPolicy
-import dev.deepal.toolbox.ui.PageRefreshSnapshot
-import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.addCardHeader
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addDivider
-import dev.deepal.toolbox.ui.addListRow
-import dev.deepal.toolbox.ui.addSpace
-import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.card
-import dev.deepal.toolbox.ui.column
-import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.materialSwitch
-import dev.deepal.toolbox.ui.setTextAnimated
-import dev.deepal.toolbox.ui.setTextImmediate
-import dev.deepal.toolbox.ui.setVisibilityAnimated
-import dev.deepal.toolbox.ui.statusBadge
-import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.updateBadge
+import dev.deepal.toolbox.ui.*
 
 /**
  * 「媒体增强」页内的「桌面灵动岛」独立卡片面板。
@@ -50,30 +29,35 @@ class SceneIslandPanel(
 
     private val appContext = context.applicationContext
     private var disposed = false
-    private var updating = false
     private var notifyDeniedOnce = false
     private var state = SceneIslandSettings.state(appContext)
     private var lastSnapshot: PageRefreshSnapshot? = null
 
-    private var chip: MaterialTextView? = null
-    private var toggle: MaterialSwitch? = null
+    private lateinit var notice: MediaNotice
+    private lateinit var toggle: ToolStateSwitch
+    private var previewBadge: MaterialTextView? = null
+    private var previewTitle: MaterialTextView? = null
+    private var previewBody: MaterialTextView? = null
     private var modeOptionView: ExpandableOptionView? = null
-    private var grantAccessButton: MaterialButton? = null
-    private var grantNotifyButton: MaterialButton? = null
-    private var openNotifySettingsButton: MaterialButton? = null
+    private lateinit var readPermission: MediaReadRow
+    private lateinit var notifyValue: MaterialTextView
+    private lateinit var notifyOptions: DisclosureDetails
+    private lateinit var grantNotifyButton: View
+    private lateinit var openNotifySettingsButton: View
     private var statusView: MaterialTextView? = null
     private var errorView: MaterialTextView? = null
 
-    private var cardView: View = buildCard()
-    val view: View get() = cardView
+    private var cardView: View? = null
+    val view: View get() = cardView ?: rebind(context, context.resources.configuration.screenWidthDp.toFloat())
 
-    internal fun rebind(next: Context): View {
-        if (context !== next) {
-            context = next
-            lastSnapshot = null
-            cardView = buildCard()
-        }
-        return cardView
+    internal fun rebind(next: Context, widthDp: Float): View {
+        context = next
+        lastSnapshot = null
+        val root = context.twoPanePageRoot(widthDp, groupedActions = true,
+            focusContent = ::buildStatus, supportingContent = ::buildOptions)
+        cardView = root
+        refresh()
+        return root
     }
 
     fun refresh() {
@@ -90,73 +74,96 @@ class SceneIslandPanel(
         disposed = true
     }
 
-    private fun buildCard(): View {
-        val content = context.column(16)
-        chip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
-        context.addCardHeader(content, "桌面灵动岛", chip, titleAppearance = TextStyles.TitleMedium)
-        context.addSpace(content, 6)
-        content.addView(
-            context.text(
-                "直接通过车机顶部灵动岛展示正在播放的音乐歌名或实时歌词，点开可直接拉起对应音乐应用。自动避让通话、蓝牙音乐及原车 QQ 音乐，暂停立即收起。",
-                TextStyles.BodyMedium,
-                TextTone.SECONDARY
-            )
-        )
-        context.addSpace(content, 8)
-
-        toggle = context.materialSwitch("", state.enabled) { value ->
-            onToggle(value)
-        }.apply { contentDescription = "开启或关闭桌面灵动岛" }
-        context.addListRow(content, "开启桌面灵动岛", trailing = toggle)
-        context.addDivider(content, verticalMarginDp = 8)
-
-        val modes = SceneIslandDisplayMode.entries
-        modeOptionView = ExpandableOptionView(context).apply {
-            contentDescription = "选择桌面灵动岛显示内容"
-            setHeaderText(state.displayMode.label)
-            setItems(
-                modes.map { "${it.label} · ${it.description}" },
-                modes.indexOf(state.displayMode)
-            ) { which ->
-                val selected = modes.getOrNull(which) ?: return@setItems
-                handleModeSelected(selected)
-            }
-            onExpandListener = {
-                host.onOptionExpanded()
-            }
-        }
-        context.addCardInset(content, context.text("显示内容", TextStyles.TitleSmall, TextTone.ACCENT))
-        context.addCardInset(content, modeOptionView!!)
-
-        grantAccessButton = context.button("前往允许媒体读取权限", style = ButtonStyle.FILLED) {
-            host.openNotificationAccessSettings()
-        }.apply { visibility = View.GONE }
-        context.addCardInset(content, grantAccessButton!!)
-
-        grantNotifyButton = context.button("允许通知发送权限", style = ButtonStyle.FILLED) {
-            requestPostNotificationsAndStartIfNeeded(autoEnableOnGrant = false)
-        }.apply { visibility = View.GONE }
-        context.addCardInset(content, grantNotifyButton!!)
-
-        openNotifySettingsButton = context.button("前往系统通知设置开启开关", style = ButtonStyle.OUTLINED) {
-            host.openNotificationSettings()
-        }.apply { visibility = View.GONE }
-        context.addCardInset(content, openNotifySettingsButton!!)
-
-        statusView = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+    private fun buildStatus(pane: LinearLayout) {
+        val column = context.cardColumn().also { pane.addView(it) }
+        val group = context.toolGroup(column)
+        toggle = ToolStateSwitch(group, "桌面灵动岛", null, glyph = Glyph.ISLAND) { onToggle(!state.enabled) }
+        readPermission = MediaReadRow(group, host::openNotificationAccessSettings)
+        column.addView(buildSummaryPreviewCard(), LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = context.toolPx(12f)
+        })
+        notice = MediaNotice(column, "实时歌词换句触发系统动效。", "island")
+        statusView = context.caption("", 14f, context.colorOf(R.color.tool_muted)).apply {
             setTextIsSelectable(true)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        context.addCardInset(content, statusView!!)
+        notice.details.addView(statusView)
+        notice.details.addView(context.toolNotice("点击灵动岛可打开播放器。通话、蓝牙音乐和原车 QQ 音乐优先，暂停时收起。"),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(8f) })
+        errorView = errorBanner(context).apply { setTextIsSelectable(true) }
+        pane.addView(errorView)
+    }
 
-        errorView = context.text("", TextStyles.BodyMedium, TextTone.ERROR).apply {
-            setTextIsSelectable(true)
-            visibility = View.GONE
+    private fun buildOptions(pane: LinearLayout) {
+        val group = context.toolGroup(pane)
+        val modes = SceneIslandDisplayMode.entries
+        modeOptionView = ExpandableOptionView(context).apply {
+            attachTo(group, "显示内容", Glyph.TYPE, "island_display")
+            setItems(modes.map { "${it.label} · ${it.description}" }, modes.indexOf(state.displayMode)) { which ->
+                modes.getOrNull(which)?.let(::handleModeSelected)
+            }
+            onExpandListener = {
+                hideNotifyOptions()
+                host.onOptionExpanded()
+            }
         }
-        context.addCardInset(content, errorView!!)
+        notifyValue = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+        val notifyRow = group.mediaRow("通知发送权限", Glyph.INFO, notifyValue, last = true) {
+            if (!disposed) {
+                val show = !notifyOptions.expanded
+                if (show) showNotifyOptions() else hideNotifyOptions()
+                logAction("island", "notify_details", "expanded=$show", DiagnosticResult.SUCCESS)
+            }
+        } as LinearLayout
+        notifyOptions = DisclosureDetails(context, last = true)
+        grantNotifyButton = context.toolButton("允许通知发送权限", Glyph.OK, ButtonStyle.FILLED) {
+            requestPostNotificationsAndStartIfNeeded(autoEnableOnGrant = false)
+        }
+        openNotifySettingsButton = context.toolButton("前往系统通知设置", Glyph.TUNE, ButtonStyle.OUTLINED) {
+            host.openNotificationSettings()
+        }
+        context.addCardInset(notifyOptions, grantNotifyButton)
+        context.addCardInset(notifyOptions, openNotifySettingsButton)
+        group.addView(notifyOptions, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = context.toolPx(4f)
+        })
+        notifyOptions.bind(notifyRow)
+    }
 
-        render()
-        return context.card(content, CardStyle.FILLED)
+    private fun buildSummaryPreviewCard(): View {
+        val onTer = context.colorOf(R.color.home_m3e_on_tertiary_container)
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            addView(android.widget.ImageView(context).apply {
+                setImageDrawable(Glyph.ISLAND.drawable(context, onTer, 18))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(context.toolPx(18f), context.toolPx(18f)).apply {
+                marginEnd = context.toolPx(6f)
+            })
+            addView(context.caption("灵动岛运行摘要", 13f, onTer, true),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            previewBadge = context.statusBadge("已关闭", BadgeTone.ACTIVE)
+            addView(previewBadge)
+        }
+        previewTitle = context.caption(state.displayMode.label, 15.5f, onTer, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        previewBody = context.caption("", 13f, context.colorOf(R.color.tool_ink)).apply {
+            background = context.face(context.colorOf(R.color.tool_panel), 16f)
+            setPadding(context.toolPx(12f), context.toolPx(9f), context.toolPx(12f), context.toolPx(9f))
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        return context.cardColumn().apply {
+            background = context.face(context.colorOf(R.color.home_m3e_tertiary_container), 32f)
+            setPadding(context.toolPx(16f), context.toolPx(14f), context.toolPx(16f), context.toolPx(14f))
+            addView(header, LinearLayout.LayoutParams(-1, -2))
+            addView(previewTitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(8f) })
+            addView(previewBody, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(10f) })
+        }
     }
 
     private fun render() {
@@ -167,35 +174,13 @@ class SceneIslandPanel(
         val hasNotify = hasRuntimeNotify && systemNotifyEnabled
         if (hasNotify) notifyDeniedOnce = false
 
-        updating = true
-        try {
-            toggle?.isChecked = state.enabled
-        } finally {
-            updating = false
-        }
-
-        modeOptionView?.setHeaderText(state.displayMode.label)
-        modeOptionView?.setSelectedIndex(SceneIslandDisplayMode.entries.indexOf(state.displayMode))
-
-        grantAccessButton?.setVisibilityAnimated(!hasAccess)
-        grantNotifyButton?.setVisibilityAnimated(!hasRuntimeNotify)
-        val needNotifySettings = !systemNotifyEnabled || (!hasRuntimeNotify && notifyDeniedOnce)
-        openNotifySettingsButton?.setVisibilityAnimated(needNotifySettings)
-
-        val badgeSpec = SceneIslandPolicy.badgeFor(
-            state = state,
-            hasNotificationAccess = hasAccess,
-            hasPostNotifications = hasNotify,
-            serviceRunning = SceneIslandService.isRunning
-        )
-        chip?.updateBadge(badgeSpec.label, mapTone(badgeSpec.tone))
-
+        if (cardView == null) return
         val snapshot = PageRefreshSnapshot(
             trackKey = "${state.displayModeId}|${state.lastPackage}|${state.lastIconKey}",
             playState = listOf(
                 state.enabled,
                 hasAccess,
-                hasNotify,
+                hasRuntimeNotify, systemNotifyEnabled, notifyDeniedOnce,
                 state.running,
                 SceneIslandService.isRunning,
                 state.lastOutcome
@@ -205,16 +190,56 @@ class SceneIslandPanel(
         )
         val decision = PageRefreshPolicy.compare(lastSnapshot, snapshot)
         lastSnapshot = snapshot
-        if (decision.updateText) {
-            val nextText = SceneIslandPolicy.statusSummary(
-                state = state,
-                hasNotificationAccess = hasAccess,
-                hasPostNotifications = hasNotify,
-                serviceRunning = SceneIslandService.isRunning
-            )
-            statusView?.let {
-                if (decision.animate) it.setTextAnimated(nextText) else it.setTextImmediate(nextText)
-            }
+        if (!decision.updateText) return
+        toggle.render(state.enabled, !disposed)
+        modeOptionView?.setHeaderText(state.displayMode.label)
+        modeOptionView?.setSelectedIndex(SceneIslandDisplayMode.entries.indexOf(state.displayMode))
+        readPermission.render(hasAccess)
+        val label = islandNotificationLabel(hasRuntimeNotify, systemNotifyEnabled) +
+            if (!hasAccess) " · 还需媒体读取权限" else ""
+        if (notifyValue.text.toString() != label) notifyValue.text = label
+        grantNotifyButton.visibility = if (hasRuntimeNotify) View.GONE else View.VISIBLE
+        openNotifySettingsButton.visibility = if (hasRuntimeNotify || !systemNotifyEnabled || notifyDeniedOnce)
+            View.VISIBLE else View.GONE
+        val gap = if (hasRuntimeNotify) 0 else context.toolPx(12f)
+        val params = openNotifySettingsButton.layoutParams as LinearLayout.LayoutParams
+        if (params.topMargin != gap) {
+            params.topMargin = gap
+            openNotifySettingsButton.layoutParams = params
+        }
+
+        val badgeSpec = SceneIslandPolicy.badgeFor(
+            state = state,
+            hasNotificationAccess = hasAccess,
+            hasPostNotifications = hasNotify,
+            serviceRunning = SceneIslandService.isRunning
+        )
+        notice.render(badgeSpec.label)
+
+        val nextText = SceneIslandPolicy.statusSummary(
+            state = state,
+            hasNotificationAccess = hasAccess,
+            hasPostNotifications = hasNotify,
+            serviceRunning = SceneIslandService.isRunning
+        )
+        val detail = when {
+            !hasAccess && !hasNotify -> "需要分别允许媒体读取和通知发送。"
+            !hasAccess -> "请在「媒体读取权限」中允许通知使用权。"
+            !hasNotify -> "请在「通知发送权限」中检查系统通知开关和授权。"
+            else -> nextText
+        }
+        val previewTone = when (badgeSpec.tone) {
+            IslandBadgeTone.NEUTRAL -> BadgeTone.NEUTRAL
+            IslandBadgeTone.ACTIVE -> BadgeTone.ACTIVE
+            IslandBadgeTone.SUCCESS -> BadgeTone.SUCCESS
+            IslandBadgeTone.WARNING -> BadgeTone.WARNING
+            IslandBadgeTone.ERROR -> BadgeTone.ERROR
+        }
+        previewBadge?.updateBadge(badgeSpec.label, previewTone)
+        previewTitle?.setTextImmediate("当前模式：${state.displayMode.label}")
+        previewBody?.setTextImmediate(detail)
+        statusView?.let {
+            if (decision.animate) it.setTextAnimated(detail) else it.setTextImmediate(detail)
         }
         val showErr = state.lastError.isNotBlank() && state.lastOutcome == SceneIslandSettings.OUTCOME_ERROR
         errorView?.text = state.lastError
@@ -222,7 +247,7 @@ class SceneIslandPanel(
     }
 
     private fun onToggle(value: Boolean) {
-        if (updating || disposed) return
+        if (disposed) return
         if (!value) {
             SceneIslandSettings.writeEnabled(appContext, false)
             SceneIslandService.stop(appContext)
@@ -234,7 +259,7 @@ class SceneIslandPanel(
 
         if (!SceneIslandSettings.hasNotificationAccess(appContext)) {
             revertToggle()
-            host.showError("请先在下方授予「媒体读取权限（通知使用权）」，再开启桌面灵动岛。")
+            host.showError("请先授予「媒体读取权限（通知使用权）」，再开启桌面灵动岛。")
             host.openNotificationAccessSettings()
             refresh()
             return
@@ -289,13 +314,34 @@ class SceneIslandPanel(
                 }
             } else if (granted) {
                 logAction("island", "permission", "系统通知总开关仍关闭", DiagnosticResult.FAILURE)
-                host.showError("系统通知总开关仍处于关闭状态，请点「前往系统通知设置开启开关」。")
+                showNotifyOptions()
+                host.showError("系统通知总开关仍处于关闭状态，请在「通知发送权限」中前往系统通知设置。")
                 refresh()
             } else {
                 notifyDeniedOnce = true
                 logAction("island", "permission", "用户未允许通知发送权限", DiagnosticResult.FAILURE)
+                showNotifyOptions()
                 host.showError("需要通知权限才能显示车机灵动岛；若未弹窗，请前往系统通知设置开启。")
                 refresh()
+            }
+        }
+    }
+
+    private fun hideNotifyOptions() {
+        notifyOptions.setExpanded(false)
+    }
+
+    private fun showNotifyOptions() {
+        if (!::notifyOptions.isInitialized) return
+        modeOptionView?.collapse()
+        if (!notifyOptions.expanded) {
+            notifyOptions.setExpanded(true, scroll = true)
+        } else if (notifyOptions.isShown) {
+            // 在展开区申请权限后被拒绝，下一帧才有新显示的设置按钮的实际位置。
+            openNotifySettingsButton.doOnPreDraw { button ->
+                if (!disposed && notifyOptions.expanded && button.isShown) {
+                    button.requestRectangleOnScreen(Rect(0, 0, button.width, button.height), true)
+                }
             }
         }
     }
@@ -320,19 +366,14 @@ class SceneIslandPanel(
     }
 
     private fun revertToggle() {
-        updating = true
-        try {
-            toggle?.isChecked = false
-        } finally {
-            updating = false
-        }
+        toggle.render(state.enabled, !disposed)
     }
 
-    private fun mapTone(tone: IslandBadgeTone): BadgeTone = when (tone) {
-        IslandBadgeTone.NEUTRAL -> BadgeTone.NEUTRAL
-        IslandBadgeTone.ACTIVE -> BadgeTone.ACTIVE
-        IslandBadgeTone.SUCCESS -> BadgeTone.SUCCESS
-        IslandBadgeTone.WARNING -> BadgeTone.WARNING
-        IslandBadgeTone.ERROR -> BadgeTone.ERROR
-    }
+}
+
+internal fun islandNotificationLabel(runtime: Boolean, system: Boolean): String = when {
+    !runtime && !system -> "未授权 · 通知已关闭"
+    !runtime -> "未授权"
+    !system -> "系统通知已关闭"
+    else -> "已允许"
 }

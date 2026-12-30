@@ -16,13 +16,12 @@ import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputLayout
-import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.UPDATE_INSTALL_HANDOFF_GUIDANCE
 import dev.deepal.toolbox.adb.AdbVerificationRejectedException
 import dev.deepal.toolbox.adb.AdbVerificationRequiredException
@@ -34,6 +33,7 @@ import dev.deepal.toolbox.installer.SystemInstallerUnavailableException
 import dev.deepal.toolbox.installer.UpdateInstallPolicy
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.ButtonStyle
+import dev.deepal.toolbox.ui.CappedDialogRoot
 import dev.deepal.toolbox.ui.CardStyle
 import dev.deepal.toolbox.ui.MarkdownRenderer
 import dev.deepal.toolbox.ui.TextStyles
@@ -42,14 +42,16 @@ import dev.deepal.toolbox.ui.button
 import dev.deepal.toolbox.ui.cappedScroll
 import dev.deepal.toolbox.ui.card
 import dev.deepal.toolbox.ui.cardColumn
+import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.input
-import dev.deepal.toolbox.ui.markMotionRoot
+import dev.deepal.toolbox.ui.toolPx
 import dev.deepal.toolbox.ui.setTextAnimated
 import dev.deepal.toolbox.ui.setTextImmediate
 import dev.deepal.toolbox.ui.setVisibilityAnimated
 import dev.deepal.toolbox.ui.statusBadge
 import dev.deepal.toolbox.ui.text
+import dev.deepal.toolbox.ui.toolPx
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,28 +80,27 @@ object UpdateDialog {
         var installing = false
 
         val dm = context.resources.displayMetrics
-        val density = if (dm.density > 0f) dm.density else 1f
-        val viewportHeightDp = dm.heightPixels / density
-        val maxDialogHeightDp = viewportHeightDp * 0.8f
-        val root = CappedDialogLayout(context, maxDialogHeightDp).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = context.dp(24f)
-            setPadding(padding, padding, padding, padding)
-            markMotionRoot()
-        }
-
-        val headerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val root = CappedDialogRoot(context, "update")
+        val title = context.text("发现新版本", TextStyles.HeadlineSmall, TextTone.PRIMARY)
+        val versionBadge = context.statusBadge("v${BuildConfig.VERSION_NAME} → v${release.versionName}", BadgeTone.ACTIVE)
+        val headerRow = object : LinearLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // 使用弹窗实际宽度，分屏和缩放后的窗口可能比屏幕窄得多。
+                val dialogWidth = MeasureSpec.getSize(widthMeasureSpec) + root.paddingLeft + root.paddingRight
+                val stacked = dialogWidth < context.toolPx(420f) || resources.configuration.fontScale >= 1.3f
+                orientation = if (stacked) VERTICAL else HORIZONTAL
+                (title.layoutParams as LayoutParams).apply {
+                    width = if (stacked) LayoutParams.MATCH_PARENT else 0
+                    weight = if (stacked) 0f else 1f
+                }
+                (versionBadge.layoutParams as LayoutParams).topMargin = if (stacked) context.toolPx(6f) else 0
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
             gravity = Gravity.CENTER_VERTICAL
+            addView(title)
+            addView(versionBadge)
         }
-        headerRow.addView(
-            context.text("发现新版本", TextStyles.HeadlineSmall, TextTone.PRIMARY),
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        headerRow.addView(
-            context.statusBadge("v${BuildConfig.VERSION_NAME} → v${release.versionName}", BadgeTone.ACTIVE),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
         root.addView(headerRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val sizeSuffix = if (release.assetSize > 0L) " · ${formatSize(release.assetSize)}" else ""
@@ -159,7 +160,10 @@ object UpdateDialog {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
             )
         }
-        val notesCard = context.card(notesScroll, CardStyle.FILLED)
+        val notesCard = context.card(notesScroll, CardStyle.FILLED).apply {
+            radius = context.toolPx(16f).toFloat()
+            setCardBackgroundColor(context.colorOf(R.color.tool_dialog_card))
+        }
         notesScroll.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -265,10 +269,7 @@ object UpdateDialog {
             progressText.setTextAnimated(message)
         }
 
-        val secondaryRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        val secondaryInset = context.toolPx(4f)
         val ignoreButton = context.button("不再提示", style = ButtonStyle.TEXT) {
             UpdatePreferences.setIgnoredVersion(activity, release.versionName)
             ToolboxDiagnostics.event("update", "ignore", DiagnosticResult.SUCCESS, "用户忽略版本 v${release.versionName}")
@@ -276,7 +277,8 @@ object UpdateDialog {
             (activity as? MainActivity)?.showMessage("已忽略版本 v${release.versionName}")
         }.apply {
             minimumHeight = context.dp(48f)
-            setPadding(context.dp(12f), 0, context.dp(12f), 0)
+            setPaddingRelative(secondaryInset, 0, secondaryInset, 0)
+            letterSpacing = 0f
         }
         val githubButton = context.button("在 GitHub 查看", style = ButtonStyle.TEXT) {
             runCatching {
@@ -289,14 +291,27 @@ object UpdateDialog {
             }
         }.apply {
             minimumHeight = context.dp(48f)
-            setPadding(context.dp(12f), 0, context.dp(12f), 0)
+            setPaddingRelative(secondaryInset, 0, secondaryInset, 0)
+            letterSpacing = 0f
         }
+        val secondaryRow = object : LinearLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // 紧凑留白仍容不下大字号时，整颗按钮换行，保留完整的操作文案。
+                val natural = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                ignoreButton.measure(natural, natural)
+                githubButton.measure(natural, natural)
+                val required = ignoreButton.measuredWidth + secondaryInset + githubButton.measuredWidth
+                val stack = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+                    required > MeasureSpec.getSize(widthMeasureSpec)
+                orientation = if (stack) VERTICAL else HORIZONTAL
+                (githubButton.layoutParams as LayoutParams).marginStart = if (stack) 0 else secondaryInset
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply { gravity = Gravity.CENTER_VERTICAL }
         secondaryRow.addView(ignoreButton)
         secondaryRow.addView(
             githubButton,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = context.dp(4f)
-            }
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         root.addView(
             secondaryRow,
@@ -603,7 +618,7 @@ object UpdateDialog {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         root.fixedActionRows = listOf(secondaryRow, primaryRow)
-        root.compactActionButtons = listOf(ignoreButton, githubButton, cancelButton, updateButton)
+        root.secondaryInfo = listOf(releaseSubtitle)
 
         val builtDialog = MaterialAlertDialogBuilder(context)
             .setView(root)
@@ -672,125 +687,5 @@ object UpdateDialog {
             0
         }
         return if (resolved > 0) resolved else context.dp(24f)
-    }
-}
-
-private class CappedDialogLayout(
-    context: Context,
-    private val maxHeightDp: Float
-) : LinearLayout(context) {
-    var scrollContent: View? = null
-    var fixedActionRows: List<View> = emptyList()
-    var compactActionButtons: List<MaterialButton> = emptyList()
-    private val buttonInsets = mutableMapOf<MaterialButton, Pair<Int, Int>>()
-    private val buttonVerticalPadding = mutableMapOf<MaterialButton, Pair<Int, Int>>()
-    private var compactMode = false
-    private var lastWidthMeasureSpec = Int.MIN_VALUE
-    private var lastHeightMeasureSpec = Int.MIN_VALUE
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val contentParams = scrollContent?.layoutParams as? LayoutParams
-        val specsChanged = widthMeasureSpec != lastWidthMeasureSpec || heightMeasureSpec != lastHeightMeasureSpec
-        if (!compactMode || specsChanged) {
-            restoreStandardLayout(contentParams)
-            compactMode = false
-        } else {
-            contentParams?.apply {
-                height = LayoutParams.WRAP_CONTENT
-                weight = 0f
-            }
-        }
-        lastWidthMeasureSpec = widthMeasureSpec
-        lastHeightMeasureSpec = heightMeasureSpec
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        val heightMode = MeasureSpec.getMode(heightMeasureSpec)
-        val heightSize = MeasureSpec.getSize(heightMeasureSpec)
-        val heightCapPx = context.dp(maxHeightDp)
-        val effectiveCap = when (heightMode) {
-            MeasureSpec.AT_MOST, MeasureSpec.EXACTLY -> min(heightCapPx, heightSize)
-            else -> heightCapPx
-        }
-        if (measuredHeight <= effectiveCap) {
-            if (compactMode) {
-                restoreStandardLayout(contentParams)
-                compactMode = false
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-            }
-            if (measuredHeight <= effectiveCap) {
-                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-                return
-            }
-        }
-
-        val minimumScrollHeight = min(context.dp(48f), effectiveCap / 6)
-        val contentHeight = scrollContent?.measuredHeight ?: 0
-        val fixedHeight = measuredHeight - contentHeight
-        val naturalScrollHeight = effectiveCap - fixedHeight
-        if (!compactMode && naturalScrollHeight >= minimumScrollHeight) {
-            contentParams?.height = naturalScrollHeight
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(effectiveCap, MeasureSpec.EXACTLY))
-            return
-        }
-
-        if (!compactMode) {
-            val compactPadding = min(context.dp(24f), (effectiveCap * 0.05f).toInt())
-            setPadding(paddingLeft, compactPadding, paddingRight, compactPadding)
-            val compactGap = min(context.dp(8f), (effectiveCap * 0.02f).toInt())
-            contentParams?.topMargin = compactGap
-            contentParams?.bottomMargin = compactGap
-            (fixedActionRows.firstOrNull()?.layoutParams as? LayoutParams)?.bottomMargin = compactGap
-            compactMode = true
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        }
-
-        val compactContentHeight = scrollContent?.measuredHeight ?: 0
-        val actionRowsHeight = fixedActionRows.sumOf { it.measuredHeight }
-        val nonActionFixedHeight = measuredHeight - compactContentHeight - actionRowsHeight
-        val compactButtonHeight = ((effectiveCap - nonActionFixedHeight - minimumScrollHeight) / 2)
-            .coerceIn(0, context.dp(48f))
-        compactActionButtons.forEach { button ->
-            if (button.minimumHeight != compactButtonHeight) button.minimumHeight = compactButtonHeight
-            if (button.insetTop != 0) button.insetTop = 0
-            if (button.insetBottom != 0) button.insetBottom = 0
-            if (button.paddingTop != 0 || button.paddingBottom != 0) {
-                button.setPadding(button.paddingLeft, 0, button.paddingRight, 0)
-            }
-        }
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-
-        val finalContentHeight = scrollContent?.measuredHeight ?: 0
-        val finalFixedHeight = measuredHeight - finalContentHeight
-        val scrollHeight = (effectiveCap - finalFixedHeight).coerceAtLeast(0)
-        contentParams?.let { params ->
-            params.height = scrollHeight
-        }
-        super.onMeasure(
-            widthMeasureSpec,
-            MeasureSpec.makeMeasureSpec(effectiveCap, MeasureSpec.EXACTLY)
-        )
-    }
-
-    private fun restoreStandardLayout(contentParams: LayoutParams?) {
-        val standardPadding = context.dp(24f)
-        if (paddingTop != standardPadding || paddingBottom != standardPadding) {
-            setPadding(paddingLeft, standardPadding, paddingRight, standardPadding)
-        }
-        contentParams?.apply {
-            height = LayoutParams.WRAP_CONTENT
-            weight = 0f
-            topMargin = context.dp(16f)
-            bottomMargin = context.dp(16f)
-        }
-        (fixedActionRows.firstOrNull()?.layoutParams as? LayoutParams)?.bottomMargin = context.dp(8f)
-        compactActionButtons.forEach { button ->
-            if (button.minimumHeight != context.dp(48f)) button.minimumHeight = context.dp(48f)
-            val insets = buttonInsets.getOrPut(button) { button.insetTop to button.insetBottom }
-            if (button.insetTop != insets.first) button.insetTop = insets.first
-            if (button.insetBottom != insets.second) button.insetBottom = insets.second
-            val verticalPadding = buttonVerticalPadding.getOrPut(button) { button.paddingTop to button.paddingBottom }
-            if (button.paddingTop != verticalPadding.first || button.paddingBottom != verticalPadding.second) {
-                button.setPadding(button.paddingLeft, verticalPadding.first, button.paddingRight, verticalPadding.second)
-            }
-        }
     }
 }

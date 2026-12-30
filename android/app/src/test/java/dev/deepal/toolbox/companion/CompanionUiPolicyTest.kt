@@ -2,6 +2,8 @@ package dev.deepal.toolbox.companion
 
 import dev.deepal.toolbox.adb.*
 import dev.deepal.toolbox.companion.CompanionUiPolicy.ConnectionFailure.*
+import dev.deepal.toolbox.companion.CompanionUiPolicy.Primary
+import dev.deepal.toolbox.companion.CompanionUiPolicy.Entry
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import kotlinx.coroutines.*
@@ -441,6 +443,88 @@ class CompanionUiPolicyTest {
         }
     }
 
+    @Test fun capsuleSlidesIndependentlyAndManualEntryNeverOverridesItsVisibility() {
+        val screen = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
+        val visibility = blockAfter(screen, "private fun updateCapsuleVisibility(animate: Boolean) {")
+        for (required in listOf("capsule.height + bottomMargin", "MotionSpring.DEFAULT_SPATIAL",
+            "ToolboxMotion.isMotionEnabled(context)", "alpha(targetAlpha).setDuration(220L)",
+            "capsule.animate().cancel()", "applyCapsuleScrollInset()")) assertTrue(required, required in visibility)
+        assertFalse(screen.contains("navigationCapsule.visibility = View.GONE"))
+        assertFalse(screen.contains("navigationCapsule.setVisibilityAnimated("))
+        assertTrue("底栏 B 须使用零描边紧致单色悬浮胶囊", screen.contains("strokeWidth = 0"))
+        assertTrue(screen.contains("setCardBackgroundColor(context.colorOf(R.color.tool_high))"))
+        assertTrue(screen.contains("context.colorOf(R.color.home_m3e_primary)"))
+        assertTrue(screen.contains("minimumHeight = context.toolPx(48f)"))
+        assertTrue(screen.contains("pulseSubtle(1.08f)"))
+        assertTrue(blockAfter(screen, "private fun showManualConnectionDialog() {").contains("updateCapsuleVisibility(animate = true)"))
+        val restore = blockAfter(screen, "owner.post {")
+        assertTrue("owner === root" in restore && "reopenManual = false" in restore)
+        assertTrue("if (!reopenManual) updateCapsuleVisibility(animate = true)" in restore)
+        assertTrue(blockAfter(screen, "fun detach() {").contains("capsuleSlide.snapTo(0f)"))
+    }
+
+    @Test fun companionDialogsUseTheSameCandidateViewAndRecheckBeforeActions() {
+        val screen = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
+        assertTrue(screen.contains("CappedDialogRoot(context, \"companion_ui\")"))
+        assertFalse(screen.contains(".setItems("))
+        assertTrue(screen.contains("candidateRow(endpoint) {"))
+        assertTrue(screen.contains("candidateRow(endpoint, recommend = true)"))
+        val candidate = screen.substringAfter("private fun candidateRow(").substringBefore("private fun connectCandidate(")
+        for (token in listOf("Glyph.CAR", "targetHintLabel(endpoint)", "TruncateAt.END", "TruncateAt.MIDDLE"))
+            assertTrue(token, token in candidate)
+        assertTrue(screen.contains("endpoint !in current.candidates"))
+        assertTrue(screen.contains("setToolAvailable(!quick.commandPending)"))
+        val actions = blockAfter(screen, "private fun showCarAppActions(app: CarInstalledApp) {")
+        assertTrue(actions.contains("!stillConnected(target) || app !in model.state.value.carApps"))
+        assertTrue(actions.contains("action(\"卸载\", Glyph.ALERT, destructive = true)"))
+        assertTrue(actions.contains("R.color.deepal_error"))
+    }
+
+    @Test fun recycledAppRowsKeepListGesturesAndUseTheCurrentRoundedMask() {
+        val source = File("src/main/java/dev/deepal/toolbox")
+        val screen = source.resolve("companion/CompanionScreen.kt").readText()
+        assertEquals(2, screen.split("selector = ColorDrawable(Color.TRANSPARENT)").size - 1)
+        assertTrue(screen.contains("setOnItemLongClickListener"))
+        assertTrue(screen.contains("header.beginSmoothLayoutChange(200L)"))
+        assertTrue(screen.contains("local.corners(first = false, last = !installDetailsExpanded)"))
+        val rows = screen.substringAfter("private class AppRows")
+        assertFalse(rows.contains("setOnClickListener"))
+        assertTrue(rows.contains("Glyph.APP, \"\", \"\", null"))
+        val corners = rows.indexOf("corners(position == 0, position == rows.lastIndex)")
+        assertTrue(corners >= 0 && rows.indexOf("updateTapShape()") > corners)
+        val mask = source.resolve("ui/NavigationViews.kt").readText().substringAfter("internal fun View.updateTapShape(")
+        assertTrue(mask.contains("foreground = RippleDrawable(ripple, focus, mask)"))
+        assertTrue(mask.contains("clipToOutline = true"))
+    }
+
+    @Test fun connectionTextAndColorsHonorReducedMotionAndPreserveFullRowLabels() {
+        val source = File("src/main/java/dev/deepal/toolbox/companion")
+        val header = source.resolve("ConnectionHeader.kt").readText()
+        for (token in listOf("message.setTextAnimated(copy)", "ArgbEvaluator()", "duration = 200L",
+            "ToolboxMotion.isMotionEnabled(context)", "statusColor?.cancel()", "primaryColor?.cancel()"))
+            assertTrue(token, token in header)
+        val row = source.resolve("CompanionRow.kt").readText()
+        val heading = row.substringAfter("private val heading").substringBefore("private val description")
+        val detail = row.substringAfter("private val description").substringBefore("private val arrow")
+        assertTrue("maxLines = 1" in heading && "TruncateAt.END" in heading)
+        assertTrue("maxLines = 2" in detail && "TruncateAt.MIDDLE" in detail)
+        assertTrue(row.contains("contentDescription = label"))
+        assertTrue(row.contains("rotation(target).setDuration(200L)"))
+    }
+
+    @Test fun moreReusesDisclosureStateWhenTheShellIsRebuilt() {
+        val source = File("src/main/java/dev/deepal/toolbox")
+        val screen = source.resolve("companion/CompanionScreen.kt").readText()
+        assertTrue(screen.contains("private val updateSettingsState = UpdateSettingsPanel.State()"))
+        assertTrue(screen.contains("CompanionMoreSection(activity, updateSettingsState)"))
+        val more = source.resolve("companion/CompanionMoreSection.kt").readText()
+        assertTrue(more.contains("expanded = updateSettingsState.expanded"))
+        val common = source.resolve("ui/AboutInfoSections.kt").readText()
+        assertTrue("SettingsDisclosure(group, \"关于与开源声明\"" in common)
+        assertTrue("expanded, \"about.compact_details\"" in common)
+        assertFalse(more.contains("materialSwitch("))
+    }
+
     @Test fun moreShowsOnlyOneResultForAnObservedBusyToIdleTransition() {
         val done = CompanionState(message = "车机安装完成")
         val active = done.copy(action = CompanionAction.INSTALL, message = "正在安装到车机…")
@@ -459,7 +543,9 @@ class CompanionUiPolicyTest {
         val companion = source.resolve("companion/CompanionScreen.kt").readText()
         assertTrue(companion.contains("navState.showingMore ->"))
         assertTrue(companion.contains("CompanionMoreSection("))
-        assertTrue(companion.contains("R.drawable.ic_info"))
+        assertTrue(companion.contains("icon = Glyph.INFO.drawable("))
+        assertTrue(companion.contains("toolbar.navigationIcon = Glyph.BACK.drawable("))
+        assertFalse(companion.contains("R.drawable.ic_info"))
         assertFalse(companion.contains("showAbout("))
         val more = source.resolve("companion/CompanionMoreSection.kt").readText()
         val panel = source.resolve("tools/UpdateSettingsPanel.kt").readText()
@@ -467,7 +553,14 @@ class CompanionUiPolicyTest {
         val activity = source.resolve("MainActivity.kt").readText()
         val showMessageBody = blockAfter(activity, "fun showMessage(message: String) {")
         assertTrue(showMessageBody.contains("companionScreen.snackbarAnchor()"))
-        assertTrue(showMessageBody.contains("bar::setAnchorView"))
+        assertTrue(showMessageBody.contains("showStyledSnackbar(snackbarHost, message, anchor)"))
+        val snackbar = source.resolve("ui/ViewKit.kt").readText().substringAfter("internal fun showStyledSnackbar(")
+            .substringBefore("internal fun Context.toolNotice")
+        assertTrue(snackbar.contains("anchor?.let(bar::setAnchorView)"))
+        assertTrue(snackbar.contains("val margin = context.toolPx(16f)"))
+        assertTrue(snackbar.contains("R.color.tool_surface"))
+        assertTrue(snackbar.contains("R.color.tool_ink), 16f"))
+        assertTrue(snackbar.contains("setMargins(margin, margin, margin, margin)"))
         assertTrue(showMessageBody.contains("activeSnackbar = bar"))
         assertTrue(showMessageBody.contains("if (activeSnackbar === transientBottomBar) activeSnackbar = null"))
         val dismissMessageBody = blockAfter(activity, "fun dismissMessage() {")
@@ -650,8 +743,8 @@ class CompanionUiPolicyTest {
             assertFalse(CompanionUiPolicy.shouldReuseConnectedSessionForQuickInstall(
                 RemoteAdbSessionSnapshot(phase, endpoint = endpoint, operationBusy = false)))
         }
-        assertTrue(CompanionUiPolicy.quickInstallConnectionSummary(false, "2.1.0").contains("离线推送"))
-        assertTrue(CompanionUiPolicy.quickInstallConnectionSummary(true, "2.1.0").contains("直推"))
+        assertTrue(CompanionUiPolicy.quickInstallConnectionSummary(false, "2.1.0").contains("前往安装页"))
+        assertTrue(CompanionUiPolicy.quickInstallConnectionSummary(true, "2.1.0").contains("复用当前连接"))
         assertEquals("直推当前版本到车机", CompanionUiPolicy.quickInstallCardActionLabel(true))
         assertEquals("一键安装工具箱到车机", CompanionUiPolicy.quickInstallCardActionLabel(false))
         assertTrue(CompanionUiPolicy.quickInstallCardDescription(true, "2.1.0").contains("保持连接"))
@@ -659,7 +752,14 @@ class CompanionUiPolicyTest {
 
     @Test fun companionQuickInstallUiContractsArePreserved() {
         val companion = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
-        assertTrue(companion.contains("R.drawable.ic_toolbox"))
+        val brand = File("src/main/java/dev/deepal/toolbox/companion/CompanionMoreSection.kt").readText()
+        assertTrue(brand.contains("R.drawable.ic_toolbox"))
+        assertTrue(companion.contains("toolButton(\"安装到车机\", Glyph.INSTALL"))
+        val connection = blockAfter(companion, "private fun connectionPage(): ScrollView =")
+        assertTrue(connection.contains("shortcut = true, iconRes = R.drawable.ic_toolbox"))
+        val shortcut = blockAfter(companion, "private fun openInstallFromQuickShortcut() {")
+        assertTrue(shortcut.contains("select(CompanionDestination.INSTALL)"))
+        assertFalse(shortcut.contains("startQuickCarInstall"))
         assertTrue(companion.contains("BottomSheetDialog"))
         assertTrue(companion.contains("quick_install_shortcut"))
         assertTrue(companion.contains("IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS"))
@@ -667,7 +767,8 @@ class CompanionUiPolicyTest {
         assertTrue(companion.contains("setQuickProgressIndeterminate("))
         assertTrue(companion.contains("renderedQuickActionKey"))
         assertTrue(blockAfter(companion, "fun createView(uiContext: Context): CoordinatorLayout {").contains("if (mounted) detach()"))
-        assertTrue(companion.contains("navigationBarColor = context.colorOf(R.color.deepal_surface_container_low)"))
+        assertTrue(companion.contains("navigationBarColor = context.colorOf(R.color.tool_panel)"))
+        assertFalse(companion.contains("sheet.background = GradientDrawable"))
         assertFalse(companion.contains("displayMetrics.widthPixels"))
         val vm = File("src/main/java/dev/deepal/toolbox/companion/CompanionViewModel.kt").readText()
         assertFalse(vm.contains("getCompleted()"))
@@ -727,6 +828,92 @@ class CompanionUiPolicyTest {
             "action=TRANSPORT count=0 mode=l06_compatible elapsed_ms=13929 error=LocalAdbPackageRejectedException failure_code=INSTALL_FAILED_INVALID_APK"))
         assertTrue(details.contains("action=INSTALL failure_code=INSTALL_FAILED_INVALID_APK"))
         assertFalse(report.contains("dev.deepal.toolbox"))
+    }
+
+    @Test fun primaryTracksRealDiscoveryAndNeverSelectsTheFirstOfSeveralCars() {
+        val start = CompanionState()
+        assertEquals(Primary.SEARCH, CompanionUiPolicy.primary(start))
+        assertTrue(start.recent.isEmpty())
+        assertEquals(Primary.RESCAN, CompanionUiPolicy.primary(CompanionViewModel.completeScan(start, emptyList())))
+        assertEquals(Primary.CONNECT, CompanionUiPolicy.primary(CompanionViewModel.completeScan(start, listOf(endpoint))))
+        val many = CompanionViewModel.completeScan(start, listOf(endpoint, endpoint.copy(port = 5556)))
+        assertEquals(Primary.CHOOSE, CompanionUiPolicy.primary(many))
+        assertEquals(Primary.CANCEL_SCAN, CompanionUiPolicy.primary(many.begin(CompanionAction.SCAN, "正在搜索")))
+        assertEquals(Primary.LEAVING, CompanionUiPolicy.primary(many.begin(CompanionAction.DISCONNECT, "正在断开")))
+    }
+
+    @Test fun retainedConnectionReportsItsRealStatusAndBusyActionsNeverDispatchTwice() {
+        val live = CompanionState(RemoteAdbSessionSnapshot(RemoteSessionPhase.CONNECTED, endpoint))
+        assertEquals(Primary.INSTALL, CompanionUiPolicy.primary(CompanionViewModel.completeScan(live, emptyList())))
+        assertEquals(Primary.CANCEL, CompanionUiPolicy.primary(live.begin(CompanionAction.SCAN, "正在搜索")))
+        assertEquals(Entry.OPERATE, CompanionUiPolicy.entry(live))
+        for (action in CompanionAction.entries) {
+            assertEquals(Entry.WAIT, CompanionUiPolicy.entry(live.copy(action = action)))
+            assertEquals(Entry.WAIT, CompanionUiPolicy.entry(CompanionState(action = action)))
+        }
+        assertEquals(Entry.WAIT, CompanionUiPolicy.entry(live.copy(quickInstall = CompanionQuickInstallState(visible = true))))
+        assertEquals(Entry.GUIDE, CompanionUiPolicy.entry(CompanionState()))
+        assertEquals(Entry.WAIT, CompanionUiPolicy.entry(CompanionState(RemoteAdbSessionSnapshot(RemoteSessionPhase.RECONNECTING))))
+    }
+
+    @Test fun retryWithoutAnEndpointSearchesAgainAndDoesNotInventAnAuthorizationResult() {
+        val failure = RemoteAdbSessionSnapshot(RemoteSessionPhase.ERROR, message = "失败")
+        assertEquals(Primary.RESCAN, CompanionUiPolicy.primary(CompanionState(failure)))
+        val state = CompanionState(failure.copy(endpoint = endpoint))
+        assertEquals(Primary.RETRY, CompanionUiPolicy.primary(state))
+        assertEquals(LinkStage.ERROR, state.linkStage())
+        assertEquals(Entry.GUIDE, CompanionUiPolicy.entry(state))
+    }
+
+    @Test fun manualDialogRejectsInvalidAddressesBeforeOpeningTheSession() {
+        listOf("", "abc", "0.0.0.0", "::", "ff02::1", "192.0.2.8:5555", "fe80::8%", "192.0.2.1%3").forEach {
+            assertFalse(it, CompanionUiPolicy.validHost(CompanionUiPolicy.manualTarget(it, "5555")))
+        }
+        listOf("192.0.2.8", "[2001:db8:4::8]", "fe80::8%wlan0").forEach {
+            assertTrue(it, CompanionUiPolicy.validHost(CompanionUiPolicy.manualTarget(it, "5555")))
+        }
+    }
+
+    @Test fun fileSelectionOrConfirmationCannotCarryOverToAnotherSessionTarget() {
+        val live = CompanionState(RemoteAdbSessionSnapshot(RemoteSessionPhase.CONNECTED, endpoint))
+        assertTrue(CompanionUiPolicy.sameTarget(live, endpoint))
+        assertFalse(CompanionUiPolicy.sameTarget(live, null))
+        assertFalse(CompanionUiPolicy.sameTarget(live, endpoint.copy(networkId = 42)))
+        assertFalse(CompanionUiPolicy.sameTarget(live.copy(action = CompanionAction.INSTALL), endpoint))
+        assertFalse(CompanionUiPolicy.sameTarget(CompanionState(), endpoint))
+    }
+
+    @Test fun duplicatedCarLabelsKeepTheirIdentityEvenAfterFiltering() {
+        val apps = listOf(CarInstalledApp("org.a", "地图"), CarInstalledApp("org.b", "地图"), CarInstalledApp("org.c"))
+        val names = apps.groupingBy { it.label.trim().ifBlank { it.packageName } }.eachCount()
+        val b = CompanionUiPolicy.carApps(apps, "org.b").single()
+        val (label, detail) = CompanionUiPolicy.carAppRow(b, names)
+        assertEquals("地图", label)
+        assertTrue(detail.contains("org.b"))
+        assertTrue(detail.contains("长按"))
+        assertFalse(detail.contains("org.a"))
+        assertEquals("org.c", CompanionUiPolicy.carAppRow(apps.last(), names).first)
+        assertTrue(CompanionUiPolicy.carApps(apps, "无匹配").isEmpty())
+    }
+
+    @Test fun toolActionsUseTheGateAndLongPressRequiresASecondConfirmation() {
+        val screen = File("src/main/java/dev/deepal/toolbox/companion/CompanionScreen.kt").readText()
+        val tools = screen.substringAfter("private fun toolsPage()").substringBefore("private fun carAppsPage()")
+        assertTrue(tools.contains("if (requireCarOperation()) invoke()"))
+        assertTrue(tools.contains("confirm(\"激活车机 Shizuku\""))
+        assertTrue(tools.contains("it.screenshot != null"))
+        assertTrue("手机工具页须采用 2x2 大触控磁贴排布", tools.contains("tiles.chunked(2)"))
+        assertTrue("截屏磁贴须使用丁香紫 tertiaryContainer 强调", tools.contains("tertiaryCard = true"))
+        val header = File("src/main/java/dev/deepal/toolbox/companion/ConnectionHeader.kt").readText()
+        assertTrue("手机连接页头图必须原样保留原版配色与非对称圆角",
+            header.contains("R.color.companion_hero_surface") && header.contains("R.color.companion_hero_accent") &&
+                header.contains("30f") && header.contains("42f"))
+        val longPress = screen.substringAfter("private fun showCarAppActions").substringBefore("private fun confirm(")
+        assertTrue(longPress.contains("confirm(\"卸载车机应用\""))
+        assertTrue(longPress.contains("该应用的数据也会删除"))
+        assertTrue(longPress.contains("confirm(\"强行停止车机应用\""))
+        assertTrue(screen.contains("app.packageName == view.tag"))
+        assertTrue(screen.contains("if (stillConnected(target)) action()"))
     }
 
     private fun blockAfter(source: String, marker: String): String {

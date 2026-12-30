@@ -1,22 +1,24 @@
 package dev.deepal.toolbox.tools
 
-import android.graphics.Color
+import android.graphics.Rect
 import android.text.InputType
-import android.text.method.PasswordTransformationMethod
+import android.text.method.TransformationMethod
 import android.view.View
 import android.view.inputmethod.EditorInfo
-import android.widget.Checkable
+
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.core.widget.doOnTextChanged
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.companion.CompanionRow
+import dev.deepal.toolbox.companion.phoneItem
+import dev.deepal.toolbox.companion.phoneCompact
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.*
@@ -43,9 +45,24 @@ internal class UpdateSettingsPanel(
     class State {
         var active: UpdateSettingsPanel? = null
         var proxyDialog: AlertDialog? = null
-        var refreshing = false
+        val expanded = mutableSetOf<String>()
+        private var refreshStarted = false
         var testing = false
-        var patExpanded = false
+            private set
+
+        fun beginRefresh(): Boolean {
+            if (refreshStarted) return false
+            refreshStarted = true
+            return true
+        }
+
+        fun beginTest(): Boolean {
+            if (testing) return false
+            testing = true
+            return true
+        }
+
+        fun finishTest() { testing = false }
         var tokenInitLogged = false
     }
 
@@ -53,91 +70,116 @@ internal class UpdateSettingsPanel(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var disposed = false
     private var tokenLogJob: Job? = null
-    private val proxyOption = ExpandableOptionView(context)
-    private val proxySummary = context.text(speedSummary(), TextStyles.BodyMedium)
-    private val speedButton = context.button("测速", ButtonStyle.TONAL) { testSpeed() }
-    private val checkButton: View = if (compact) CompanionRow(
-        context, Glyph.RETRY, "检查更新", "当前版本 v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}", ::checkForUpdate
-    ) else context.button("立即检查更新") { checkForUpdate() }
-    private val enableCheck = Runnable { checkButton.isEnabled = true }
-    private val patPanel = context.cardColumn()
-    private lateinit var patBadge: MaterialTextView
+    private val proxyOption = ExpandableOptionView(context).apply {
+        radius = context.toolPx(16f).toFloat()
+        strokeWidth = 0
+        setCardBackgroundColor(context.colorOf(R.color.tool_low))
+        setAlwaysExpanded(true)
+    }
+    private val proxySummary = summary(speedSummary())
+    private val speedButton = context.toolButton("测速", Glyph.RETRY, ButtonStyle.TONAL) { testSpeed() }
+    private val checkButton: View by lazy {
+        if (compact) CompanionRow(context, Glyph.RETRY, "检查更新", version, ::checkForUpdate, last = false)
+        else carCheck
+    }
+    private val version = "当前版本 v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}"
+    private lateinit var carCheck: View
+    private val enableCheck = Runnable { if (!disposed) checkButton.isEnabled = true }
+    private var patBadge: MaterialTextView? = null
+    private lateinit var patPanel: LinearLayout
     private lateinit var tokenInput: TextInputEditText
+    private var proxyLabel: MaterialTextView? = null
+
+    private fun summary(text: String) = context.caption(text, 14f, context.colorOf(dev.deepal.toolbox.R.color.tool_muted))
 
     fun addTo(parent: LinearLayout) {
         val card = if (compact) {
+            parent.phoneItem(context.caption("版本与更新", 14f, context.colorOf(R.color.tool_primary), true).apply {
+                minimumHeight = context.toolPx(19f)
+            })
             context.column(0).apply {
-                addView(context.text("版本与更新", TextStyles.TitleMedium, TextTone.PRIMARY))
-                context.addSpace(this, 8)
+                parent.phoneItem(this)
                 addView(checkButton)
                 addUpdateSwitches(this)
-                parent.addView(this)
+                val label = summary("")
+                proxyLabel = label
+                val nodes = SettingsDisclosure(this, "下载加速节点", Glyph.WIFI, label,
+                    state.expanded, "update.proxy_details")
+                nodes.row.minimumHeight = phoneHeight()
+                nodes.details.addView(proxySummary)
+                context.addCardInset(nodes.details, speedButton)
+                context.addCardInset(nodes.details, proxyOption)
             }
         } else {
-            context.addM3ePaneCard(parent, "版本更新与 GitHub 仓库", Glyph.INSTALL)
-        }
-        speedButton.minimumHeight = context.dp(48f)
-        if (compact) {
-            context.addM3eRow(card, "下载加速节点", speedButton, detail = proxySummary, glyph = Glyph.WIFI)
-        } else {
-            val description = "支持从 GitHub Release 检测更新，按真实下载速度并发测速选择最快节点，并在线刷新节点列表。"
-            context.addCardInset(card, context.text(description, TextStyles.BodyMedium))
-            context.addM3eRow(card, "下载加速节点", speedButton)
-            context.addCardInset(card, proxySummary)
+            context.toolGroup(parent).apply {
+                carCheck = mediaRow("检查更新", Glyph.RETRY, summary(version), action = ::checkForUpdate)
+                addUpdateSwitches(this)
+                val label = summary("")
+                proxyLabel = label
+                val nodes = SettingsDisclosure(this, "下载加速节点", Glyph.WIFI, label,
+                    state.expanded, "update.proxy_details").details
+                nodes.addView(proxySummary)
+                context.addCardInset(nodes, speedButton)
+                context.addCardInset(nodes, proxyOption)
+            }
         }
         state.active = this
         state.proxyDialog?.let { activity.fitDialogWindow(it) }
         bindProxyOptions()
         syncSpeed()
-        if (!state.refreshing) {
-            state.refreshing = true
+        if (state.beginRefresh()) {
             activity.lifecycleScope.launch {
                 try {
-                    val refreshed = runCatching {
-                        GitHubProxyManager.refreshRemoteProxyNodes(activity.applicationContext, force = false)
-                    }.getOrDefault(false)
+                    val refreshed = GitHubProxyManager.refreshRemoteProxyNodes(activity.applicationContext, force = false)
                     ensureActive()
                     if (refreshed) state.active?.bindProxyOptions()
-                } finally {
-                    state.refreshing = false
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    logAction("update", "proxy_refresh", "type=${error.javaClass.simpleName}", DiagnosticResult.FAILURE)
                 }
             }
         }
-        context.addCardInset(card, proxyOption)
-        if (!compact) addUpdateSwitches(card)
         addTokenSettings(card)
-        if (!compact) context.addCardInset(card, checkButton)
     }
 
     private fun addUpdateSwitches(card: LinearLayout) {
-        addSwitch(card, "启动时检查更新", UpdatePreferences.isCheckOnStartup(activity)) { enabled ->
+        addSwitch(card, "启动时检查更新", UpdatePreferences.isCheckOnStartup(activity), glyph = Glyph.OK) { enabled ->
             UpdatePreferences.setCheckOnStartup(activity, enabled)
             logAction("update", "config", "启动检查更新=$enabled", DiagnosticResult.SUCCESS)
         }
-        addSwitch(card, "定时检查更新（每 6 小时）", UpdatePreferences.isCheckPeriodic(activity)) { enabled ->
+        addSwitch(card, "定时检查更新", UpdatePreferences.isCheckPeriodic(activity), "每 6 小时", glyph = Glyph.CLOCK) { enabled ->
             UpdatePreferences.setCheckPeriodic(activity, enabled)
             logAction("update", "config", "定时检查更新=$enabled", DiagnosticResult.SUCCESS)
         }
     }
 
-    private fun addSwitch(card: LinearLayout, title: String, checked: Boolean, onChanged: (Boolean) -> Unit) {
-        val control = MaterialSwitch(context).apply {
-            isChecked = checked
-            minimumHeight = context.dp(48f)
-            if (compact) contentDescription = title
-            setOnCheckedChangeListener { _, enabled -> onChanged(enabled) }
+    private fun addSwitch(
+        card: LinearLayout,
+        title: String,
+        checked: Boolean,
+        hint: String? = null,
+        glyph: Glyph = Glyph.TUNE,
+        onChanged: (Boolean) -> Unit
+    ) {
+        if (!compact) {
+            context.addToolSwitch(card, title, checked, hint, glyph = glyph, onChange = onChanged)
+            return
         }
-        context.addM3eRow(card, title, control, glyph = if (compact) Glyph.RETRY else null)
+        val row = context.addToolSwitch(card, title, checked, hint, glyph = glyph, onChange = onChanged)
+        row.minimumHeight = if (hint == null) context.toolPx(if (context.phoneCompact) 56f else 60f) else phoneHeight()
     }
+
+    private fun phoneHeight() = context.toolPx(if (context.phoneCompact) 65f else 69f)
 
     private fun syncSpeed() {
         speedButton.isEnabled = !state.testing
         proxySummary.setTextAnimated(if (state.testing) "正在按真实下载速度测速…" else speedSummary())
+        if (compact) updateProxyHeader()
     }
 
     private fun testSpeed() {
-        if (disposed || state.testing) return
-        state.testing = true
+        if (disposed || !state.beginTest()) return
         syncSpeed()
         activity.lifecycleScope.launch {
             try {
@@ -156,7 +198,7 @@ internal class UpdateSettingsPanel(
                 ToolboxDiagnostics.eventChain("update", "speed_test", "测速失败", error)
                 activity.showMessage("测速失败，请稍后重试。")
             } finally {
-                state.testing = false
+                state.finishTest()
                 state.active?.syncSpeed()
             }
         }
@@ -214,12 +256,17 @@ internal class UpdateSettingsPanel(
     private fun updateProxyHeader() {
         val nodes = configuredNodes()
         val index = selectedIndex(nodes)
-        val summary = if (compact) when (index) {
+        val summary = when (index) {
             0 -> "自动测速（推荐）"
             1 -> "直连 GitHub"
             ProxySelectionPolicy.customIndex(nodes) -> "自定义代理"
             else -> nodes.getOrNull(index - 2)?.name ?: "自动测速（推荐）"
-        } else "当前策略：${GitHubProxyManager.getProxySummary(activity)}"
+        }
+        proxyLabel?.text = when {
+            compact && state.testing -> "正在测速…"
+            index == 0 -> "自动测速选择"
+            else -> summary
+        }
         proxyOption.setHeaderText(summary)
         proxyOption.setSelectedIndex(index)
     }
@@ -227,7 +274,7 @@ internal class UpdateSettingsPanel(
     private fun speedSummary(): String {
         val cached = UpdatePreferences.getCachedSpeedTest(activity)
         return when {
-            cached == null -> if (compact) "测速后显示各节点下载速度" else "点击右侧按真实下载速度测速"
+            cached == null -> if (compact) "测速后显示各节点下载速度" else "点击下方「测速」按真实下载速度择优"
             cached.bestLatency > 0L -> "最快节点：${cached.bestName}（${SpeedTextPolicy.formatSpeedDetail(cached.bestSpeed, cached.bestLatency)}）"
             else -> "最近测速超时，下载时自动回退直连"
         }
@@ -240,6 +287,11 @@ internal class UpdateSettingsPanel(
         }
         val input = TextInputEditText(box.context).apply {
             setSingleLine(true)
+            inputType = TokenDisplayPolicy.PASSWORD_INPUT_TYPE
+            transformationMethod = MaskedInput
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             setText(UpdatePreferences.getCustomProxyUrl(activity))
         }
         box.addView(input)
@@ -287,62 +339,46 @@ internal class UpdateSettingsPanel(
     }
 
     private fun addTokenSettings(card: LinearLayout) {
-        val title = "GitHub 访问令牌（可选）"
-        val subtitle = "正常更新无需填写；仅当检查更新回退到 GitHub API 遇限流时展开填写可提升配额。"
         val savedToken = UpdatePreferences.getToken(activity)
         val configured = savedToken.isNotBlank()
-        patBadge = context.statusBadge(patLabel(configured), patTone(configured))
-        context.addM3eRow(card, title, patBadge,
-            detail = context.text(if (compact) "正常更新无需填写" else subtitle, TextStyles.BodyMedium, TextTone.SECONDARY),
-            glyph = if (compact) Glyph.LINK else Glyph.INFO, last = compact
-        )
-        card.getChildAt(card.childCount - 1)?.setOnClickListener { togglePatPanel() }
-        val box = outlinedInput(if (compact) "访问令牌 (PAT)" else "GitHub 访问令牌 (PAT)").apply {
-            helperText = "仅用于提升 GitHub 限流配额，输入即生效，绝不写入日志"
-            endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
+        val label = summary(patLabel(configured))
+        patBadge = label
+        val disclosure = SettingsDisclosure(card, "GitHub 访问令牌", Glyph.LINK, label,
+            state.expanded, "update.token_panel", true)
+        if (compact) disclosure.row.minimumHeight = phoneHeight()
+        patPanel = disclosure.details
+        patPanel.addView(context.text("正常更新无需填写。仅在 GitHub API 限流时用于提升配额。", TextStyles.BodyMedium, TextTone.SECONDARY))
+        val box = outlinedInput("访问令牌 (PAT)").apply {
+            helperText = "输入即生效，内容始终隐藏，不写入日志"
             isSaveEnabled = false
         }
         tokenInput = TextInputEditText(box.context).apply {
             setSingleLine(true)
             inputType = TokenDisplayPolicy.PASSWORD_INPUT_TYPE
-            transformationMethod = PasswordTransformationMethod.getInstance()
+            transformationMethod = MaskedInput
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             isSaveEnabled = false
             setText(savedToken)
             minimumHeight = context.dp(52f)
             doOnTextChanged { text, _, _, _ ->
+                if (disposed) return@doOnTextChanged
                 val value = text?.toString().orEmpty()
                 UpdatePreferences.setToken(activity, value)
-                val hasToken = value.isNotBlank()
-                patBadge.updateBadge(patLabel(hasToken), patTone(hasToken))
-                logTokenChange(hasToken)
+                showTokenState(value.isNotBlank())
+                logTokenChange(value.isNotBlank())
             }
         }
-        box.addView(tokenInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        box.setEndIconOnClickListener { icon ->
-            val start = tokenInput.selectionStart
-            val end = tokenInput.selectionEnd
-            val hidden = TokenDisplayPolicy.nextHiddenState(tokenInput.transformationMethod is PasswordTransformationMethod)
-            tokenInput.transformationMethod = if (TokenDisplayPolicy.shouldMaskTransformation(hidden)) {
-                PasswordTransformationMethod.getInstance()
-            } else null
-            if (start >= 0 && end >= 0) {
-                val length = tokenInput.length()
-                tokenInput.setSelection(start.coerceAtMost(length), end.coerceAtMost(length))
-            }
-            (icon as? Checkable)?.isChecked = !hidden
-            box.refreshEndIconDrawableState()
-            logVisibility(hidden, isInitial = false)
-        }
+        box.addView(tokenInput, LinearLayout.LayoutParams(-1, -2))
         if (!state.tokenInitLogged) {
             state.tokenInitLogged = true
             logVisibility(TokenDisplayPolicy.DEFAULT_HIDDEN, isInitial = true)
         }
-        patPanel.visibility = if (state.patExpanded) View.VISIBLE else View.GONE
-        if (compact) patPanel.addView(context.text(subtitle, TextStyles.BodyMedium, TextTone.SECONDARY))
         context.addCardInset(patPanel, box)
-        context.addCardInset(card, patPanel)
+    }
+
+    private fun showTokenState(configured: Boolean) {
+        patBadge?.text = patLabel(configured)
     }
 
     private fun logTokenChange(configured: Boolean) {
@@ -358,21 +394,7 @@ internal class UpdateSettingsPanel(
         logAction("update", "token_visibility", detail, DiagnosticResult.SUCCESS)
     }
 
-    private fun togglePatPanel() {
-        state.patExpanded = !state.patExpanded
-        patPanel.visibility = if (state.patExpanded) View.VISIBLE else View.GONE
-        val configured = !tokenInput.text.isNullOrBlank()
-        patBadge.updateBadge(patLabel(configured), patTone(configured))
-        logAction("update", "token_panel", "切换 PAT 配置区展开状态=${state.patExpanded}；已配置=$configured", DiagnosticResult.SUCCESS)
-    }
-
-    private fun patLabel(configured: Boolean) = when {
-        state.patExpanded -> "收起"
-        configured -> "已配置 · 展开"
-        else -> "展开"
-    }
-
-    private fun patTone(configured: Boolean) = if (state.patExpanded || configured) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
+    private fun patLabel(configured: Boolean) = if (configured) "可选 · 已配置" else "可选 · 未配置"
 
     private fun checkForUpdate() {
         if (disposed) return
@@ -391,8 +413,21 @@ internal class UpdateSettingsPanel(
             state.proxyDialog?.dismiss()
             state.proxyDialog = null
         }
-        if (::tokenInput.isInitialized) tokenInput.transformationMethod = PasswordTransformationMethod.getInstance()
+
     }
+}
+
+/** 与系统密码框保持等长，连刚输入的最后一位也不短暂显示。 */
+internal object MaskedInput : TransformationMethod {
+    override fun getTransformation(source: CharSequence, view: View?): CharSequence =
+        object : CharSequence {
+            override val length get() = source.length
+            override fun get(index: Int) = '•'
+            override fun subSequence(startIndex: Int, endIndex: Int) = "•".repeat(endIndex - startIndex)
+            override fun toString() = "•".repeat(length)
+        }
+
+    override fun onFocusChanged(view: View?, sourceText: CharSequence?, focused: Boolean, direction: Int, previouslyFocusedRect: Rect?) = Unit
 }
 
 internal object ProxySelectionPolicy {

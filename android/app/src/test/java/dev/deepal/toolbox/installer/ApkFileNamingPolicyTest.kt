@@ -184,6 +184,26 @@ class ApkFileNamingPolicyTest {
     }
 
     @Test
+    fun installationHandoffQueriesTheCurrentResultOnIoAndNeverGuessesItsName() {
+        val page = File("src/main/java/dev/deepal/toolbox/tools/SplitApkPage.kt").readText()
+        val handoff = page.substringAfter("private fun buildAndInstall()").substringBefore("private suspend fun ensureResult(")
+        val lookup = handoff.substringAfter("val result = ensureResult(source)", "")
+            .substringAfter("withContext(Dispatchers.IO) {", "").substringBefore("}")
+        assertTrue(lookup.contains("result.queryDisplayName(activity, fallback = \"\")"))
+        assertTrue(lookup.contains("ApkFileNamingPolicy.displayNameForUi("))
+        assertTrue(handoff.contains("openInstallFromSplit(result, outputName.ifEmpty { \"已生成的安装包\" })"))
+        for (wrong in listOf("modifiedOutputName", "inputName", "hashCode(", "lastPathSegment", "result.toString()")) {
+            assertFalse(handoff.contains(wrong))
+        }
+        for (raw in listOf("", "..", "/", "\u0000", null)) {
+            assertEquals("", ApkFileNamingPolicy.displayNameForUi(raw, fallback = ""))
+        }
+        for (name in listOf("第一次另存.apk", "另存 (1).apk", "快捷制作.apk")) {
+            assertEquals(name, ApkFileNamingPolicy.displayNameForUi(name, fallback = ""))
+        }
+    }
+
+    @Test
     fun installPickerReturnsBeforeChangingSelectionWhenNoDocumentIsDelivered() {
         val page = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
         val callback = page.substringAfter("private fun chooseApk()", "").substringBefore("private fun installApk()")

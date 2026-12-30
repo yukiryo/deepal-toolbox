@@ -7,6 +7,8 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.FileProvider
 import dev.deepal.toolbox.BuildConfig
+import dev.deepal.toolbox.prefs.ToolboxPreferences
+import dev.deepal.toolbox.ui.home.CarHomeLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -320,7 +322,9 @@ object ToolboxDiagnostics {
         release = Build.VERSION.RELEASE,
         sdkInt = Build.VERSION.SDK_INT,
         manufacturer = Build.MANUFACTURER,
-        model = Build.MODEL
+        model = Build.MODEL,
+        carHomeLayout = runCatching { ToolboxPreferences.getCarHomeLayout(context).key }
+            .getOrDefault(CarHomeLayout.DEFAULT.key)
     )
 
     internal fun formatReportHeader(
@@ -329,12 +333,13 @@ object ToolboxDiagnostics {
         release: String,
         sdkInt: Int,
         manufacturer: String,
-        model: String
+        model: String,
+        carHomeLayout: String = CarHomeLayout.DEFAULT.key
     ): String = buildString {
         appendLine(REPORT_TITLE)
         appendLine("版本：$versionName ($versionCode)")
         appendLine("环境：Android $release / API $sdkInt / $manufacturer $model")
-        appendLine("界面：Material 3 原生布局")
+        appendLine("界面：Material 3 原生布局；car_home_layout=${CarHomeLayout.parse(carHomeLayout).key}")
         appendLine("说明：事件按时间顺序记录，敏感字段已脱敏。")
         appendLine("────────────────────────────────")
     }

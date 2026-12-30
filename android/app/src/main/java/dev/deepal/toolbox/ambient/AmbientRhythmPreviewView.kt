@@ -6,22 +6,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.SystemClock
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
-import com.google.android.material.card.MaterialCardView
-import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.R
-import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.colorOf
-import dev.deepal.toolbox.ui.dp
-import dev.deepal.toolbox.ui.text
+import dev.deepal.toolbox.ui.*
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
@@ -103,14 +99,19 @@ internal object AmbientPreviewPhysics {
     const val DEFAULT_BASE_HUE_DEG = 206f
 }
 
-/**
- * 「样式 A · 实车暗槽光刃」实时氛围灯效果预览卡片：
- * - 承载在标准 Material 3 16dp 圆角描边卡片内；
- * - 顶部 Canvas 还原 L06 中控饰板暗槽内嵌导光条 + 向下漫反射柔光（纯矢量绘制，全 DPI 清晰）；
- * - 智能模式：未开启/无实况时按 120 BPM 演示当前所选效果；开启跟拍时实时镜像真实车灯亮度与色号，
- *   轻点可随时切换「实时同步 / 模拟演示」。
- */
-internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(context) {
+/** 预览和开关共享一个背景。窄高窗口让波形和两行说明并排。 */
+internal class AmbientRhythmPreviewView(
+    context: Context, header: View, private val compact: Boolean
+) : LinearLayout(context) {
+    private val solidFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = context.colorOf(R.color.ambient_chamber_mid)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val radius = context.toolPx(32f).toFloat()
+        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, solidFill)
+    }
 
     private var effectPreset: AmbientEffectPreset = AmbientEffectPreset.DYNAMIC_BEAT
     private var colorPreset: AmbientColorPreset = AmbientColorPreset.SMOOTH_FLOW
@@ -121,50 +122,41 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
     private var simPaused: Boolean = false
     private var disposed: Boolean = false
 
-    private val bladeCanvas: LightBladeCanvasView
-    private val captionView: MaterialTextView
+    private val signal = SignalCanvas(context)
+    private val captionView = context.caption("", 14f, context.colorOf(R.color.ambient_chamber_on_surface))
 
     init {
-        radius = context.dp(16f).toFloat()
-        cardElevation = 0f
-        // v5 的实时预览是柔和深蓝实底，去掉旧版粗灰描边。
-        strokeWidth = 0
-        strokeColor = Color.TRANSPARENT
-        setCardBackgroundColor(0xff111b32.toInt())
-        isClickable = true
-        isFocusable = true
-        contentDescription = "氛围灯效果实时预览，轻点可切换实时镜像或模拟演示"
-
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        setWillNotDraw(false)
+        isBaselineAligned = false
+        orientation = if (compact) HORIZONTAL else VERTICAL
+        minimumHeight = context.toolPx(if (compact) 144f else 252f)
+        val copy = if (compact) context.cardColumn() else this
+        copy.addView(header)
+        val caption = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.toolPx(17f), context.toolPx(8f), context.toolPx(17f), context.toolPx(14f))
+            addView(android.widget.ImageView(context).apply {
+                setImageDrawable(Glyph.MUSIC.drawable(context, context.colorOf(R.color.ambient_chamber_on_surface), 18))
+            }, LayoutParams(-2, -2).apply { marginEnd = context.toolPx(6f) })
+            addView(captionView)
         }
-
-        bladeCanvas = LightBladeCanvasView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                context.dp(116f)
-            )
-        }
-        container.addView(bladeCanvas)
-
-        captionView = context.text("", TextStyles.BodySmall, TextTone.SECONDARY).apply {
-            setPadding(context.dp(14f), context.dp(9f), context.dp(14f), context.dp(10f))
-            maxLines = 2
-        }
-        container.addView(captionView)
-        addView(container)
-
-        setOnClickListener {
+        signal.isFocusable = true
+        signal.attachPressFeedback(0.988f)
+        signal.setOnClickListener {
             if (disposed) return@setOnClickListener
-            if (liveActive) {
-                forceSimulated = !forceSimulated
-            } else {
-                simPaused = !simPaused
-            }
+            if (liveActive) forceSimulated = !forceSimulated else simPaused = !simPaused
+            logAction("ambient", "preview", "live=$liveActive simulated=$forceSimulated paused=$simPaused",
+                DiagnosticResult.SUCCESS)
             syncCaptionAndCanvas()
         }
-
+        if (compact) {
+            copy.addView(caption)
+            addView(copy, LayoutParams(0, -2, .53f))
+            addView(signal, LayoutParams(0, -1, .47f))
+        } else {
+            addView(signal, LayoutParams(-1, context.toolPx(104f), 1f))
+            addView(caption)
+        }
         syncCaptionAndCanvas()
     }
 
@@ -193,13 +185,22 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
 
     fun dispose() {
         disposed = true
-        bladeCanvas.stopLoop()
+        signal.stopLoop()
     }
 
     private fun syncCaptionAndCanvas() {
         val mirrorLive = liveActive && liveBright > 0 && !forceSimulated
-        captionView.text = "${effectPreset.label} · ${colorPreset.label}：${effectPreset.shortSummary}，${colorPreset.shortSummary}"
-        bladeCanvas.updateState(
+        val mode = when {
+            mirrorLive -> "实时同步"
+            !liveActive && simPaused -> "已暂停"
+            else -> "模拟预览"
+        }
+        val caption = "$mode · ${colorPreset.label}"
+        if (captionView.text.toString() != caption) captionView.text = caption
+        val action = if (liveActive) "切换实时与模拟预览" else "暂停或继续预览"
+        val description = "$caption，${effectPreset.shortSummary}，${colorPreset.shortSummary}，轻点$action"
+        if (signal.contentDescription != description) signal.contentDescription = description
+        signal.updateState(
             effect = effectPreset,
             color = colorPreset,
             mirrorLive = mirrorLive,
@@ -209,8 +210,8 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
         )
     }
 
-    /** 还原 L06 中控饰板暗槽导光条 + 向下漫反射墙洗光的轻量矢量 Canvas。 */
-    private class LightBladeCanvasView(context: Context) : View(context) {
+    /** 波形沿用实时亮度、色号与模拟节拍，不访问录音或车机。 */
+    private class SignalCanvas(context: Context) : View(context) {
         private var effect: AmbientEffectPreset = AmbientEffectPreset.DYNAMIC_BEAT
         private var color: AmbientColorPreset = AmbientColorPreset.SMOOTH_FLOW
         private var mirrorLive: Boolean = false
@@ -228,32 +229,13 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
         private var attachedToWin: Boolean = false
         private var winVisible: Boolean = true
 
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val washPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(218, 4, 6, 10)
-        }
-        private val bladePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(148, 10, 14, 22)
-        }
-        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 255, 255, 255)
-            textSize = context.dp(11.5f).toFloat()
+        private val wave = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+        private val metricPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = context.colorOf(R.color.ambient_chamber_on_surface)
+            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics)
+            textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
         }
-        private val metricPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(228, 255, 255, 255)
-            textSize = context.dp(11.5f).toFloat()
-            textAlign = Paint.Align.RIGHT
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        }
-        private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(132, 255, 255, 255)
-            textSize = context.dp(10.5f).toFloat()
-        }
-        private val pillRect = RectF()
         private val hsvBuf = FloatArray(3)
         private val density = context.resources.displayMetrics.density
 
@@ -271,6 +253,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
             this.liveBright = liveBright
             this.liveColor = liveColor
             this.paused = paused
+            refreshAnimator()
             invalidate()
         }
 
@@ -304,7 +287,7 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
         }
 
         private fun refreshAnimator() {
-            val shouldRun = attachedToWin && winVisible && isShown
+            val shouldRun = attachedToWin && winVisible && isShown && !paused && ToolboxMotion.isMotionEnabled(context)
             if (shouldRun && animator == null) {
                 lastFrameMs = SystemClock.uptimeMillis()
                 animator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -378,179 +361,29 @@ internal class AmbientRhythmPreviewView(context: Context) : MaterialCardView(con
             val b = smoothBright.coerceIn(0.05f, 1f)
             val hue = displayHue
             val sat = displaySat.coerceIn(0f, 1f)
-            val yLine = h * 0.54f
-
-            // 1. 哑光仪表台上下双层饰板底色
-            bgPaint.shader = LinearGradient(
-                0f, 0f, 0f, h,
-                intArrayOf(
-                    Color.rgb(18, 22, 32),
-                    Color.rgb(23, 28, 40),
-                    Color.rgb(11, 14, 20),
-                    Color.rgb(16, 20, 29)
-                ),
-                floatArrayOf(0f, 0.52f, 0.55f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, 0f, w, h, bgPaint)
-
-            // 2. 向下漫反射墙洗光（按官方真实饱和度还原：纯白出白光、樱花粉出柔粉光、深蓝出纯蓝光）
-            canvas.save()
-            canvas.clipRect(0f, yLine, w, h)
-            val downRadius = max(w * 0.54f, h * 0.85f)
-            washPaint.shader = RadialGradient(
-                w * 0.5f,
-                yLine + 4f * density,
-                downRadius,
-                intArrayOf(
-                    hsvColor(hue, sat * 0.94f, 0.98f, ((0.14f + b * 0.46f) * 255f).roundToInt()),
-                    hsvColor(hue, sat * 0.88f, 0.88f, ((0.06f + b * 0.20f) * 255f).roundToInt()),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0f, 0.46f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, yLine, w, h, washPaint)
-            canvas.restore()
-
-            // 3. 向上极淡饰条边缘反光
-            canvas.save()
-            canvas.clipRect(0f, 0f, w, yLine)
-            washPaint.shader = RadialGradient(
-                w * 0.5f,
-                yLine,
-                max(w * 0.46f, h * 0.6f),
-                intArrayOf(
-                    hsvColor(hue, sat * 0.82f, 0.98f, ((0.05f + b * 0.16f) * 255f).roundToInt()),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, 0f, w, yLine, washPaint)
-            canvas.restore()
-
-            // 4. 物理暗槽缝隙（让光条真实嵌入饰板接缝）
-            val groovePad = w * 0.055f
-            canvas.drawRect(
-                groovePad,
-                yLine - 2.2f * density,
-                w - groovePad,
-                yLine + 0.8f * density,
-                groovePaint
-            )
-
-            // 5. 端头自然渐隐的 3 层导光条（无生硬圆头）
-            val pad = w * 0.065f
-            val shift = if (color == AmbientColorPreset.SMOOTH_FLOW && sat >= 0.2f) 18f else 0f
-
-            // 外柔光带
-            bladePaint.shader = taperedBladeShader(
-                pad = pad,
-                width = w,
-                hue = hue,
-                hueShift = shift,
-                sat = sat * 0.96f,
-                value = 0.98f,
-                centerAlpha = ((0.15f + b * 0.36f) * 255f).roundToInt()
-            )
-            canvas.drawRect(pad, yLine - 3.5f * density, w - pad, yLine + 5.5f * density, bladePaint)
-
-            // 导光条本体（3dp 精准灯刃）
-            bladePaint.shader = taperedBladeShader(
-                pad = pad,
-                width = w,
-                hue = hue,
-                hueShift = shift,
-                sat = sat * 0.92f,
-                value = (0.76f + b * 0.24f).coerceAtMost(1f),
-                centerAlpha = ((0.46f + b * 0.54f) * 255f).roundToInt()
-            )
-            canvas.drawRect(pad, yLine - 1.0f * density, w - pad, yLine + 2.0f * density, bladePaint)
-
-            // 白炽高光细芯（1.1dp）
-            val corePad = pad + w * 0.05f
-            bladePaint.shader = taperedBladeShader(
-                pad = corePad,
-                width = w,
-                hue = hue,
-                hueShift = shift * 0.5f,
-                sat = (sat * (0.48f - b * 0.24f)).coerceIn(0f, 0.5f),
-                value = 1.0f,
-                centerAlpha = ((0.40f + b * 0.60f) * 255f).roundToInt()
-            )
-            canvas.drawRect(corePad, yLine - 0.2f * density, w - corePad, yLine + 1.0f * density, bladePaint)
-
-            // 6. 顶部轻巧状态角标 + 右侧百分比/色名
-            val modeText = when {
-                mirrorLive -> "实时同步"
-                paused -> "已暂停"
-                else -> "模拟演示"
+            // 给随系统字号变化的指标留出一行，避免高波峰覆盖文字。
+            val baseline = h - max(4f * density, metricPaint.descent())
+            val waveHeight = (baseline + metricPaint.ascent()).coerceAtLeast(0f)
+            val extent = min(w * .80f, waveHeight * 2.65f)
+            val step = extent / 28f
+            val center = waveHeight * .5f
+            val phase = elapsedSec * 3.0
+            wave.strokeWidth = step * .5f
+            for (i in 0 until 28) {
+                val x = (w - extent) / 2 + (i + .5f) * step
+                val envelope = sin((i + .5) * PI / 28.0)
+                val pulse = .5 + .32 * sin(i * .64 + phase) + .18 * sin(i * 1.93 - phase)
+                val level = (.07 + envelope * (.24 + b * .68) * pulse).toFloat()
+                val half = min(waveHeight * .40f, extent * .16f) * level
+                wave.color = hsvColor(hue, sat, 1f, (142 + 113 * level).roundToInt())
+                canvas.drawLine(x, center - half, x, center + half, wave)
             }
-            val topPad = 10f * density
-            val sidePad = 12f * density
-            val pillH = 22f * density
-            val textW = labelPaint.measureText(modeText)
-            val pillW = textW + 24f * density
-            pillRect.set(sidePad, topPad, sidePad + pillW, topPad + pillH)
-            canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBgPaint)
-
-            dotPaint.color = hsvColor(hue, sat * 0.90f, 1f, 245)
-            val dotR = 3.2f * density
-            canvas.drawCircle(sidePad + 10f * density, topPad + pillH * 0.5f, dotR, dotPaint)
-
-            val labelBaseline = topPad + pillH * 0.5f - (labelPaint.descent() + labelPaint.ascent()) * 0.5f
-            canvas.drawText(modeText, sidePad + 17f * density, labelBaseline, labelPaint)
-
-            val pct = (b * 100f).roundToInt().coerceIn(5, 100)
-            val colorName = if (mirrorLive && liveColor > 0) {
+            val name = if (mirrorLive && liveColor > 0) {
                 AmbientAlbumColorExtractor.approximateColorNameForCarColor(liveColor)
             } else {
                 AmbientAlbumColorExtractor.approximateColorNameForHue(hue, sat)
             }
-            val metricText = "$pct% · $colorName"
-            val metricW = metricPaint.measureText(metricText)
-            val metricPillW = metricW + 16f * density
-            pillRect.set(w - sidePad - metricPillW, topPad, w - sidePad, topPad + pillH)
-            canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBgPaint)
-            val metricBaseline = topPad + pillH * 0.5f - (metricPaint.descent() + metricPaint.ascent()) * 0.5f
-            canvas.drawText(metricText, w - sidePad - 8f * density, metricBaseline, metricPaint)
-
-            // 底部柔和提示
-            val hintText = if (mirrorLive) "屏幕示意 · 轻点切回模拟试看" else "屏幕示意 · 轻点暂停/继续"
-            canvas.drawText(hintText, sidePad, h - 9f * density, hintPaint)
-        }
-
-        private fun taperedBladeShader(
-            pad: Float,
-            width: Float,
-            hue: Float,
-            hueShift: Float,
-            sat: Float,
-            value: Float,
-            centerAlpha: Int
-        ): Shader {
-            val aCenter = centerAlpha.coerceIn(0, 255)
-            val aEdge = (aCenter * 0.85f).roundToInt().coerceIn(0, 255)
-            val leftHue = ((hue - hueShift) % 360f + 360f) % 360f
-            val leftMidHue = ((hue - hueShift * 0.6f) % 360f + 360f) % 360f
-            val rightMidHue = ((hue + hueShift * 0.6f) % 360f + 360f) % 360f
-            val rightHue = ((hue + hueShift) % 360f + 360f) % 360f
-            return LinearGradient(
-                pad,
-                0f,
-                max(pad + 1f, width - pad),
-                0f,
-                intArrayOf(
-                    hsvColor(leftHue, sat, value, 0),
-                    hsvColor(leftMidHue, sat, value, aEdge),
-                    hsvColor(hue, min(1f, sat), min(1f, value + 0.08f), aCenter),
-                    hsvColor(rightMidHue, sat, value, aEdge),
-                    hsvColor(rightHue, sat, value, 0)
-                ),
-                floatArrayOf(0f, 0.14f, 0.5f, 0.86f, 1f),
-                Shader.TileMode.CLAMP
-            )
+            canvas.drawText("${(b * 100f).roundToInt()}% · $name", w / 2f, baseline, metricPaint)
         }
 
         private fun hsvColor(hue: Float, sat: Float, value: Float, alpha: Int): Int {

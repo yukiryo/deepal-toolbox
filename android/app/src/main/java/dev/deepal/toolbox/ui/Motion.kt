@@ -13,6 +13,11 @@ import android.view.animation.Interpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.view.children
+import androidx.core.view.doOnPreDraw
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.FloatPropertyCompat
+import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.transition.ChangeBounds
 import androidx.transition.Fade
 import androidx.transition.TransitionManager
@@ -36,8 +41,15 @@ enum class PageDirection {
     NONE
 }
 
+internal enum class MotionSpring(val dampingRatio: Float, val stiffness: Float) {
+    FAST_SPATIAL(.6f, 800f),
+    DEFAULT_SPATIAL(.8f, 380f),
+    SLOW_SPATIAL(.8f, 200f),
+    FAST_EFFECTS(1f, 3800f),
+    DEFAULT_EFFECTS(1f, 1600f)
+}
+
 object MotionPolicy {
-    const val DURATION_PRESS_DOWN_MS = 100L
     const val DURATION_PRESS_UP_MS = 220L
     const val DURATION_MICRO_MS = 160L
     const val DURATION_SHORT_MS = 220L
@@ -47,6 +59,7 @@ object MotionPolicy {
     const val DURATION_SIDEBAR_MS = 280L
     const val DURATION_THEME_REVEAL_MS = 420L
     const val DURATION_THEME_ICON_MS = 280L
+    const val REVEAL_LIFT_DP = 8f
     const val STAGGER_STEP_MS = 26L
     const val MAX_STAGGER_ITEMS = 8
     const val MAX_STAGGER_DELAY_MS = 190L
@@ -206,82 +219,69 @@ fun View.setVisibilityAnimated(visible: Boolean, transitionRoot: ViewGroup? = nu
     visibility = target
 }
 
+/** 同一属性保留一条弹簧。连续点击只改目标值，保留当前速度。 */
+internal class ViewSpring(
+    private val view: View,
+    private val property: FloatPropertyCompat<View>,
+    private val minChange: Float = DynamicAnimation.MIN_VISIBLE_CHANGE_PIXELS
+) {
+    private var animation: SpringAnimation? = null
+
+    fun snapTo(value: Float) {
+        animation?.cancel()
+        animation = null
+        property.setValue(view, value)
+    }
+
+    fun animateTo(value: Float, spec: MotionSpring) {
+        if (!view.isAttachedToWindow || !ToolboxMotion.isMotionEnabled(view.context)) {
+            snapTo(value)
+            return
+        }
+        val running = animation ?: SpringAnimation(view, property, value)
+            .setMinimumVisibleChange(minChange).also { animation = it }
+        running.spring.setDampingRatio(spec.dampingRatio).setStiffness(spec.stiffness)
+        running.animateToFinalPosition(value)
+    }
+}
+
+private object PressScale : FloatPropertyCompat<View>("pressScale") {
+    override fun getValue(view: View) = view.scaleX
+    override fun setValue(view: View, value: Float) {
+        view.scaleX = value
+        view.scaleY = value
+    }
+}
+
 @SuppressLint("ClickableViewAccessibility")
 fun View.attachPressFeedback(pressedScale: Float = 0.972f) {
     if (getTag(R.id.deepal_motion_press_attached) == true) return
     setTag(R.id.deepal_motion_press_attached, true)
     val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    var isPressedVisual = false
-    setOnTouchListener { target, event ->
-        if (!target.isEnabled || !ToolboxMotion.isMotionEnabled(target.context)) {
-            if (isPressedVisual) {
-                isPressedVisual = false
-                target.animate().cancel()
-                target.alpha = 1f
-                target.translationY = 0f
-                target.scaleX = 1f
-                target.scaleY = 1f
-            }
-            return@setOnTouchListener false
+    val scale = ViewSpring(this, PressScale, DynamicAnimation.MIN_VISIBLE_CHANGE_SCALE)
+    var pressing = false
+    fun release() {
+        if (!pressing) return
+        pressing = false
+        scale.animateTo(1f, MotionSpring.FAST_SPATIAL)
+    }
+    addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = Unit
+        override fun onViewDetachedFromWindow(view: View) {
+            pressing = false
+            scale.snapTo(1f)
         }
+    })
+    setOnTouchListener { target, event ->
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                isPressedVisual = true
-                target.animate().cancel()
-                target.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(pressedScale)
-                    .scaleY(pressedScale)
-                    .setDuration(MotionPolicy.DURATION_PRESS_DOWN_MS)
-                    .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
-                    .start()
+                pressing = target.isEnabled && ToolboxMotion.isMotionEnabled(target.context)
+                if (pressing) scale.animateTo(pressedScale, MotionSpring.FAST_EFFECTS)
+                else scale.snapTo(1f)
             }
-            MotionEvent.ACTION_MOVE -> {
-                if (isPressedVisual &&
-                    (event.x < -touchSlop || event.y < -touchSlop ||
-                        event.x > target.width + touchSlop || event.y > target.height + touchSlop)
-                ) {
-                    isPressedVisual = false
-                    target.animate().cancel()
-                    target.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(MotionPolicy.DURATION_MICRO_MS)
-                        .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
-                        .start()
-                }
-            }
-            MotionEvent.ACTION_UP -> {
-                if (isPressedVisual) {
-                    isPressedVisual = false
-                    target.animate().cancel()
-                    target.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(MotionPolicy.DURATION_PRESS_UP_MS)
-                        .setInterpolator(ToolboxMotion.SPRING_RELEASE)
-                        .start()
-                }
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                if (isPressedVisual) {
-                    isPressedVisual = false
-                    target.animate().cancel()
-                    target.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(MotionPolicy.DURATION_MICRO_MS)
-                        .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
-                        .start()
-                }
-            }
+            MotionEvent.ACTION_MOVE -> if (event.x < -touchSlop || event.y < -touchSlop ||
+                event.x > target.width + touchSlop || event.y > target.height + touchSlop) release()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> release()
         }
         false
     }
@@ -443,43 +443,60 @@ fun FrameLayout.transitionPage(
     }
 }
 
-fun View.staggerRevealPageContent(startDelayMs: Long = 24L, liftDp: Float = 10f) {
+fun View.staggerRevealPageContent(startDelayMs: Long = 24L) {
     if (!ToolboxMotion.isMotionEnabled(context)) return
-    val targets = mutableListOf<View>()
-    collectRevealCards(this, targets, maxDepth = 7)
-    if (targets.isEmpty()) return
-    val liftPx = context.dp(liftDp).toFloat()
-    targets.take(MotionPolicy.MAX_STAGGER_ITEMS).forEachIndexed { index, cardView ->
-        val delay = startDelayMs + MotionPolicy.staggerDelayMs(index, motionEnabled = true)
-        cardView.animate().cancel()
-        cardView.alpha = 0f
-        cardView.translationY = liftPx
-        cardView.scaleX = 0.988f
-        cardView.scaleY = 0.988f
-        cardView.animate()
-            .alpha(1f)
-            .translationY(0f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .setStartDelay(delay)
-            .setDuration(260L)
-            .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
-            .start()
+    // 总览与两窗格都在 onMeasure 中组装内容，切页当下还没有可采集的子节点。
+    doOnPreDraw {
+        if (getTag(R.id.deepal_motion_exiting) == true || !ToolboxMotion.isMotionEnabled(context)) return@doOnPreDraw
+        val targets = collectRevealCards(
+            this,
+            visible = { it.visibility == View.VISIBLE },
+            tagged = { it.getTag(R.id.deepal_motion_reveal_item) == true },
+            materialCard = { it is MaterialCardView },
+            children = { if (it is ViewGroup) it.children else emptySequence() }
+        )
+        val liftPx = MotionPolicy.REVEAL_LIFT_DP * resources.displayMetrics.density
+        targets.forEachIndexed { index, card ->
+            val delay = startDelayMs + MotionPolicy.staggerDelayMs(index, motionEnabled = true)
+            card.animate().cancel()
+            card.alpha = 0f
+            card.translationY = liftPx
+            // 缩放交给按压弹簧，入场时点击也不会与其竞争。
+            card.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(delay)
+                .setDuration(260L)
+                .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
+                .start()
+        }
     }
 }
 
-private fun collectRevealCards(node: View, out: MutableList<View>, maxDepth: Int) {
-    if (node.visibility != View.VISIBLE || maxDepth < 0 || out.size >= MotionPolicy.MAX_STAGGER_ITEMS) return
-    if (node is MaterialCardView) {
-        out.add(node)
-        return
-    }
-    if (node is ViewGroup) {
-        for (index in 0 until node.childCount) {
-            collectRevealCards(node.getChildAt(index), out, maxDepth - 1)
-            if (out.size >= MotionPolicy.MAX_STAGGER_ITEMS) return
+/** 按阅读顺序收集可见的顶级分组。旧卡片仅补空位，避免同时移动父容器和子项。 */
+internal fun <T> collectRevealCards(
+    root: T,
+    visible: (T) -> Boolean,
+    tagged: (T) -> Boolean,
+    materialCard: (T) -> Boolean,
+    children: (T) -> Sequence<T>
+): List<T> {
+    val limit = MotionPolicy.MAX_STAGGER_ITEMS
+    val targets = mutableListOf<T>()
+    val fallback = mutableListOf<T>()
+    fun visit(node: T) {
+        if (!visible(node)) return
+        when {
+            tagged(node) -> targets.add(node)
+            materialCard(node) -> if (fallback.size < limit) fallback.add(node)
+            else -> for (child in children(node)) {
+                visit(child)
+                if (targets.size >= limit) return
+            }
         }
     }
+    visit(root)
+    return targets + fallback.take(limit - targets.size)
 }
 
 fun MaterialTextView.setTextAnimated(newText: CharSequence, slideDp: Float = 0f) {

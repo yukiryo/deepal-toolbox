@@ -24,7 +24,7 @@ class PrivilegeRoutingGuardTest {
         assertFalse(text.contains("MaterialAlertDialogBuilder"))
         val about = File(source, "tools/AboutPage.kt").readText()
         assertTrue(about.contains("PrivilegeBackendChoicePanel(activity)"))
-        assertTrue(about.contains("addPaneCard(focus, \"执行方式\")"))
+        assertTrue(about.contains("SettingsDisclosure(group, \"执行方式\", Glyph.TUNE"))
         listOf("ui/OnboardingDialog.kt", "tools/AutoScalePage.kt", "tools/ForceLandscapePage.kt",
             "tools/AdbInstallPage.kt", "tools/HudLyricsPage.kt", "tools/BackgroundBootPage.kt").forEach { path ->
             val page = File(source, path).readText()

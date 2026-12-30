@@ -69,6 +69,17 @@ class ScalePolicyTest {
     }
 
     @Test
+    fun scaleDialogReservesSpaceForLargeFontsAndKeepsTheMinimumWidth() {
+        assertEquals(1, DisplayScalePolicy.scaleDialogColumns(420f))
+        assertEquals(1, DisplayScalePolicy.scaleDialogColumns(519.9f, .85f))
+        assertEquals(2, DisplayScalePolicy.scaleDialogColumns(520f))
+        assertEquals(1, DisplayScalePolicy.scaleDialogColumns(640f, 1.25f))
+        assertEquals(2, DisplayScalePolicy.scaleDialogColumns(650f, 1.25f))
+        assertEquals(1, DisplayScalePolicy.scaleDialogColumns(853f, 2f))
+        assertEquals(2, DisplayScalePolicy.scaleDialogColumns(1040f, 2f))
+    }
+
+    @Test
     fun computesDialogTargetWidthWithCustomCap() {
         assertEquals(520f, DisplayScalePolicy.dialogTargetWidthDp(853f)!!, 0.01f)
         assertEquals(560f, DisplayScalePolicy.dialogTargetWidthDp(853f, 560f)!!, 0.01f)

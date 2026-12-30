@@ -16,9 +16,12 @@ import dev.deepal.toolbox.privilege.PrivilegeBackendState
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import org.json.JSONArray
 
-internal enum class RailDestination(val label: String, val tools: List<String> = emptyList()) {
-    HOME("总览"), APPS("应用", listOf("split-apk", "adb-install", "auto-scale", "force-landscape")),
-    MEDIA("媒体", listOf("hud-lyrics")), BACKGROUND("后台", listOf("background-boot")), ABOUT("关于")
+internal enum class RailDestination(val label: String, val glyph: Glyph, val tools: List<String> = emptyList()) {
+    HOME("总览", Glyph.HOME),
+    APPS("应用", Glyph.APP, listOf("split-apk", "adb-install", "auto-scale", "force-landscape")),
+    MEDIA("媒体", Glyph.MUSIC, listOf("hud-lyrics")),
+    BACKGROUND("后台", Glyph.BOOT, listOf("background-boot")),
+    ABOUT("关于", Glyph.INFO)
 }
 
 internal enum class MediaTab(val label: String) {
@@ -41,6 +44,10 @@ internal data class BackendSample(val state: PrivilegeBackendState, val checkedA
 
 internal fun Boolean?.switchLabel() = when (this) { true -> "已开启"; false -> "已关闭"; null -> "状态未知" }
 
+internal fun Boolean?.switchShortLabel() = when (this) { true -> "开启"; false -> "关闭"; null -> "未知" }
+
+internal fun Boolean?.switchTinyLabel() = when (this) { true -> "开"; false -> "关"; null -> "未知" }
+
 private fun List<Boolean?>.anyEnabled(): Boolean? = when {
     true in this -> true
     null in this -> null
@@ -58,7 +65,20 @@ internal data class OverviewState(
 ) {
     val groups = listOf(auto, landscape, media.anyEnabled(), listOf(background, boot).anyEnabled())
     val count = groups.takeUnless { null in it }?.count { it == true }
+    val knownGroupCount = groups.count { it == true }
     val mediaCount = media.takeUnless { null in it }?.count { it == true }
+    val featureFlags = listOf(auto, landscape) + media + listOf(background, boot)
+    val activeFeatures = featureFlags.takeUnless { null in it }?.count { it == true }
+    val knownActiveFeatures = featureFlags.count { it == true }
+    val appActiveCount = listOf(auto, landscape).takeUnless { null in it }?.count { it == true }
+    val appSummary = appActiveCount?.let { "$it 项开启" } ?: "部分状态未知"
+    val mediaSummary = mediaCount?.let { if (it == 0) "全部关闭" else "$it 项已开启" } ?: "部分状态未知"
+    val isBackendReady = detection == "上次检测已就绪"
+    val backendShortStatus = when (detection) {
+        "上次检测已就绪" -> "已就绪"
+        "上次检测未就绪" -> "未就绪"
+        else -> "待检测"
+    }
     val autoText = buildList {
         add(when {
             percents == null -> "应用数量未知"
@@ -83,11 +103,36 @@ internal data class OverviewState(
         else -> "保护未启动"
     }
 
+    fun needsBackgroundSync(runningNow: Boolean, backgroundEnabledNow: Boolean? = background): Boolean =
+        running != runningNow || background != backgroundEnabledNow
+
     fun mediaText(tab: MediaTab): String {
         val enabled = media[tab.ordinal]
         return if (tab == MediaTab.CARD && enabled == true && cardInstalled != true)
             if (cardInstalled == false) "已开 · 未安装" else "已开 · 安装未知"
         else enabled.switchLabel()
+    }
+
+    fun mediaTileStatus(tab: MediaTab): String {
+        val enabled = media[tab.ordinal]
+        return when {
+            tab == MediaTab.CARD && enabled == true && cardInstalled == false -> "待安装"
+            tab == MediaTab.CARD && enabled == true && cardInstalled == null -> "待确认"
+            enabled == true -> "已开启"
+            enabled == false -> "未开启"
+            else -> "状态未知"
+        }
+    }
+
+    fun mediaCompactStatus(tab: MediaTab): String {
+        val enabled = media[tab.ordinal]
+        return when {
+            tab == MediaTab.CARD && enabled == true && cardInstalled == false -> "待装"
+            tab == MediaTab.CARD && enabled == true && cardInstalled == null -> "待查"
+            enabled == true -> "开"
+            enabled == false -> "关"
+            else -> "未知"
+        }
     }
 }
 
@@ -168,7 +213,8 @@ internal fun readOverview(context: Context, sample: BackendSample?): OverviewSta
         backend = selected?.label ?: "执行方式未知",
         detection = sample?.describe(selected, SystemClock.elapsedRealtime(), cached) ?: "待检测"
     )
+    val homeLayout = read("home_layout") { ToolboxPreferences.getCarHomeLayout(context).key } ?: dev.deepal.toolbox.ui.home.CarHomeLayout.DEFAULT.key
     ToolboxDiagnostics.event("overview", "snapshot", if (failed) DiagnosticResult.FAILURE else DiagnosticResult.SUCCESS,
-        "page=home groups=${result.groups.joinToString()} media=${result.mediaCount} running=${result.running} backend=$selected")
+        "page=home car_home_layout=$homeLayout groups=${result.groups.joinToString()} media=${result.mediaCount} running=${result.running} backend=$selected")
     return result
 }

@@ -686,7 +686,7 @@ class AdbPolicyTest {
     fun pairingButtonAndPositiveActionRemainConnectedToTheDialogFlow() {
         val source = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
 
-        assertTrue(source.contains("context.button(AdbPairingEntryPolicy.BUTTON_LABEL, style = ButtonStyle.OUTLINED) { showPairingDialog() }"))
+        assertTrue(source.contains("pairButton = context.toolButton(AdbPairingEntryPolicy.BUTTON_LABEL, Glyph.WIFI, ButtonStyle.OUTLINED) { showPairingDialog() }"))
         assertTrue(source.contains(".setPositiveButton(AdbPairingEntryPolicy.CONFIRM_LABEL, null)"))
         assertTrue(source.contains("dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener"))
         assertTrue(source.contains("adbInstaller.pair(endpoint, code, searchAllConnectedNetworks)"))
@@ -879,10 +879,13 @@ class AdbPolicyTest {
         val source = File("src/main/java/dev/deepal/toolbox/tools/AdbInstallPage.kt").readText()
         assertTrue(source.contains("AdbInstaller(activity, initialMode = AdbMode.L06_COMPATIBLE)"))
         assertTrue(source.contains("listOf(\"直连\", \"配对\")"))
-        assertTrue(source.contains("searchButton = context.button(defaultSearchButtonLabel(modeCompatible)"))
+        val searchButton = "searchButton = context.toolButton(defaultSearchButtonLabel(modeCompatible), Glyph.SEARCH, ButtonStyle.TONAL) {"
+        assertTrue(source.substringAfter(searchButton, "").trimStart().startsWith("onSearchButtonClick()"))
         assertTrue(source.contains("searchSpinner = context.circularProgress("))
         assertTrue(source.contains("searchProgressBar = context.progress("))
-        assertTrue(source.contains("title = \"手动输入地址\""))
+        assertTrue(source.contains("manualRow = context.addToolRow(destinations,"))
+        assertTrue(source.contains("context.caption(\"手动输入地址\","))
+        assertTrue(source.contains("manualHint, Glyph.TUNE, last = true) { toggleManualPanel() }"))
         assertTrue(source.contains("private val searchAllConnectedNetworks = true"))
         assertTrue(source.contains("runInterruptible(IO)"))
         assertTrue(source.contains("adbInstaller.endpointBelongsToSelectedNetwork(endpoint, searchAllConnectedNetworks)"))

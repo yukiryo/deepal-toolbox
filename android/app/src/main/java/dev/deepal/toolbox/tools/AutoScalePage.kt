@@ -1,17 +1,33 @@
 package dev.deepal.toolbox.tools
 
-import android.graphics.Typeface
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.os.Build
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ListAdapter
+import android.widget.ListView
 import androidx.appcompat.app.AlertDialog
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.children
+import androidx.core.view.descendants
 import androidx.lifecycle.Lifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.R
+import dev.deepal.toolbox.ui.*
 import dev.deepal.toolbox.autoscale.AutoScaleController
 import dev.deepal.toolbox.autoscale.AutoScaleRule
 import dev.deepal.toolbox.autoscale.AutoScaleState
@@ -19,37 +35,6 @@ import dev.deepal.toolbox.privilege.PrivilegeBackend
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import dev.deepal.toolbox.ui.AppEntry
-import dev.deepal.toolbox.ui.AppPickerDialog
-import dev.deepal.toolbox.ui.BadgeTone
-import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.LocalAdbConfigDialog
-import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
-import dev.deepal.toolbox.ui.LabCoexistence
-import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addPaneCard
-import dev.deepal.toolbox.ui.addSpace
-import dev.deepal.toolbox.ui.addSupportingSection
-import dev.deepal.toolbox.ui.beginSmoothLayoutChange
-import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.cardColumn
-import dev.deepal.toolbox.ui.dividerView
-import dev.deepal.toolbox.ui.dp
-import dev.deepal.toolbox.ui.findMotionRoot
-import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.logResult
-import dev.deepal.toolbox.ui.progress
-import dev.deepal.toolbox.ui.pulseSubtle
-import dev.deepal.toolbox.ui.safeError
-import dev.deepal.toolbox.ui.setTextAnimated
-import dev.deepal.toolbox.ui.setVisibilityAnimated
-import dev.deepal.toolbox.ui.statusBadge
-import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoPanePageRoot
-import dev.deepal.toolbox.ui.updateBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +44,140 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class ScaleDisplay(
+    val service: String, val enabled: Boolean, val canToggle: Boolean, val canRestore: Boolean, val clearBoot: Boolean
+)
+
+internal fun scaleDisplay(
+    state: AutoScaleState, platform: Boolean, received: Boolean, editable: Boolean,
+    hasRules: Boolean, desired: Boolean, busy: Boolean
+): ScaleDisplay {
+    val service = when {
+        !platform -> "需 Android 14 及以上"
+        !received -> "检测中"
+        !state.localAdbReady -> "未就绪 · 监测不可用"
+        !state.capabilityAvailable -> if (state.error.isBlank()) "监测未连接" else "监测连接失败"
+        !state.supported -> "系统不支持"
+        state.active -> "正在缩放"
+        state.pendingRestore -> "窗口待恢复"
+        state.enabled -> "监测中"
+        else -> "监测已连接"
+    }
+    val available = platform && received && !busy
+    val clearBoot = !state.enabled && desired
+    return ScaleDisplay(service, received && state.enabled,
+        available && !clearBoot && (state.enabled || (editable && hasRules && state.supported &&
+            state.localAdbReady && state.capabilityAvailable)),
+        available && state.pendingRestore && !state.active, clearBoot)
+}
+
+/** 只在选择器打开期间保留界面状态。重建后仍由 AppPickerDialog 执行筛选、勾选和确认。 */
+internal class ThemedAppPicker(
+    private val activity: MainActivity,
+    private val title: String,
+    private val entries: List<AppEntry>,
+    private val selected: MutableSet<String>? = null,
+    private val onSelected: (List<AppEntry>) -> Unit
+) {
+    private var dialog: AlertDialog? = null
+    private var shownContext: Context? = null
+    private var onDismiss: (() -> Unit)? = null
+
+    fun show(onDismiss: () -> Unit) {
+        this.onDismiss = onDismiss
+        showWithTheme()
+    }
+
+    fun dismiss() {
+        dialog?.dismiss()
+        dialog = null
+        onDismiss = null
+    }
+
+    fun refreshTheme() {
+        val current = dialog?.takeIf { it.isShowing } ?: return
+        if (shownContext === activity.uiContext) {
+            activity.fitDialogWindow(current)
+            return
+        }
+        showWithTheme(current)
+        logAction("app_picker", "refresh_theme", "multi=${selected != null}", DiagnosticResult.SUCCESS)
+    }
+
+    private fun showWithTheme(previous: AlertDialog? = null) {
+        val context = activity.uiContext
+        val oldRoot = previous?.window?.decorView as? ViewGroup
+        val search = oldRoot?.descendants?.filterIsInstance<EditText>()?.firstOrNull()
+        val oldList = oldRoot?.descendants?.filterIsInstance<ListView>()?.firstOrNull()
+        val first = oldList?.firstVisiblePosition ?: 0
+        val offset = oldList?.getChildAt(0)?.top ?: 0
+        val focused = search?.hasFocus() == true
+        lateinit var next: AlertDialog
+        next = if (selected == null) {
+            AppPickerDialog.create(context, title, entries) {
+                if (dialog === next) onSelected(listOf(it))
+            }
+        } else {
+            AppPickerDialog.createMulti(context, title, entries, selected) {
+                if (dialog === next) onSelected(it)
+            }
+        }
+        next.setOnDismissListener {
+            if (dialog === next) {
+                dialog = null
+                onDismiss?.invoke()
+            }
+        }
+        next.show()
+        activity.fitDialogWindow(next)
+        val root = next.window?.decorView as? ViewGroup
+        val list = root?.descendants?.filterIsInstance<ListView>()?.firstOrNull()
+        if (selected != null && list != null) trackSelections(list, selected)
+        if (search != null && root != null) {
+            root.descendants.filterIsInstance<EditText>().firstOrNull()?.apply {
+                setText(search.text.toString())
+                setSelection(search.selectionStart.coerceIn(0, length()), search.selectionEnd.coerceIn(0, length()))
+                if (focused) requestFocus()
+            }
+            list?.setSelectionFromTop(first, offset)
+        }
+        shownContext = context
+        dialog = next
+        previous?.dismiss()
+    }
+
+    // 在原适配器完成绑定后监听复选框。复用前解绑，避免滚出屏幕或切换搜索词时改到上一个应用。
+    private fun trackSelections(list: ListView, pending: MutableSet<String>) {
+        val source = list.adapter ?: return
+        list.adapter = object : ListAdapter by source {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                fun checkBox(row: View?) = (row as? ViewGroup)?.children?.filterIsInstance<CheckBox>()?.firstOrNull()
+                checkBox(convertView)?.setOnCheckedChangeListener(null)
+                val row = source.getView(position, convertView, parent)
+                val item = source.getItem(position) as AppEntry
+                checkBox(row)?.setOnCheckedChangeListener { _, checked ->
+                    if (checked) pending.add(item.packageName) else pending.remove(item.packageName)
+                }
+                return row
+            }
+        }
+    }
+}
+
+internal fun Context.removeAppButton(onClick: () -> Unit) =
+    toolButton("移除", Glyph.DISMISS, ButtonStyle.TEXT, onClick).apply {
+        cornerRadius = context.toolPx(20f)
+        minimumWidth = 0
+        minWidth = 0
+        setPadding(context.toolPx(12f), 0, context.toolPx(12f), 0)
+        val colors = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(context.colorOf(R.color.deepal_error), ColorUtils.setAlphaComponent(context.colorOf(R.color.tool_ink), 97))
+        )
+        setTextColor(colors)
+        iconTint = colors
+    }
 
 class AutoScalePage(private val activity: MainActivity) : ToolPage {
     private companion object {
@@ -80,23 +199,25 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     private var state = AutoScaleState(false, false, false, emptyList(), "正在读取状态。", false, false)
     private var operationEpoch = 0L
     private var dialogGeneration = 0L
-    private var activeDialog: AlertDialog? = null
+    private var activeDialog: ThemedAppPicker? = null
+    private var loadingApps = false
     private var pollJob: Job? = null
     private var activeSliderDrags = 0
 
-    private val ruleButtons = mutableListOf<MaterialButton>()
-    private val ruleSliders = mutableListOf<ScaleSlider>()
+    private val rowsByPackage = mutableMapOf<String, RuleRow>()
 
     private lateinit var reconnectBtn: MaterialButton
     private lateinit var configAdbBtn: MaterialButton
     private lateinit var addApp: MaterialButton
-    private lateinit var enable: MaterialButton
-    private lateinit var disable: MaterialButton
-    private lateinit var restore: MaterialButton
+    private lateinit var backendRow: ToolStatusRow
+    private lateinit var toggle: ToolStateSwitch
+    private lateinit var clearBoot: MaterialButton
+    private lateinit var restore: View
+    private lateinit var restoreLabel: MaterialTextView
+    private val expandedRules = mutableSetOf<String>()
+    private var lastDisplay: ScaleDisplay? = null
     private lateinit var stateText: MaterialTextView
-    private lateinit var statusChip: MaterialTextView
     private lateinit var listHint: MaterialTextView
-    private lateinit var componentHint: MaterialTextView
     private lateinit var ruleRows: LinearLayout
     private lateinit var progress: LinearProgressIndicator
 
@@ -110,15 +231,15 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
 
     override fun refreshLayout() {
         if (disposed) return
-        // 重排不改变选择请求的代次，列表加载和未确认的选择继续归原弹窗处理。
-        activeDialog?.let { activity.fitDialogWindow(it) }
+        // 仅替换弹窗外观，不改变选择请求的代次。
+        activeDialog?.refreshTheme()
+        rowsByPackage.values.forEach { it.slider.cancelSnap() }
+        rowsByPackage.clear()
+        activeSliderDrags = 0
         val context = activity.uiContext
-        // 修正版 M3 两窗格：主窗格放应用列表（无卡中卡），支持窗格固定 360dp 满高承接本机 ADB 与监测服务状态。
-        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
-            title = "应用自动缩放",
-            subtitle = "为多个应用分别设置 25%–200% 缩放比例，进入前台时自动生效，离开自动恢复（通过所选执行方式连接独立监测服务）。",
+            groupedActions = true,
             focusContent = { focus -> buildApplicationsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -127,162 +248,243 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         updateControls()
     }
 
-    /** 主窗格：应用列表卡片（单层卡片 + 分隔线，不套卡中卡）。 */
     private fun buildApplicationsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        val applications = context.addPaneCard(focus, "应用列表")
-        listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
-        context.addCardInset(applications, listHint)
+        val applications = context.toolGroup(focus)
+        listHint = context.caption("", 15f, context.colorOf(R.color.tool_muted), false).apply {
+            background = context.face(context.colorOf(R.color.tool_panel), 32f)
+            val inset = context.toolPx(18f)
+            setPadding(inset, inset, inset, inset)
+        }
+        applications.addView(listHint, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
         ruleRows = context.cardColumn()
-        context.addCardInset(applications, ruleRows)
-        addApp = context.button("添加应用", style = ButtonStyle.TONAL) { loadApps() }
-        context.addCardInset(applications, addApp)
+        applications.addView(ruleRows, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        addApp = context.toolButton("添加应用", Glyph.APP, ButtonStyle.TONAL) { loadApps() }
+        applications.addView(addApp, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = context.toolPx(12f) })
     }
 
-    /** 支持窗格：本机 ADB 与独立监测服务状态、缩放控制操作（无嵌套卡片）。 */
     private fun buildStatusPane(supporting: LinearLayout) {
         val context = activity.uiContext
-        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
-        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
-        statusChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
-        val serviceSec = context.addSupportingSection(supporting, "所选执行方式与监测服务", statusChip)
-        context.addSpace(serviceSec, 12)
-        stateText = context.text("正在读取状态。", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            setTextIsSelectable(true)
-        }
-        serviceSec.addView(stateText)
-        context.addSpace(serviceSec, 12)
-        reconnectBtn = context.button("重新连接监测服务", style = ButtonStyle.TONAL) { reconnectDaemon() }
-        serviceSec.addView(
-            reconnectBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(serviceSec, 8)
-        configAdbBtn = context.button("配置本机 ADB", style = ButtonStyle.OUTLINED) { openLocalAdbConfig() }
-        serviceSec.addView(
-            configAdbBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        backendRow = ToolStatusRow(activity, supporting, MODULE)
+        val details = backendRow.details
+        details.addView(PrivilegeBackendStatusPanel(activity, compact = true))
+        stateText = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+        context.addCardInset(details, stateText)
+        reconnectBtn = context.toolButton("重新连接监测服务", Glyph.RETRY, ButtonStyle.TONAL) { reconnectDaemon() }
+        context.addCardInset(details, reconnectBtn)
+        configAdbBtn = context.toolButton("配置本机 ADB", Glyph.TUNE, ButtonStyle.TONAL) { openLocalAdbConfig() }
+        context.addCardInset(details, configAdbBtn)
+        context.addCardInset(details, context.caption("前台应用按比例缩放，离开后自动恢复。停用会恢复窗口并保留应用列表。", 14f,
+            context.colorOf(R.color.tool_muted)))
 
-        val actionSec = context.addSupportingSection(supporting, "操作")
-        context.addSpace(actionSec, 12)
-        enable = context.button("启用自动缩放", style = ButtonStyle.FILLED) { enableAutoScale() }
-        actionSec.addView(
-            enable,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(actionSec, 8)
-        disable = context.button("停用并恢复", style = ButtonStyle.OUTLINED) { disableAutoScale() }
-        actionSec.addView(
-            disable,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(actionSec, 8)
-        restore = context.button("立即恢复", style = ButtonStyle.TONAL) { restoreNow() }
-        actionSec.addView(
-            restore,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(actionSec, 12)
+        val group = context.toolGroup(supporting)
+        (group.layoutParams as LinearLayout.LayoutParams).topMargin = context.toolPx(12f)
+        toggle = ToolStateSwitch(group, "应用自动缩放", "Android 14 及以上", glyph = Glyph.SCALE) {
+            if (state.enabled) disableAutoScale() else enableAutoScale()
+        }
+        restoreLabel = context.caption("立即恢复", 16f, context.colorOf(R.color.tool_ink), true)
+        restore = context.addToolRow(group, restoreLabel, glyph = Glyph.RETRY, last = true) { restoreNow() }
         progress = context.progress(indeterminate = true)
-        actionSec.addView(
-            progress,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(actionSec, 10)
-        componentHint = context.text(
-            "停用会恢复窗口并保留应用列表。调整的是应用任务窗口，系统显示密度保持不变。本机 ADB 中断时可能需要重新连接后恢复。",
-            TextStyles.BodyMedium
-        )
-        actionSec.addView(componentHint)
+        supporting.addView(progress)
+        clearBoot = context.toolButton("停用并清除开机恢复", Glyph.DISMISS, ButtonStyle.TONAL) { disableAutoScale() }
+        context.addCardInset(supporting, clearBoot)
     }
 
     private fun renderRules() {
-        if (ruleRows.isAttachedToWindow && ruleRows.isLaidOut) {
-            ruleRows.findMotionRoot()?.beginSmoothLayoutChange()
+        val packages = savedRules.mapTo(mutableSetOf()) { it.packageName }
+        expandedRules.retainAll(packages)
+        for (pkg in rowsByPackage.keys - packages) {
+            val removed = rowsByPackage.remove(pkg) ?: continue
+            removed.slider.cancelSnap()
+            ruleRows.removeView(removed.row)
         }
-        ruleRows.removeAllViews()
         ruleRows.visibility = if (savedRules.isEmpty()) View.GONE else View.VISIBLE
-        ruleButtons.clear()
-        ruleSliders.clear()
-        activeSliderDrags = 0
-        val context = activity.uiContext
-        listHint.setTextAnimated(when {
-            !settingsLoaded -> "正在读取已保存的应用。"
-            savedRules.isEmpty() -> "还没有添加应用。添加后会直接显示滑块，再启用自动缩放。"
-            else -> "已保存 ${savedRules.size} 个应用，拖动滑块或点击常用比例实时保存。"
-        })
+        listHint.visibility = if (savedRules.isEmpty()) View.VISIBLE else View.GONE
+        listHint.text = if (settingsLoaded) "尚未添加应用\n可分别设置 25%–200% 的比例" else "正在读取已保存的应用…"
         savedRules.forEachIndexed { index, rule ->
-            if (index > 0) {
-                ruleRows.addView(
-                    context.dividerView(),
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        context.dp(1f)
-                    ).apply {
-                        topMargin = context.dp(6f)
-                        bottomMargin = context.dp(6f)
-                    }
-                )
+            val item = rowsByPackage.getOrPut(rule.packageName) { RuleRow(rule) }
+            if (ruleRows.getChildAt(index) !== item.row) {
+                if (item.row.parent === ruleRows) ruleRows.removeView(item.row)
+                ruleRows.addView(item.row, index)
             }
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, context.dp(4f), 0, context.dp(4f))
-            }
-            val topRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val titleCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            titleCol.addView(context.text(rule.label, TextStyles.TitleMedium, TextTone.PRIMARY))
-            titleCol.addView(context.text(rule.packageName, TextStyles.BodySmall, TextTone.SECONDARY).apply {
-                setTextIsSelectable(true)
-            })
-            // allow-two-column: 应用名称与缩放百分比左右排布，不是双列面板
-            topRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            val percentText = context.text("${rule.percent}%", TextStyles.TitleLarge, TextTone.ACCENT).apply {
-                typeface = Typeface.DEFAULT_BOLD
-                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            }
-            topRow.addView(
-                percentText,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = context.dp(12f)
-                }
-            )
-            row.addView(
-                topRow,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-            context.addSpace(row, 6)
+            item.bind(rule, first = index == 0, last = index == savedRules.lastIndex)
+        }
+    }
 
-            val slider = ScaleSlider(context).apply {
-                valueFrom = 25f
-                valueTo = 200f
-                stepSize = 1f
-                value = rule.percent.toFloat()
-                isTickVisible = false
-                contentDescription = "${rule.label} 的缩放比例，滑块上的圆点可直接跳转到常用比例"
-                minimumHeight = context.dp(56f)
-                setPadding(0, context.dp(4f), 0, context.dp(4f))
+    // 回调始终读取当前规则。只更新比例时保留行对象、焦点、展开状态和预设的滚动位置。
+    private inner class RuleRow(private var rule: AutoScaleRule) {
+        private val context = activity.uiContext
+        val row = context.cardColumn().apply {
+            val padH = context.toolPx(16f)
+            val padV = context.toolPx(14f)
+            setPadding(padH, padV, padH, padV)
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        }
+        private val title = context.caption(rule.label, 16f, context.colorOf(R.color.tool_ink), true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        private val packageSummary = context.caption(rule.packageName, 12.5f, context.colorOf(R.color.tool_muted)).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+        }
+        private val percentText = context.caption("", 26f, context.colorOf(R.color.tool_primary), true).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val slider = ScaleSlider(context).apply {
+            valueFrom = 25f
+            valueTo = 200f
+            stepSize = 1f
+            value = rule.percent.toFloat()
+            isTickVisible = false
+            minimumHeight = context.toolPx(48f)
+        }
+        private val detent = AutoScaleDetentState(slider.value)
+        private val extra = context.cardColumn()
+        private val more = context.button("更多", ButtonStyle.TEXT) {
+            if (disposed || isBusy || activeDialog != null) return@button
+            row.beginSmoothLayoutChange(durationMs = 220L)
+            if (!expandedRules.add(rule.packageName)) expandedRules.remove(rule.packageName)
+            bindMore()
+            logAction(MODULE, "rule_details", "expanded=${rule.packageName in expandedRules}", DiagnosticResult.SUCCESS)
+        }.apply {
+            cornerRadius = context.toolPx(20f)
+            minimumHeight = context.toolPx(48f)
+        }
+        private val remove = context.removeAppButton { removeRule(rule) }
+        private val presets = QUICK_PRESETS.associateWith { preset ->
+            context.button("$preset%", ButtonStyle.TEXT) { snapTo(preset) }.apply {
+                cornerRadius = context.toolPx(20f)
+                minimumHeight = context.toolPx(48f)
+                minimumWidth = 0
+                minWidth = 0
+                setPadding(context.toolPx(10f), 0, context.toolPx(10f), 0)
+                val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_selected), intArrayOf())
+                val ink = context.colorOf(R.color.tool_ink)
+                setTextColor(ColorStateList(states, intArrayOf(ColorUtils.setAlphaComponent(ink, 97),
+                    context.colorOf(R.color.tool_on_container), context.colorOf(R.color.tool_primary))))
+                backgroundTintList = ColorStateList(states, intArrayOf(Color.TRANSPARENT,
+                    context.colorOf(R.color.tool_container), Color.TRANSPARENT))
             }
-            val detent = AutoScaleDetentState(rule.percent.toFloat())
-            var suppressChange = false
-            slider.addOnChangeListener { _, newValue, fromUser ->
-                if (suppressChange || disposed || isBusy) return@addOnChangeListener
-                val rawPercent = AutoScaleDetent.normalize(newValue)
-                if (!fromUser) {
-                    percentText.text = "$rawPercent%"
-                    return@addOnChangeListener
+        }
+
+        init {
+            val heading = context.cardColumn().apply {
+                addView(title)
+                addView(packageSummary, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    topMargin = context.toolPx(2f)
+                })
+            }
+            val plate = ToolIconPlate(context, Glyph.SCALE, active = true)
+            row.addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                isBaselineAligned = false
+                addView(plate, LinearLayout.LayoutParams(context.toolPx(40f), context.toolPx(40f)).apply {
+                    marginEnd = context.toolPx(12f)
+                })
+                // allow-two-column: 行内图标底板、标题包名、大号比例与更多按钮
+                addView(heading, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                    marginEnd = context.toolPx(8f)
+                })
+                addView(percentText, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    marginEnd = context.toolPx(4f)
+                })
+                addView(more)
+            })
+            context.addSpace(row, 8)
+            row.addView(slider, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            bindSlider()
+
+            fun extraParams(width: Int = MATCH_PARENT) = LinearLayout.LayoutParams(width, WRAP_CONTENT).apply {
+                topMargin = context.toolPx(8f)
+            }
+            extra.addView(context.caption(rule.packageName, 14f, context.colorOf(R.color.tool_muted)).apply {
+                setTextIsSelectable(true)
+            }, extraParams())
+            val footer = LinearLayout(context)
+            presets.values.forEach { button ->
+                footer.addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    marginEnd = context.toolPx(4f)
+                })
+            }
+            extra.addView(HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(footer)
+            }, extraParams())
+            extra.addView(remove, extraParams(WRAP_CONTENT))
+            row.addView(extra)
+        }
+
+        fun bind(next: AutoScaleRule, first: Boolean, last: Boolean) {
+            val top = if (first) 30f else 8f
+            val bottom = if (last) 30f else 8f
+            row.background = context.face(context.colorOf(R.color.tool_panel), top, top, bottom, bottom)
+            (row.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                val gap = if (first) 0 else context.toolPx(4f)
+                if (lp.topMargin != gap) {
+                    lp.topMargin = gap
+                    row.layoutParams = lp
                 }
+            }
+            val updateLabel = percentText.text.isEmpty() || rule.label != next.label
+            rule = next
+            if (updateLabel) {
+                title.text = next.label
+                packageSummary.text = next.packageName
+                slider.contentDescription = "${next.label} 的缩放比例，滑块上的圆点可直接跳转到常用比例"
+                remove.contentDescription = "从自动缩放列表移除 ${next.label}"
+                bindMore()
+            }
+            if (slider.value != next.percent.toFloat() || percentText.text.toString() != "${next.percent}%") {
+                showSavedPercent()
+            }
+            presets.forEach { (preset, button) -> button.isSelected = preset == next.percent }
+        }
+
+        private fun bindMore() {
+            val open = rule.packageName in expandedRules
+            more.text = if (open) "收起" else "更多"
+            more.contentDescription = "${rule.label}，${more.text}，包名、预设和移除"
+            extra.visibility = if (open) View.VISIBLE else View.GONE
+        }
+
+        private fun showSavedPercent() {
+            slider.cancelSnap()
+            detent.reset(rule.percent.toFloat())
+            slider.value = rule.percent.toFloat()
+            percentText.text = "${rule.percent}%"
+        }
+
+        fun setAvailable(available: Boolean) {
+            if (!available && slider.isSnapping) showSavedPercent()
+            more.setToolAvailable(available)
+            remove.setToolAvailable(available)
+            presets.values.forEach { it.setToolAvailable(available) }
+            slider.setToolAvailable(available)
+        }
+
+        private fun snapTo(percent: Int) {
+            if (disposed || isBusy || activeDialog != null || !slider.isEnabled) return
+            detent.reset(percent.toFloat())
+            slider.performHapticFeedback(slider.detentFeedback())
+            percentText.pulseSubtle(1.09f)
+            slider.animateValueTo(percent, onStep = { percentText.text = "$it%" }) {
+                commitSlider(rule, slider, percentText, overridePercent = percent)
+            }
+        }
+
+        private fun bindSlider() {
+            slider.addOnChangeListener { _, newValue, fromUser ->
+                if (!fromUser || disposed || isBusy) return@addOnChangeListener
                 val step = detent.advance(newValue)
                 if (step.click) slider.performHapticFeedback(slider.detentFeedback())
-                if (step.percent != rawPercent) {
-                    suppressChange = true
-                    slider.value = step.percent.toFloat()
-                    suppressChange = false
-                }
+                if (step.percent != AutoScaleDetent.normalize(newValue)) slider.value = step.percent.toFloat()
                 percentText.text = "${step.percent}%"
             }
             slider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
@@ -291,96 +493,23 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 }
                 override fun onStopTrackingTouch(slider: Slider) {
                     activeSliderDrags = (activeSliderDrags - 1).coerceAtLeast(0)
-                    commitSlider(rule, slider as ScaleSlider, percentText)
+                    commitSlider(rule, this@RuleRow.slider, percentText)
                 }
             })
             slider.setOnFocusChangeListener { _, hasFocus ->
                 if (hasFocus) return@setOnFocusChangeListener
                 scope.launch {
                     delay(200)
-                    if (!disposed && !isBusy) commitSlider(rule, slider, percentText)
+                    if (!slider.hasFocus() && !slider.isSnapping && activeSliderDrags == 0) {
+                        commitSlider(rule, slider, percentText)
+                    }
                 }
             }
             slider.onMarkerTapped = { anchor ->
-                if (!disposed && !isBusy) {
-                    logAction(MODULE, "marker", "点击常用比例=$anchor%", DiagnosticResult.START)
-                    detent.reset(anchor.toFloat())
-                    slider.performHapticFeedback(slider.detentFeedback())
-                    percentText.pulseSubtle(1.09f)
-                    slider.animateValueTo(
-                        targetPercent = anchor,
-                        onStep = { step -> percentText.text = "$step%" },
-                        onComplete = {
-                            if (!disposed && !isBusy) commitSlider(rule, slider, percentText, overridePercent = anchor)
-                        }
-                    )
-                }
+                logAction(MODULE, "marker", "点击常用比例=$anchor%", DiagnosticResult.START)
+                snapTo(anchor)
             }
-            row.addView(
-                slider,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-            context.addSpace(row, 6)
-
-            val footerRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            QUICK_PRESETS.forEach { preset ->
-                val presetStyle = if (preset == rule.percent) ButtonStyle.TONAL else ButtonStyle.TEXT
-                val presetBtn = context.button("$preset%", style = presetStyle) {
-                    if (!disposed && !isBusy) {
-                        detent.reset(preset.toFloat())
-                        slider.performHapticFeedback(slider.detentFeedback())
-                        percentText.pulseSubtle(1.09f)
-                        slider.animateValueTo(
-                            targetPercent = preset,
-                            onStep = { step -> percentText.text = "$step%" },
-                            onComplete = {
-                                if (!disposed && !isBusy) commitSlider(rule, slider, percentText, overridePercent = preset)
-                            }
-                        )
-                    }
-                }.apply {
-                    minimumHeight = context.dp(48f)
-                    minimumWidth = 0
-                    minWidth = 0
-                    setPadding(context.dp(10f), 0, context.dp(10f), 0)
-                }
-                ruleButtons.add(presetBtn)
-                footerRow.addView(
-                    presetBtn,
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = context.dp(4f)
-                    }
-                )
-            }
-            footerRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-
-            val remove = context.button("移除", style = ButtonStyle.TEXT) { removeRule(rule) }.apply {
-                minimumHeight = context.dp(48f)
-                minimumWidth = 0
-                minWidth = 0
-                setPadding(context.dp(12f), 0, context.dp(12f), 0)
-                setTextColor(context.getColor(dev.deepal.toolbox.R.color.deepal_error))
-                contentDescription = "从自动缩放列表移除 ${rule.label}"
-            }
-            footerRow.addView(
-                remove,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-            row.addView(
-                footerRow,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-            ruleButtons.add(remove)
-            ruleSliders.add(slider)
-            ruleRows.addView(
-                row,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
         }
-        updateControls()
     }
 
     private fun startPolling() {
@@ -482,18 +611,11 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 throw IllegalStateException("没有找到可添加的应用。已保存的应用可直接拖动滑块设置比例。")
             }
             val generation = closeDialog()
-            val context = activity.uiContext
             val entries = available.map { AppEntry(it.packageName, it.label) }
-            val dialog = AppPickerDialog.create(
-                context = context,
-                title = "添加应用",
-                apps = entries
-            ) { selected ->
-                if (disposed) return@create
-                closeDialog()
-                val target = available.firstOrNull { it.packageName == selected.packageName }
-                if (target != null) {
-                    addApplication(target)
+            val dialog = ThemedAppPicker(activity, "添加应用", entries) { selected ->
+                if (!disposed && generation == dialogGeneration) {
+                    closeDialog()
+                    available.firstOrNull { it.packageName == selected.single().packageName }?.let(::addApplication)
                 }
             }
             showDialog(dialog, generation)
@@ -501,7 +623,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun addApplication(app: AutoScaleRule) {
-        logAction(MODULE, "add", "选择应用：${app.label}", DiagnosticResult.START)
+        logAction(MODULE, "add", "选择应用", DiagnosticResult.START)
         runOperation("添加应用", "add") {
             if (savedRules.any { it.packageName == app.packageName }) {
                 throw IllegalStateException("该应用已在列表中，请直接拖动它的滑块。")
@@ -515,7 +637,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             if (savedRules.any { it.packageName == app.packageName }) {
                 activity.showMessage("已添加 ${app.label}，拖动滑块设置比例")
             }
-            logAction(MODULE, "add", "添加应用：${app.label}", DiagnosticResult.SUCCESS)
+            logAction(MODULE, "add", "添加应用", DiagnosticResult.SUCCESS)
         }
     }
 
@@ -525,7 +647,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         percentText: MaterialTextView,
         overridePercent: Int? = null
     ) {
-        if (disposed || isBusy) return
+        if (disposed || isBusy || activeDialog != null || rowsByPackage[rule.packageName]?.slider !== slider) return
         val percent = overridePercent ?: AutoScaleDetent.normalize(slider.value)
         percentText.text = "$percent%"
         if (rule.percent == percent) return
@@ -551,7 +673,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
     }
 
     private fun removeRule(rule: AutoScaleRule) {
-        logAction(MODULE, "remove", "移除应用：${rule.label}", DiagnosticResult.START)
+        logAction(MODULE, "remove", "移除应用", DiagnosticResult.START)
         runOperation("移除应用", "remove") {
             val result = withContext(Dispatchers.IO) {
                 AutoScaleController.removeRule(activity.applicationContext, rule.packageName)
@@ -566,7 +688,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
                 }
             }
             activity.showMessage("已移除 ${rule.label}")
-            logAction(MODULE, "remove", "移除应用：${rule.label}", DiagnosticResult.SUCCESS)
+            logAction(MODULE, "remove", "移除应用", DiagnosticResult.SUCCESS)
         }
     }
 
@@ -707,16 +829,20 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         if (isBusy || disposed || activeDialog != null) return
         operationEpoch++
         isBusy = true
+        loadingApps = stage == "apps"
         progress.setVisibilityAnimated(true)
         updateControls()
         logAction(MODULE, stage, "用户操作：$name", DiagnosticResult.START)
         operationJob = scope.launch {
+            var showRemedy = false
             try {
                 action()
             } catch (error: Throwable) {
                 if (error is CancellationException) {
                     logAction(MODULE, stage, "$name 已取消", DiagnosticResult.FAILURE)
                 } else {
+                    if (stage == "save_percent") renderRules()
+                    showRemedy = stage == "enable" && receivedState && !state.localAdbReady
                     logResult(MODULE, stage, name, Result.failure<Unit>(error))
                     if (!disposed && !activity.isFinishing && !activity.isDestroyed) {
                         activity.showError(readableError(error))
@@ -725,9 +851,11 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
             } finally {
                 if (!disposed) {
                     isBusy = false
+                    loadingApps = false
                     progress.setVisibilityAnimated(false)
                     stateText.setTextAnimated(describeState())
                     updateControls()
+                    if (showRemedy) backendRow.revealRemedy()
                 }
             }
         }
@@ -741,18 +869,16 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         return dialogGeneration
     }
 
-    private fun showDialog(dialog: AlertDialog, generation: Long) {
+    private fun showDialog(dialog: ThemedAppPicker, generation: Long) {
         if (disposed || generation != dialogGeneration) return
         activeDialog = dialog
-        dialog.setOnDismissListener {
+        dialog.show {
             if (activeDialog === dialog) {
                 activeDialog = null
                 dialogGeneration++
                 if (!disposed) updateControls()
             }
         }
-        dialog.show()
-        activity.fitDialogWindow(dialog)
         updateControls()
     }
 
@@ -762,32 +888,34 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         reconnectBtn.isEnabled = available && platformSupported && !state.capabilityAvailable
         configAdbBtn.isEnabled = available && platformSupported
         configAdbBtn.visibility = if (PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB) View.VISIBLE else View.GONE
-        addApp.isEnabled = available && platformSupported && settingsLoaded
-        ruleButtons.forEach { it.isEnabled = available && platformSupported && settingsLoaded }
-        ruleSliders.forEach { it.isEnabled = available && platformSupported && settingsLoaded }
-        val desired = bootDesired()
-        val shouldOfferEnable = !desired && !state.enabled
-        val shouldOfferStop = desired || state.enabled
-        enable.isEnabled = available && state.supported && settingsLoaded &&
-            savedRules.isNotEmpty() && shouldOfferEnable
-        enable.setVisibilityAnimated(shouldOfferEnable)
-        disable.isEnabled = available && platformSupported && shouldOfferStop
-        disable.setVisibilityAnimated(shouldOfferStop)
-        disable.text = if (desired && !state.enabled) "停用并清除开机恢复" else "停用并恢复"
-        restore.isEnabled = available && platformSupported
-        restore.setVisibilityAnimated(state.pendingRestore && !state.active)
-        reconnectBtn.text = if (state.capabilityAvailable) "监测服务已连接" else "重新连接监测服务"
-        when {
-            !receivedState -> statusChip.updateBadge("检查中", BadgeTone.NEUTRAL)
-            !platformSupported -> statusChip.updateBadge("不支持", BadgeTone.ERROR)
-            !state.localAdbReady -> statusChip.updateBadge("未就绪", BadgeTone.WARNING)
-            state.active -> statusChip.updateBadge("缩放中", BadgeTone.SUCCESS)
-            state.enabled -> statusChip.updateBadge("已启用", BadgeTone.SUCCESS)
-            state.capabilityAvailable -> statusChip.updateBadge("已连接", BadgeTone.ACTIVE)
-            state.error.isNotBlank() && state.status.contains("失败") -> statusChip.updateBadge("连接失败", BadgeTone.ERROR)
-            else -> statusChip.updateBadge("连接中", BadgeTone.NEUTRAL)
+        val editable = available && platformSupported && settingsLoaded
+        val addLabel = if (loadingApps) "正在读取应用…" else "添加应用"
+        if (addApp.text != addLabel) addApp.text = addLabel
+        addApp.setToolAvailable(editable)
+        rowsByPackage.values.forEach { it.setAvailable(editable) }
+        val display = scaleDisplay(state, platformSupported, receivedState, settingsLoaded,
+            savedRules.isNotEmpty(), bootDesired(), !available)
+        if (display != lastDisplay) {
+            lastDisplay = display
+            logAction(MODULE, "controls", "ready=${state.localAdbReady} monitor=${state.capabilityAvailable} " +
+                "enabled=${display.enabled} pending=${state.pendingRestore} busy=$isBusy", DiagnosticResult.SUCCESS)
         }
-        componentHint.setVisibilityAnimated(platformSupported)
+        val backend = PrivilegeRuntime.selected(activity.applicationContext).label
+        val execution = if (receivedState && platformSupported && state.localAdbReady) "$backend · 已就绪" else backend
+        val notReady = receivedState && platformSupported && !state.localAdbReady
+        backendRow.bindSummary("$execution · ${if (isBusy) "处理中…" else display.service}", notReady, configAdbBtn)
+        backendRow.setAvailable(available)
+        val help = backendRow.takeIf { notReady && editable && savedRules.isNotEmpty() && !display.clearBoot }
+        toggle.render(display.enabled, display.canToggle, blockedBy = help)
+        clearBoot.visibility = if (display.clearBoot) View.VISIBLE else View.GONE
+        clearBoot.isEnabled = available && platformSupported && receivedState
+        restore.setToolAvailable(display.canRestore)
+        restoreLabel.text = when {
+            !receivedState || !platformSupported -> "立即恢复"
+            state.pendingRestore && !state.active -> "立即恢复 · 窗口待恢复"
+            else -> "立即恢复 · 无需恢复"
+        }
+        reconnectBtn.text = if (state.capabilityAvailable) "监测服务已连接" else "重新连接监测服务"
         progress.setVisibilityAnimated(isBusy)
     }
 
@@ -828,7 +956,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         }
         if (settingsLoaded && bootDesired()) {
             return "自动缩放当前未运行，但已保存 ${savedRules.size} 个应用并设为下次开机自动恢复。\n" +
-                "可在保持所选执行方式就绪后点“立即恢复”，或点“停用并清除开机恢复”取消。"
+                "点“停用并清除开机恢复”可取消开机恢复。"
         }
         return if (settingsLoaded && savedRules.isNotEmpty()) {
             "已保存 ${savedRules.size} 个应用的独立比例。自动缩放未启用。"
@@ -858,7 +986,7 @@ class AutoScalePage(private val activity: MainActivity) : ToolPage {
         operationJob?.cancel(CancellationException("页面已关闭"))
         pollJob?.cancel()
         scope.cancel()
-        ruleButtons.clear()
-        ruleSliders.clear()
+        rowsByPackage.values.forEach { it.slider.cancelSnap() }
+        rowsByPackage.clear()
     }
 }

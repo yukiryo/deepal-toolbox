@@ -66,6 +66,40 @@ object CompanionUiPolicy {
     fun showsMoreAction(showingMore: Boolean, managingApps: Boolean): Boolean =
         !showingMore && !managingApps
 
+    internal enum class Primary { SEARCH, RESCAN, CONNECT, CHOOSE, RETRY, INSTALL, CANCEL_SCAN, CANCEL, LEAVING }
+
+    internal fun primary(state: CompanionState): Primary = when {
+        state.action == CompanionAction.DISCONNECT -> Primary.LEAVING
+        state.action == CompanionAction.SCAN && !state.session.connected -> Primary.CANCEL_SCAN
+        entry(state) == Entry.WAIT -> Primary.CANCEL
+        state.session.connected -> Primary.INSTALL
+        state.session.phase == RemoteSessionPhase.ERROR && state.session.message.isNotBlank() ->
+            if (state.session.endpoint != null) Primary.RETRY else Primary.RESCAN
+        state.candidates.size > 1 -> Primary.CHOOSE
+        state.candidates.size == 1 -> Primary.CONNECT
+        state.connectionHint.isNotBlank() -> Primary.RESCAN
+        else -> Primary.SEARCH
+    }
+
+    internal enum class Entry { WAIT, GUIDE, OPERATE }
+
+    internal fun entry(state: CompanionState): Entry = when {
+        state.busy || state.session.phase == RemoteSessionPhase.CONNECTING ||
+            state.session.phase == RemoteSessionPhase.RECONNECTING -> Entry.WAIT
+        state.session.connected -> Entry.OPERATE
+        else -> Entry.GUIDE
+    }
+
+    internal fun sameTarget(state: CompanionState, target: AdbEndpoint?): Boolean =
+        target != null && entry(state) == Entry.OPERATE && state.session.endpoint == target
+
+    internal fun carAppRow(app: CarInstalledApp, names: Map<String, Int>): Pair<String, String> {
+        val title = app.label.trim().ifEmpty { app.packageName }
+        val hint = "点按启动 · 长按更多操作"
+        val duplicate = title != app.packageName && (names[title] ?: 0) > 1
+        return title to if (duplicate) app.packageName + "\n" + hint else hint
+    }
+
     internal enum class ConnectionFailure(val reason: String, val message: String) {
         INVALID_PORT("invalid_port", "连接端口无效，请填写 1–65535 的端口。"),
         NETWORK_MISMATCH("network_mismatch", "无法确认车机所在网络，请只保留一个局域网，核对网卡标识或重新搜索。"),
@@ -77,6 +111,13 @@ object CompanionUiPolicy {
 
     internal fun manualTarget(host: String, port: String) = AdbEndpoint(host.trim().removeSurrounding("[", "]"),
         port.trim().takeIf { text -> text.all { it in '0'..'9' } }?.toIntOrNull() ?: 0)
+
+    internal fun validHost(target: AdbEndpoint): Boolean {
+        val address = runCatching { AdbIpLiteralParser.parseNumeric(target.host) }.getOrNull() ?: return false
+        val zone = target.host.substringAfter('%', "")
+        return !address.isAnyLocalAddress && !address.isMulticastAddress &&
+            ('%' !in target.host || address is Inet6Address && zone.isNotBlank() && '%' !in zone)
+    }
 
     internal fun connect(installer: AdbInstaller, target: AdbEndpoint, scanned: Boolean, open: (AdbEndpoint) -> Unit) {
         if (target.port !in 1..65535) throw ConnectionError(ConnectionFailure.INVALID_PORT)
@@ -212,12 +253,12 @@ object CompanionUiPolicy {
         !quick.busy
 
     fun quickInstallConnectionSummary(connected: Boolean, versionName: String): String =
-        if (connected) "已连车机 · 直推当前 v$versionName 并自动打开"
-        else "离线推送本机 v$versionName 并自动打开"
+        if (connected) "复用当前连接 · v$versionName"
+        else "前往安装页 · v$versionName"
 
     fun quickInstallCardDescription(connected: Boolean, versionName: String): String =
-        if (connected) "已连上车机，点击直接推送当前工具箱（v$versionName）并在车机自动打开，装完保持连接。"
-        else "手机与车机连同一 Wi-Fi 或热点，自动搜连并离线推送当前版本（v$versionName），装完在车机自动打开。"
+        if (connected) "推送 v$versionName 并自动打开，保持连接。"
+        else "自动搜连，推送 v$versionName 并自动打开。"
 
     fun quickInstallCardActionLabel(connected: Boolean): String =
         if (connected) "直推当前版本到车机" else "一键安装工具箱到车机"

@@ -19,6 +19,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -31,9 +34,15 @@ class BackgroundProtectionService : Service() {
         private const val AUTOSCALE_REAPPLY_COOLDOWN_MS = 60_000L
         private const val AUTOSCALE_BOOT_RETRY_COOLDOWN_MS = 30_000L
 
-        @Volatile
-        var isRunning: Boolean = false
-            private set
+        private val _runningState = MutableStateFlow(false)
+        val runningState: StateFlow<Boolean> = _runningState.asStateFlow()
+
+        val isRunning: Boolean
+            get() = _runningState.value
+
+        internal fun updateRunningState(running: Boolean) {
+            _runningState.value = running
+        }
 
         @Volatile
         var isTaskHidden: Boolean? = null
@@ -188,7 +197,7 @@ class BackgroundProtectionService : Service() {
             )
             ServiceNotifications.startForegroundSpecialUse(this, NOTIFICATION_ID, notification)
             running = true
-            isRunning = true
+            updateRunningState(true)
             setTaskHidden(this, true)
             startMaintenanceLoop()
             ToolboxDiagnostics.event(
@@ -200,7 +209,7 @@ class BackgroundProtectionService : Service() {
             START_STICKY
         } catch (error: Throwable) {
             running = false
-            isRunning = false
+            updateRunningState(false)
             setTaskHidden(this, false)
             ToolboxDiagnostics.eventChain("background", "foreground_started", "前台服务启动失败", error)
             finish(startId)
@@ -216,7 +225,7 @@ class BackgroundProtectionService : Service() {
     override fun onDestroy() {
         val wasRunning = running
         running = false
-        isRunning = false
+        updateRunningState(false)
         setTaskHidden(this, false)
         maintenanceJob?.cancel()
         serviceScope.cancel()
@@ -234,7 +243,7 @@ class BackgroundProtectionService : Service() {
 
     private fun finish(startId: Int) {
         running = false
-        isRunning = false
+        updateRunningState(false)
         maintenanceJob?.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)

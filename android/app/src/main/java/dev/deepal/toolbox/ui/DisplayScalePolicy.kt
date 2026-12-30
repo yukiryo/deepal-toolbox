@@ -24,7 +24,8 @@ object DisplayScalePolicy {
         }
     }
 
-    fun scaleDialogColumns(windowWidthDp: Float): Int = if (windowWidthDp >= 420f) 2 else 1
+    fun scaleDialogColumns(windowWidthDp: Float, fontScale: Float = 1f): Int =
+        if (windowWidthDp >= 520f * fontScale.coerceAtLeast(1f)) 2 else 1
 
     fun dialogTargetWidthDp(screenWidthDp: Float, maxWidthDp: Float = 520f): Float? {
         if (screenWidthDp < 320f) return null

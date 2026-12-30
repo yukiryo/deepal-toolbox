@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
@@ -35,15 +36,17 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.coordinatorlayout.widget.CoordinatorLayout
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnNextLayout
 import androidx.drawerlayout.widget.DrawerLayout
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -139,12 +142,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var toolbarLogo: ImageView
     private var drawer: DrawerLayout? = null
     private var sidebarExpanded = true
+    private var railAnimator: ValueAnimator? = null
+    private var appSection: AppSection? = null
+    private var renderedToolSize: PanePolicy.Size? = null
     private val savedWidths = mutableMapOf<String, Float>()
     private val pages = mutableMapOf<String, ToolPage>()
     private val positions = mutableMapOf<String, PagePosition>()
     private val homePosition = PagePosition()
     private val pendingSplit = PendingUiResult()
     private var overview: OverviewView? = null
+    private var renderedOverviewState: OverviewState? = null
     internal var backendSample: BackendSample? = null
     private val navigationMode get() = NavigationMode.resolve(windowWidthDp, sidebarExpanded)
     private var activeDestination: Int? = null
@@ -152,7 +159,8 @@ class MainActivity : AppCompatActivity() {
     private var windowWidthDp = 0f
     private var windowHeightDp = 0f
     private var railWidthDp = 88
-    private var paneMode = PanePolicy.PaneMode.STACKED
+    private var homeTitlePx = 0f
+    private var homeTitleTypeface: android.graphics.Typeface? = null
     private var toolPage: ToolPage? = null
     private var showingAbout = false
     private var toolTitle = ""
@@ -163,6 +171,7 @@ class MainActivity : AppCompatActivity() {
     private var lastDisplayDiagnosticKey: String? = null
     private var shellBuilt = false
     private var shellBuildGeneration = 0
+    private var shellNight = false
     private var pendingNightModeCrossfade = false
     private var pendingThemeTransition: ThemeTransitionSnapshot? = null
     private var activeThemeRevealAnimator: Animator? = null
@@ -193,15 +202,11 @@ class MainActivity : AppCompatActivity() {
     val isExportingDiagnostics: Boolean get() = exportDiagnosticsBusy.value
     lateinit var uiContext: Context
         private set
-    var wideLayout: Boolean = false
-        private set
-
-    /**
-     * 页面可用宽度（dp）：两窗格按 M3 断点表分流（≥840dp 并排），见 [PanePolicy.paneMode]。
-     * 侧边导航栏常驻时扣掉它的宽度，折叠展开会改变可用宽度并触发页面重建。
-     */
+    /** 首次测量前按导航档位预估，之后使用扣除了系统栏和侧栏的实测净宽。 */
     val pageWidthDp: Float
-        get() = windowWidthDp - navigationMode.railWidth(railWidthDp)
+        get() = if (::content.isInitialized && content.context === uiContext && content.width > 0) {
+            content.width / uiContext.resources.displayMetrics.density
+        } else windowWidthDp - navigationMode.railWidth(railWidthDp)
 
     private val openApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val callback = pendingApkSelection
@@ -266,19 +271,24 @@ class MainActivity : AppCompatActivity() {
         ToolboxDiagnostics.event("app", "activity", DiagnosticResult.SUCCESS, "主界面创建")
         companionScreen = CompanionScreen(this) {
             if (companionMode && !companionPreview.active) {
-                companionPreview.enter()
+                companionPreview.enter(ToolboxPreferences.getCarHomeLayout(this))
                 rebuildShell()
             }
         }
         companionMode = usePhoneCompanion()
         if (!companionMode) MainActivity.ensureBackgroundProtection(this)
-        if (!companionPreview.active) {
-            requestedScale = ToolboxPreferences.getDisplayScalePercent(this)
-            requestedNightMode = ToolboxPreferences.getNightMode(this)
-            AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(requestedNightMode))
-        }
+        requestedScale = ToolboxPreferences.getDisplayScalePercent(this)
+        requestedNightMode = ToolboxPreferences.getNightMode(this)
+        AppCompatDelegate.setDefaultNightMode(NightModePolicy.appCompatNightMode(requestedNightMode))
         skipInitialHomeResumeRefresh = true
         rebuildShell()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                BackgroundProtectionService.runningState.collect { running ->
+                    syncOverviewBackgroundState(running)
+                }
+            }
+        }
         if (!companionMode) {
             val onboardingDecision = resolveStartupOnboardingDecision()
             if (onboardingDecision == OnboardingPolicy.LaunchDecision.SKIP_EXISTING_USER_UPGRADE) {
@@ -331,9 +341,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
-        val prevUiNight = ::uiContext.isInitialized && isUiCurrentlyNight()
+        // 手机直接使用 Activity 的资源，回调到达时配置可能已经变了。
+        val prevUiNight = shellNight
         val incomingNight = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        if (!companionMode && shellBuilt && pendingThemeTransition == null && prevUiNight != incomingNight && ::snackbarHost.isInitialized) {
+        if (shellBuilt && pendingThemeTransition == null && prevUiNight != incomingNight && ::snackbarHost.isInitialized) {
             pendingThemeTransition = captureThemeSnapshot(snackbarHost, useCircularReveal = false)
         }
         super.onConfigurationChanged(newConfig)
@@ -376,6 +387,19 @@ class MainActivity : AppCompatActivity() {
             if (toolPage == null && !showingAbout) {
                 if (skipInitialHomeResumeRefresh) {
                     skipInitialHomeResumeRefresh = false
+                    if (renderedOverviewState?.needsBackgroundSync(
+                            BackgroundProtectionService.isRunning,
+                            readBackgroundPreference()
+                        ) == true
+                    ) {
+                        ToolboxDiagnostics.event(
+                            "overview",
+                            "background_sync",
+                            DiagnosticResult.SUCCESS,
+                            "source=resume running=${BackgroundProtectionService.isRunning}"
+                        )
+                        renderHome(animate = false)
+                    }
                 } else {
                     renderHome(animate = false)
                 }
@@ -509,9 +533,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        previewScreen?.dispose()
+        previewScreen = null
         if (::companionScreen.isInitialized) companionScreen.detach()
         LocalAdbConfigDialog.dismissIfShowing()
         OnboardingDialog.dismissIfShowing()
+        cancelRailAnimation()
         cancelThemeTransition()
         pages.values.forEach { it.dispose() }
         pages.clear()
@@ -530,16 +557,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun rebuildShell(crossfade: Boolean = false) {
+        previewScreen?.dispose()
+        previewScreen = null
         if (shellBuilt && !companionMode) rememberPosition()
+        cancelRailAnimation()
+        appSection = null
+        val themeTransition = pendingThemeTransition
+        pendingThemeTransition = null
+        cancelThemeTransition()
         companionMode = usePhoneCompanion()
+        shellBuilt = true
+        shellBuildGeneration++
         if (companionMode) {
-            shellBuilt = true
-            pendingThemeTransition?.bitmap?.recycle()
-            pendingThemeTransition = null
-            cancelThemeTransition()
             drawer = null
             overview = null
+            renderedOverviewState = null
             uiContext = this
+            shellNight = isUiCurrentlyNight()
             if (companionPreview.active) {
                 companionScreen.detach()
                 val screen = CarPreviewScreen(uiContext, companionPreview) {
@@ -550,20 +584,15 @@ class MainActivity : AppCompatActivity() {
                 previewScreen = screen
                 snackbarHost = screen.createView()
             } else {
-                previewScreen = null
                 snackbarHost = companionScreen.createView(uiContext)
                 ToolboxDiagnostics.event("companion_ui", "environment", DiagnosticResult.SUCCESS, "form=PHONE")
             }
             setContentView(snackbarHost)
             updateSystemBars(window, snackbarHost)
+            if (themeTransition != null) startThemeTransition(snackbarHost, themeTransition)
             return
         }
         companionScreen.detach()
-        shellBuilt = true
-        shellBuildGeneration++
-        val themeTransition = pendingThemeTransition
-        pendingThemeTransition = null
-        cancelThemeTransition()
         ToolboxMotion.logProfileOnce(this)
         val reopenDrawer = drawer?.isDrawerVisible(GravityCompat.START) == true
         val isInitialMount = activeDestination == null
@@ -588,11 +617,12 @@ class MainActivity : AppCompatActivity() {
         windowWidthDp = widthPixels / uiDensity
         windowHeightDp = heightPixels / uiDensity
         railWidthDp = PanePolicy.railWidth(windowWidthDp, windowHeightDp)
-        updateWideLayout()
+        displayContext.windowWidthDp = windowWidthDp
         drawer = null
 
         val highDpiCar = DisplayScalePolicy.isHighDpiCar(configuration.densityDpi)
         val isNight = isUiCurrentlyNight()
+        shellNight = isNight
         val displayKey = "${configuration.densityDpi}|$referenceDpi|$requestedScale|$scalePercent|$uiDensityDpi|${windowWidthDp.roundToInt()}x${windowHeightDp.roundToInt()}|$requestedNightMode|$isNight"
         if (displayKey != lastDisplayDiagnosticKey) {
             lastDisplayDiagnosticKey = displayKey
@@ -605,7 +635,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         snackbarHost = CoordinatorLayout(uiContext).apply {
-            setBackgroundColor(uiContext.getColor(R.color.overview_surface))
+            setBackgroundColor(pageSurface())
         }
         ViewCompat.setOnApplyWindowInsetsListener(snackbarHost) { view, insets ->
             val bars = insets?.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -616,22 +646,20 @@ class MainActivity : AppCompatActivity() {
         }
         val root = LinearLayout(uiContext).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(uiContext.getColor(R.color.overview_surface))
         }
         toolbar = MaterialToolbar(uiContext).apply {
             title = "总览"
             minimumHeight = uiContext.dp(when (railWidthDp) { 100 -> 78f; 72 -> 54f; else -> 62f })
             setPadding(uiContext.dp(8f), 0, uiContext.dp(12f), 0)
-            setBackgroundColor(uiContext.colorOf(R.color.overview_surface))
-            setTitleTextColor(uiContext.colorOf(R.color.overview_ink))
+            setBackgroundColor(pageSurface())
+            setTitleTextColor(toolbarInk())
             setNavigationOnClickListener { showHome() }
             menu.add(0, NIGHT_MODE_MENU_ID, 2, nightModeAccessibilityLabel(requestedNightMode)).apply {
                 setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             }
             updateNightModeMenuItem(this)
             menu.add(0, DISPLAY_MENU_ID, 1, "界面大小").apply {
-                setIcon(R.drawable.ic_text_size)
-                icon?.mutate()?.setTintList(ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
+                icon = Glyph.TYPE.drawable(uiContext, toolbarInk())
                 setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                 contentDescription = "界面大小"
             }
@@ -650,6 +678,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        toolbarTitleView()?.let {
+            it.maxLines = 1
+            it.ellipsize = TextUtils.TruncateAt.END
+            homeTitlePx = it.textSize
+            homeTitleTypeface = it.typeface
+        }
         toolbarLogo = uiContext.navigationLogo("展开导航", ::toggleNavigation)
         root.addView(LinearLayout(uiContext).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -658,27 +692,44 @@ class MainActivity : AppCompatActivity() {
             })
             addView(toolbar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        content = FrameLayout(uiContext)
-        content.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-            if (view !== content || companionMode || view.width <= 0 || view.height <= 0) return@addOnLayoutChangeListener
-            val measuredHeight = view.height / uiDensity
-            val oldWidth = pageWidthDp
-            val oldMode = navigationMode
-            windowWidthDp = (snackbarHost.width - snackbarHost.paddingLeft - snackbarHost.paddingRight) / uiDensity
-            if (oldMode != navigationMode) updateNavigationLayout()
-            val changed = updateWideLayout(measuredHeight)
-            if (changed || kotlin.math.abs(pageWidthDp - oldWidth) > 1f) {
-                view.post {
-                    if (view !== content || companionMode || !view.isAttachedToWindow) return@post
-                    val page = toolPage ?: return@post
-                    rememberPosition()
-                    page.refreshLayout()
-                    renderTool(animate = false)
-                }
+        val pageHost = FrameLayout(uiContext)
+        content = pageHost
+        val refreshWidth = Runnable {
+            if (pageHost !== content || companionMode || !pageHost.isAttachedToWindow || railAnimator != null) return@Runnable
+            val page = toolPage ?: return@Runnable // 总览在 onMeasure 中自行适配，保留原滚动容器。
+            val id = currentToolId ?: "about"
+            val previous = savedWidths[id] ?: return@Runnable
+            if (kotlin.math.abs(pageWidthDp - previous) <= 1f) return@Runnable
+            // 同一整窗档位下，两窗格和分段栏已按净宽测量完毕，不重建控件或重启页面任务。
+            val rebind = renderedToolSize != PanePolicy.size(windowWidthDp)
+            logAction("navigation", "content_width",
+                "page=$id width=${pageWidthDp.roundToInt()} rebind=$rebind", DiagnosticResult.SUCCESS)
+            if (!rebind) {
+                savedWidths[id] = pageWidthDp
+                return@Runnable
             }
+            rememberPosition()
+            page.refreshLayout()
+            appSection = null
+            renderTool(animate = false)
+        }
+        content.addOnLayoutChangeListener { view, _, _, _, _, oldLeft, _, oldRight, _ ->
+            if (view !== content || companionMode || view.width <= 0 || view.height <= 0) return@addOnLayoutChangeListener
+            val oldMode = navigationMode
+            val usableWidth = snackbarHost.width - snackbarHost.paddingLeft - snackbarHost.paddingRight
+            windowWidthDp = usableWidth / uiDensity
+            displayContext.windowWidthDp = windowWidthDp
+            if (oldMode != navigationMode) updateNavigationLayout()
+            if (railAnimator != null || view.width == oldRight - oldLeft) return@addOnLayoutChangeListener
+            if (view.width != usableWidth - rail.layoutParams.width) return@addOnLayoutChangeListener
+            view.removeCallbacks(refreshWidth)
+            if (toolPage != null) view.post(refreshWidth)
         }
         root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        val body = LinearLayout(uiContext).apply { orientation = LinearLayout.HORIZONTAL }
+        val body = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+        }
         val destinations = RailDestination.entries
         rail = NavigationPanel(uiContext, false, railWidthDp == 72, destinations, ::toggleNavigation, ::navigateTo)
         expandedMenu = NavigationPanel(uiContext, true, railWidthDp == 72, destinations, ::closeNavigation, ::navigateTo)
@@ -690,29 +741,41 @@ class MainActivity : AppCompatActivity() {
             addView(expandedMenu, DrawerLayout.LayoutParams(uiContext.dp(width), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 gravity = GravityCompat.START
             })
-            setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED, GravityCompat.START)
+            addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+                override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
+                    body.translationX = MotionPolicy.drawerParallaxOffsetPx(
+                        drawerView.width.toFloat(), slideOffset, ToolboxMotion.isMotionEnabled(uiContext)
+                    )
+                }
+
+                override fun onDrawerOpened(drawerView: View) {
+                    logAction("navigation", "drawer", "open=true", DiagnosticResult.SUCCESS)
+                }
+
+                override fun onDrawerClosed(drawerView: View) {
+                    body.translationX = 0f
+                    logAction("navigation", "drawer", "open=false", DiagnosticResult.SUCCESS)
+                }
+            })
         }
         updateNavigationLayout()
         snackbarHost.addView(drawer, CoordinatorLayout.LayoutParams(
             CoordinatorLayout.LayoutParams.MATCH_PARENT, CoordinatorLayout.LayoutParams.MATCH_PARENT))
         setContentView(snackbarHost)
         updateSystemBars(window, snackbarHost)
-        if (themeTransition != null && ToolboxMotion.isMotionEnabled(uiContext)) {
+        if (themeTransition != null) {
             startThemeTransition(snackbarHost, themeTransition)
-        } else {
-            themeTransition?.bitmap?.recycle()
-            if (crossfade && ToolboxMotion.isMotionEnabled(uiContext)) {
-                snackbarHost.alpha = 0f
-                snackbarHost.scaleX = 0.985f
-                snackbarHost.scaleY = 0.985f
-                snackbarHost.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(MotionPolicy.DURATION_SHORT_MS)
-                    .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
-                    .start()
-            }
+        } else if (crossfade && ToolboxMotion.isMotionEnabled(uiContext)) {
+            snackbarHost.alpha = 0f
+            snackbarHost.scaleX = 0.985f
+            snackbarHost.scaleY = 0.985f
+            snackbarHost.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(MotionPolicy.DURATION_SHORT_MS)
+                .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
+                .start()
         }
 
         if (pendingSplit.waiting) {
@@ -724,6 +787,7 @@ class MainActivity : AppCompatActivity() {
             renderTool(animate = false)
         } ?: renderHome(animate = isInitialMount && !crossfade && themeTransition == null)
         if (reopenDrawer && navigationMode.usesDrawer) drawer?.openDrawer(GravityCompat.START, false)
+        OnboardingDialog.refreshIfShowing(this, uiContext, scalePercent)
     }
 
     private fun usePhoneCompanion(): Boolean {
@@ -762,25 +826,112 @@ class MainActivity : AppCompatActivity() {
         return if (index >= 0) FIRST_TOOL_DESTINATION + index else HOME_DESTINATION
     }
 
+    private fun toolbarTitleView() = (0 until toolbar.childCount).asSequence()
+        .map { toolbar.getChildAt(it) }.filterIsInstance<android.widget.TextView>().firstOrNull()
+
     private fun updateNavigationSelection() {
         val group = selectedGroup()
         rail.highlight(group)
         expandedMenu.highlight(group)
-        val ink = uiContext.getColor(R.color.overview_ink)
         val home = group == RailDestination.HOME
+        updateToolbarLogo(home)
+        val size = PanePolicy.size(windowWidthDp)
+        val ink = toolbarInk()
+        val surface = pageSurface()
+        if (activeThemeSystemBarAnimator?.isRunning != true) updateSystemBars(window, snackbarHost, surface)
+        toolbar.setBackgroundColor(surface)
+        toolbar.setTitleTextColor(ink)
+        toolbar.minimumHeight = if (home) uiContext.dp(when (railWidthDp) { 100 -> 78f; 72 -> 54f; else -> 62f })
+            else uiContext.toolPx(size.bar)
+        val start = if (home) uiContext.dp(8f) else uiContext.toolPx(size.edge - 9f)
+        val end = if (home) uiContext.dp(12f) else uiContext.toolPx(size.edge)
+        toolbar.setPadding(start, 0, end, 0)
+        toolbarTitleView()?.let {
+            it.typeface = if (home) homeTitleTypeface else android.graphics.Typeface.DEFAULT_BOLD
+            if (!home) it.textSize = size.title
+            else if (homeTitlePx > 0) it.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, homeTitlePx)
+        }
+        toolbar.menu.findItem(DISPLAY_MENU_ID)?.icon = Glyph.TYPE.drawable(uiContext, ink)
+        updateNightModeMenuItem()
         toolbar.navigationIcon = if (home) null else Glyph.BACK.drawable(uiContext, ink)
         toolbar.navigationContentDescription = if (home) null else "返回总览"
+        if (!home) {
+            // 返回只响应按钮自身的 48dp，向右扩大会截获标题首字的点击。
+            val back = (0 until toolbar.childCount).asSequence().map { toolbar.getChildAt(it) }
+                .filterIsInstance<android.widget.ImageButton>().firstOrNull { it.drawable === toolbar.navigationIcon }
+            val width = uiContext.toolPx(48f)
+            if (back != null && back.layoutParams.width != width) {
+                back.layoutParams = back.layoutParams.apply { this.width = width }
+            }
+        }
     }
 
-    private fun updateNavigationLayout() {
+    private fun updateToolbarLogo(home: Boolean) {
+        toolbarLogo.visibility = if (navigationMode.showsToolbarLogo(home)) View.VISIBLE else View.GONE
+    }
+
+    private fun cancelRailAnimation() {
+        railAnimator?.removeAllListeners()
+        railAnimator?.cancel()
+        railAnimator = null
+    }
+
+    private fun updateNavigationLayout(animate: Boolean = false) {
+        cancelRailAnimation()
         val mode = navigationMode
         val width = mode.railWidth(railWidthDp)
-        toolbarLogo.visibility = if (mode == NavigationMode.LOGO) View.VISIBLE else View.GONE
+        updateToolbarLogo(selectedGroup() == RailDestination.HOME)
         rail.visibility = if (mode == NavigationMode.LOGO) View.GONE else View.VISIBLE
-        rail.layoutParams = rail.layoutParams.apply { this.width = uiContext.dp(width.toFloat()) }
-        rail.updateMode(mode, width)
         expandedMenu.updateMode(mode, width)
+        val lock = if (mode.usesDrawer) DrawerLayout.LOCK_MODE_UNLOCKED else DrawerLayout.LOCK_MODE_LOCKED_CLOSED
+        drawer?.setDrawerLockMode(lock, GravityCompat.START)
         if (!mode.usesDrawer) drawer?.closeDrawer(GravityCompat.START, false)
+
+        val fromWidth = rail.layoutParams.width
+        val toWidth = uiContext.toolPx(width.toFloat())
+        fun settle() {
+            // 分栏临界点可能重建滚动容器。在释放宽度前记录，布局后只恢复同一页。
+            val page = toolPage?.view ?: overview
+            if (animate && page != null && page.isLaidOut) {
+                val before = content.width
+                val position = PagePosition().apply { remember(page) }
+                content.doOnNextLayout { host ->
+                    if (host === content && !companionMode && railAnimator == null &&
+                        host.width != before && page === (toolPage?.view ?: overview)) position.restore(page)
+                }
+            }
+            rail.layoutParams = rail.layoutParams.apply { this.width = toWidth }
+            rail.updateMode(mode, width)
+            if (content.layoutParams.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+                content.layoutParams = content.layoutParams.apply { this.width = ViewGroup.LayoutParams.MATCH_PARENT }
+            }
+        }
+        if (!animate || !content.isLaidOut || !rail.isAttachedToWindow || !ToolboxMotion.isMotionEnabled(uiContext)) {
+            settle()
+            return
+        }
+
+        // 动画只移动侧栏和正文原点。固定正文测量宽度，避免总览逐帧重建和双栏反复重排。
+        content.layoutParams = content.layoutParams.apply { this.width = content.width }
+        val fromLabel = rail.labelProgress
+        val toLabel = if (mode == NavigationMode.COLLAPSED) 0f else 1f
+        railAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260L
+            interpolator = ToolboxMotion.EMPHASIZED_DECELERATE
+            addUpdateListener {
+                val fraction = it.animatedFraction
+                val pixels = (fromWidth + (toWidth - fromWidth) * fraction).roundToInt()
+                if (rail.layoutParams.width != pixels) rail.layoutParams = rail.layoutParams.apply { this.width = pixels }
+                rail.applyLabelProgress(fromLabel + (toLabel - fromLabel) * fraction)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    railAnimator = null
+                    settle()
+                }
+            })
+        }
+        railAnimator?.start()
     }
 
     private fun closeNavigation() {
@@ -792,36 +943,16 @@ class MainActivity : AppCompatActivity() {
             drawer?.openDrawer(GravityCompat.START, ToolboxMotion.isMotionEnabled(uiContext))
             return
         }
-        rememberPosition()
         sidebarExpanded = !sidebarExpanded
-        (rail.parent as? ViewGroup)?.beginSmoothLayoutChange()
-        updateNavigationLayout()
-        val changed = updateWideLayout(content.height / uiContext.resources.displayMetrics.density)
-        ToolboxDiagnostics.event("navigation", "rail", DiagnosticResult.SUCCESS, "visible=$sidebarExpanded mode=$paneMode")
-        if (toolPage == null) renderHome(animate = false)
-        else if (changed) {
-            toolPage?.refreshLayout()
-            renderTool(animate = false)
-        } else updateNavigationSelection()
-    }
-
-    private fun updateWideLayout(contentHeight: Float = windowHeightDp - when (railWidthDp) {
-        100 -> 78f
-        72 -> 54f
-        else -> 62f
-    }): Boolean {
-        val old = paneMode
-        val font = uiContext.resources.configuration.fontScale
-        wideLayout = PanePolicy.overviewColumns(pageWidthDp, contentHeight, font)
-        val paneHeight = contentHeight - 52f
-        (uiContext as ToolDisplayContext).paneHeightDp = paneHeight
-        paneMode = PanePolicy.toolMode(pageWidthDp, paneHeight, font)
-        return old != paneMode
+        updateNavigationLayout(animate = true)
+        ToolboxDiagnostics.event("navigation", "rail", DiagnosticResult.SUCCESS,
+            "expanded=$sidebarExpanded width=${navigationMode.railWidth(railWidthDp)}")
     }
 
     private fun showDisplaySize() {
-        val columns = DisplayScalePolicy.scaleDialogColumns(windowWidthDp)
-        logAction("display", "dialog", "打开界面大小调节；请求=$requestedScale，生效=${scalePercent}%，列数=$columns")
+        val fontScale = uiContext.resources.configuration.fontScale
+        val columns = DisplayScalePolicy.scaleDialogColumns(windowWidthDp, fontScale)
+        logAction("display", "dialog", "打开界面大小调节；请求=$requestedScale，生效=${scalePercent}%，列数=$columns，字号倍率=$fontScale")
         val options = listOf(
             0 to "自动（当前 ${scalePercent}%）",
             100 to "100%",
@@ -833,9 +964,11 @@ class MainActivity : AppCompatActivity() {
         var dialogRef: AlertDialog? = null
         val container = LinearLayout(uiContext).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(uiContext.dp(24f), uiContext.dp(8f), uiContext.dp(24f), uiContext.dp(4f))
+            setPadding(uiContext.dp(18f), uiContext.dp(8f), uiContext.dp(18f), uiContext.dp(4f))
         }
-        options.chunked(columns).forEachIndexed { rowIndex, rowItems ->
+        val rows = listOf(options.take(1)) + options.drop(1).chunked(columns)
+        rows.forEachIndexed { rowIndex, rowItems ->
+            val rowColumns = if (rowIndex == 0) 1 else columns
             val row = LinearLayout(uiContext).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
@@ -846,24 +979,17 @@ class MainActivity : AppCompatActivity() {
                     gravity = Gravity.CENTER_VERTICAL
                     minimumHeight = uiContext.dp(48f)
                     setPadding(uiContext.dp(14f), uiContext.dp(10f), uiContext.dp(14f), uiContext.dp(10f))
-                    val titleView = uiContext.text(
-                        label,
-                        TextStyles.BodyLarge,
-                        if (selected) TextTone.PRIMARY else TextTone.PRIMARY
-                    ).apply {
-                        setTextColor(
-                            uiContext.colorOf(
-                                if (selected) R.color.deepal_on_secondary_container else R.color.deepal_on_surface
-                            )
-                        )
+                    val ink = uiContext.colorOf(if (selected) R.color.home_m3e_on_primary else R.color.tool_ink)
+                    val titleView = uiContext.text(label, TextStyles.BodyLarge, TextTone.PRIMARY).apply {
+                        setTextColor(ink)
                         typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                        maxLines = 1
+                        maxLines = if (value == 0) 2 else 1
+                        ellipsize = TextUtils.TruncateAt.END
                     }
                     addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                     if (selected) {
                         val checkIcon = ImageView(uiContext).apply {
-                            setImageResource(R.drawable.ic_check)
-                            imageTintList = ContextCompat.getColorStateList(uiContext, R.color.deepal_on_secondary_container)
+                            setImageDrawable(Glyph.OK.drawable(uiContext, ink, 18))
                         }
                         addView(
                             checkIcon,
@@ -876,16 +1002,13 @@ class MainActivity : AppCompatActivity() {
                 val tile = MaterialCardView(uiContext).apply {
                     cardElevation = 0f
                     maxCardElevation = 0f
-                    radius = uiContext.dp(14f).toFloat()
-                    rippleColor = ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_primary)).withAlpha(28)
-                    if (selected) {
-                        strokeWidth = 0
-                        setCardBackgroundColor(uiContext.colorOf(R.color.deepal_secondary_container))
-                    } else {
-                        strokeWidth = uiContext.dp(1f)
-                        strokeColor = uiContext.colorOf(R.color.deepal_outline_variant)
-                        setCardBackgroundColor(uiContext.colorOf(R.color.deepal_surface_container_lowest))
-                    }
+                    radius = uiContext.toolPx(16f).toFloat()
+                    rippleColor = ColorStateList.valueOf(uiContext.colorOf(R.color.tool_primary)).withAlpha(28)
+                    isSelected = selected
+                    strokeWidth = 0
+                    setCardBackgroundColor(
+                        uiContext.colorOf(if (selected) R.color.home_m3e_primary else R.color.tool_dialog_card)
+                    )
                     isClickable = true
                     isFocusable = true
                     contentDescription = if (selected) "$label，已选中" else label
@@ -905,12 +1028,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 val params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (colIndex < columns - 1) marginEnd = uiContext.dp(10f)
+                    if (colIndex < rowColumns - 1) marginEnd = uiContext.dp(10f)
                 }
                 row.addView(tile, params)
             }
-            if (rowItems.size < columns) {
-                row.addView(View(uiContext), LinearLayout.LayoutParams(0, 1, (columns - rowItems.size).toFloat()))
+            if (rowItems.size < rowColumns) {
+                row.addView(View(uiContext), LinearLayout.LayoutParams(0, 1, (rowColumns - rowItems.size).toFloat()))
             }
             container.addView(
                 row,
@@ -919,7 +1042,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
         }
-        val scroll = android.widget.ScrollView(uiContext).apply {
+        val scroll = ConditionalScrollView(uiContext).apply {
             addView(container, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         }
         val dialog = MaterialAlertDialogBuilder(uiContext)
@@ -943,6 +1066,15 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         }
         window.setLayout(targetWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
+        // 彻底禁用 M3 弹窗底色的 tonal elevation overlay，防止夜间泛白变暗洞或日间发蓝。
+        val decorBg = window.decorView.background
+        val shape = (decorBg as? android.graphics.drawable.InsetDrawable)?.drawable
+            as? com.google.android.material.shape.MaterialShapeDrawable
+            ?: decorBg as? com.google.android.material.shape.MaterialShapeDrawable
+        shape?.apply {
+            elevation = 0f
+            fillColor = ColorStateList.valueOf(uiContext.colorOf(R.color.tool_dialog_surface))
+        }
         updateSystemBars(window, window.decorView)
     }
 
@@ -954,10 +1086,14 @@ class MainActivity : AppCompatActivity() {
         (uiContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    private fun nightModeIconRes(mode: Int): Int = when (NightModePolicy.normalize(mode)) {
-        NightModePolicy.MODE_LIGHT -> R.drawable.ic_theme_light
-        NightModePolicy.MODE_DARK -> R.drawable.ic_theme_dark
-        else -> R.drawable.ic_theme_auto
+    private fun toolbarInk() = uiContext.colorOf(
+        if (selectedGroup() == RailDestination.HOME) R.color.home_m3e_on_surface else R.color.tool_ink
+    )
+
+    private fun nightModeGlyph(mode: Int) = when (NightModePolicy.normalize(mode)) {
+        NightModePolicy.MODE_LIGHT -> Glyph.THEME_LIGHT
+        NightModePolicy.MODE_DARK -> Glyph.THEME_DARK
+        else -> Glyph.THEME_AUTO
     }
 
     private fun nightModeAccessibilityLabel(mode: Int): String =
@@ -967,9 +1103,7 @@ class MainActivity : AppCompatActivity() {
         val item = targetToolbar.menu.findItem(NIGHT_MODE_MENU_ID) ?: return
         val label = nightModeAccessibilityLabel(requestedNightMode)
         item.title = label
-        val iconDrawable = ContextCompat.getDrawable(uiContext, nightModeIconRes(requestedNightMode))?.mutate()
-        iconDrawable?.setTintList(ColorStateList.valueOf(uiContext.colorOf(R.color.deepal_on_surface)))
-        item.icon = iconDrawable
+        item.icon = nightModeGlyph(requestedNightMode).drawable(uiContext, toolbarInk())
         item.contentDescription = label
     }
 
@@ -1028,23 +1162,18 @@ class MainActivity : AppCompatActivity() {
             bitmap = bitmap,
             revealCenterX = centerX,
             revealCenterY = centerY,
-            previousBarColor = if (DisplayScalePolicy.isHighDpiCar(resources.configuration.densityDpi)) {
-                uiContext.colorOf(R.color.deepal_surface)
-            } else {
-                window.statusBarColor
-            },
-            previousLightBars = !isUiCurrentlyNight(),
+            previousBarColor = (host.background as? android.graphics.drawable.ColorDrawable)?.color ?: pageSurface(),
+            previousLightBars = !shellNight,
             useCircularReveal = useCircularReveal
         )
     }
 
-    private fun startSystemBarTransition(newHost: View, transition: ThemeTransitionSnapshot) {
+    private fun startSystemBarTransition(newHost: View, transition: ThemeTransitionSnapshot, circular: Boolean) {
         if (DisplayScalePolicy.isHighDpiCar(resources.configuration.densityDpi)) return
-        val targetBarColor = uiContext.colorOf(R.color.deepal_surface)
+        val targetBarColor = pageSurface()
         val targetIsNight = isUiCurrentlyNight()
         if (transition.previousBarColor == targetBarColor && transition.previousLightBars == !targetIsNight) return
-        window.statusBarColor = transition.previousBarColor
-        window.navigationBarColor = transition.previousBarColor
+        applyBarSurface(window, newHost, transition.previousBarColor)
         WindowCompat.getInsetsController(window, newHost)?.let { controller ->
             controller.isAppearanceLightStatusBars = transition.previousLightBars
             controller.isAppearanceLightNavigationBars = transition.previousLightBars
@@ -1052,8 +1181,8 @@ class MainActivity : AppCompatActivity() {
         var barsAppearanceSwitched = false
         val evaluator = ArgbEvaluator()
         activeThemeSystemBarAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = MotionPolicy.DURATION_THEME_REVEAL_MS
-            interpolator = ToolboxMotion.THEME_REVEAL
+            duration = if (circular) MotionPolicy.DURATION_THEME_REVEAL_MS else MotionPolicy.DURATION_MEDIUM_MS
+            interpolator = if (circular) ToolboxMotion.THEME_REVEAL else ToolboxMotion.EMPHASIZED_DECELERATE
             addUpdateListener { anim ->
                 if (isFinishing || isDestroyed) {
                     anim.cancel()
@@ -1061,8 +1190,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val fraction = anim.animatedValue as Float
                 val color = evaluator.evaluate(fraction, transition.previousBarColor, targetBarColor) as Int
-                window.statusBarColor = color
-                window.navigationBarColor = color
+                applyBarSurface(window, newHost, color)
                 if (!barsAppearanceSwitched && fraction >= 0.45f) {
                     barsAppearanceSwitched = true
                     WindowCompat.getInsetsController(window, newHost)?.let { controller ->
@@ -1077,7 +1205,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startThemeTransition(newHost: CoordinatorLayout, transition: ThemeTransitionSnapshot) {
         val contentRoot = findViewById<ViewGroup>(android.R.id.content)
-        if (contentRoot == null) {
+        if (contentRoot == null || !ToolboxMotion.isMotionEnabled(uiContext)) {
             transition.bitmap.recycle()
             return
         }
@@ -1089,19 +1217,10 @@ class MainActivity : AppCompatActivity() {
         activeThemeSnapshotView = snapshotView
         activeThemeSnapshotBitmap = transition.bitmap
 
-        if (!transition.useCircularReveal) {
-            contentRoot.addView(
-                snapshotView,
-                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            )
-            startSystemBarTransition(newHost, transition)
-            startSnapshotCrossfade(snapshotView)
-            return
-        }
-
+        val circular = !companionMode && transition.useCircularReveal
         contentRoot.addView(
             snapshotView,
-            0,
+            if (circular) 0 else contentRoot.childCount,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
         val preDrawListener = object : ViewTreeObserver.OnPreDrawListener {
@@ -1111,7 +1230,8 @@ class MainActivity : AppCompatActivity() {
                     activeThemePreDrawHost = null
                 }
                 newHost.viewTreeObserver.removeOnPreDrawListener(this)
-                if (isFinishing || isDestroyed || activeThemeSnapshotView !== snapshotView || !newHost.isAttachedToWindow) {
+                if (activeThemeSnapshotView !== snapshotView) return true
+                if (isFinishing || isDestroyed || !newHost.isAttachedToWindow) {
                     cleanupThemeTransition()
                     return true
                 }
@@ -1121,8 +1241,12 @@ class MainActivity : AppCompatActivity() {
                     cleanupThemeTransition()
                     return true
                 }
+                if (!circular) {
+                    startSystemBarTransition(newHost, transition, circular = false)
+                    startSnapshotCrossfade(snapshotView)
+                    return true
+                }
                 animateToolbarThemeButtonEntrance()
-                startSystemBarTransition(newHost, transition)
                 val cx = transition.revealCenterX.coerceIn(0f, width.toFloat())
                 val cy = transition.revealCenterY.coerceIn(0f, height.toFloat())
                 val startRadius = uiContext.dp(18f).toFloat()
@@ -1162,6 +1286,7 @@ class MainActivity : AppCompatActivity() {
                     activeThemeRevealAnimator = reveal
                     reveal.start()
                 }.isSuccess
+                startSystemBarTransition(newHost, transition, circular = revealStarted)
                 if (!revealStarted) {
                     (snapshotView.parent as? ViewGroup)?.removeView(snapshotView)
                     contentRoot.addView(
@@ -1289,10 +1414,28 @@ class MainActivity : AppCompatActivity() {
         val useCircularReveal: Boolean
     )
 
-    private fun updateSystemBars(window: Window, view: View) {
+    private fun pageSurface() = uiContext.colorOf(
+        if (!companionMode && selectedGroup() == RailDestination.HOME) R.color.home_m3e_surface else R.color.tool_surface
+    )
+
+    @Suppress("DEPRECATION")
+    private fun applyBarSurface(window: Window, host: View, surface: Int) {
+        // Android 15 起主窗口延伸到系统栏下方，实际显示的是根布局的底色。
+        if (window === this.window) host.setBackgroundColor(surface)
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = surface
+            window.navigationBarColor = surface
+        }
+    }
+
+    private fun updateSystemBars(window: Window, view: View, surface: Int = pageSurface()) {
+        if (window === this.window) {
+            activeThemeSystemBarAnimator?.cancel()
+            activeThemeSystemBarAnimator = null
+        }
         val isNight = isUiCurrentlyNight()
-        window.statusBarColor = uiContext.colorOf(R.color.deepal_surface)
-        window.navigationBarColor = uiContext.colorOf(R.color.deepal_surface)
+        applyBarSurface(window, view, surface)
+        if (Build.VERSION.SDK_INT >= 35 && window === this.window) window.isNavigationBarContrastEnforced = false
         val controller = WindowCompat.getInsetsController(window, view) ?: return
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.isAppearanceLightStatusBars = !isNight
@@ -1338,25 +1481,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHome(animate: Boolean = true) {
+        appSection = null
         overview?.let(homePosition::remember)
         if (animate) toolbar.setTitleAnimated("总览") else toolbar.title = "总览"
         updateNavigationSelection()
         val quick = if (isPhoneQuickInstallEligible()) {
             val quickCard = uiContext.cardColumn().apply {
-                val padding = uiContext.dp(20f)
+                val padding = uiContext.toolPx(20f)
                 setPadding(padding, padding, padding, padding)
+                background = uiContext.face(uiContext.colorOf(R.color.home_m3e_primary_container), 24f)
             }
-            uiContext.addCardHeader(quickCard, "一键安装到深蓝 L06 车机",
-                uiContext.statusBadge("手机快捷安装", BadgeTone.ACTIVE), titleAppearance = TextStyles.TitleMedium)
-            uiContext.addCardInset(quickCard, uiContext.text(
+            val ink = uiContext.colorOf(R.color.home_m3e_on_primary_container)
+            quickCard.addView(LinearLayout(uiContext).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(uiContext.caption("一键安装到深蓝 L06 车机", 18f, ink, true),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = uiContext.toolPx(12f)
+                    })
+                addView(uiContext.statusBadge("手机快捷安装", BadgeTone.ACTIVE))
+            })
+            uiContext.addCardInset(quickCard, uiContext.caption(
                 "车机连同一 Wi-Fi 或手机热点，离线推送当前版本（v${BuildConfig.VERSION_NAME}）并在车机自动打开。",
-                TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
-            uiContext.addCardInset(quickCard, uiContext.button("一键安装到车机", style = ButtonStyle.FILLED) {
+                14f, ink))
+            uiContext.addCardInset(quickCard, uiContext.toolButton("一键安装到车机", Glyph.INSTALL, ButtonStyle.FILLED) {
                 openQuickInstallToCar(QuickInstallSource.HOME_CARD)
             })
-            uiContext.card(quickCard, CardStyle.TONAL)
+            quickCard
         } else null
-        val home = OverviewView(uiContext, readOverview(this, backendSample), quick, { showAbout("home") }) { id, tab ->
+        val state = readOverview(this, backendSample)
+        val homeLayout = ToolboxPreferences.getCarHomeLayout(this)
+        renderedOverviewState = state
+        val home = OverviewView(uiContext, state, homeLayout, quick, { showAbout("home") }) { id, tab ->
             openTool(TOOLS.first { it.id == id }, tab, "home")
         }
         overview = home
@@ -1364,9 +1519,27 @@ class MainActivity : AppCompatActivity() {
         homePosition.restore(home)
     }
 
+    private fun readBackgroundPreference(): Boolean? =
+        runCatching { ToolboxPreferences.background(this).getBoolean("enabled", false) }.getOrNull()
+
+    private fun syncOverviewBackgroundState(running: Boolean) {
+        if (companionMode || !shellBuilt || toolPage != null || showingAbout || overview == null) return
+        val rendered = renderedOverviewState ?: return
+        val backgroundEnabled = readBackgroundPreference()
+        if (!rendered.needsBackgroundSync(running, backgroundEnabled)) return
+        ToolboxDiagnostics.event(
+            "overview",
+            "background_sync",
+            DiagnosticResult.SUCCESS,
+            "running=$running background=$backgroundEnabled"
+        )
+        renderHome(animate = false)
+    }
+
     private fun activate(id: String, title: String, next: ToolPage) {
         rememberPosition()
         overview = null
+        renderedOverviewState = null
         val previous = pages.put(id, next)
         if (previous != null && previous !== next) {
             positions.remove(id)
@@ -1427,6 +1600,11 @@ class MainActivity : AppCompatActivity() {
         if (renderTool(animate = true)) ToolboxDiagnostics.event("navigation", "open", DiagnosticResult.SUCCESS, detail)
     }
 
+    private class AppSection(val tabs: SectionTabBar) {
+        val pages = FrameLayout(tabs.context)
+        val view = tabs.context.withTabs(tabs, pages)
+    }
+
     private fun renderTool(animate: Boolean = true): Boolean {
         mainPageRenderBlockReason(requireToolbar = true)?.let { reason ->
             logMainPageRenderRejected("render_tool", reason)
@@ -1439,18 +1617,39 @@ class MainActivity : AppCompatActivity() {
         }
         val id = currentToolId ?: "about"
         savedWidths[id] = pageWidthDp
+        renderedToolSize = PanePolicy.size(windowWidthDp)
         val group = RailDestination.APPS.tools
-        val body = if (id in group) {
+        val section = appSection
+        val destination = selectedDestination()
+        if (id !in group) {
+            appSection = null
+            if (!setPage(page, destination, animate)) return false
+        } else if (section != null) {
+            if (!setPage(page, destination, animate, section.pages)) return false
+            section.tabs.select(group.indexOf(id))
+        } else {
             val choices = group.map { key -> TOOLS.first { it.id == key } }
-            val tabs = uiContext.sectionTabs(choices.map { it.title }, group.indexOf(id), pageWidthDp) { openTool(choices[it]) }
-            uiContext.withTabs(tabs, page)
-        } else page
-        if (!setPage(body, selectedDestination(), animate)) return false
+            val labels = choices.map { when (it.id) {
+                "auto-scale" -> "自动缩放"
+                "force-landscape" -> "强制横屏"
+                else -> it.title
+            } }
+            val tabs = SectionTabBar(uiContext, labels, group.indexOf(id), pageWidthDp, choices.map { it.title }) {
+                openTool(choices[it])
+            }
+            val next = AppSection(tabs)
+            next.pages.transitionPage(page, PageDirection.NONE, animate = false)
+            if (!setPage(next.view, destination, animate)) return false
+            appSection = next
+        }
         positions[id]?.restore(page)
         if (animate) toolbar.setTitleAnimated(toolTitle) else toolbar.title = toolTitle
         updateNavigationSelection()
         return true
     }
+
+    /** 普通切页复用安装页已有选择，不触发制作、交接或安装。 */
+    internal fun openInstallPage() = openTool(TOOLS.first { it.id == "adb-install" }, source = "split_link")
 
     fun openInstallFromSplit(uri: Uri, name: String): Result<Unit> {
         if (companionMode && currentToolId == "split-apk" && toolPage?.isBusy == true) {
@@ -1766,18 +1965,19 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun setPage(page: View, destination: Int, animate: Boolean = true): Boolean {
+    private fun setPage(
+        page: View, destination: Int, animate: Boolean = true, host: FrameLayout? = null
+    ): Boolean {
         mainPageRenderBlockReason(requireToolbar = false)?.let { reason ->
             logMainPageRenderRejected("set_page", reason)
             return false
         }
         val direction = MotionPolicy.resolvePageDirection(activeDestination, destination, HOME_DESTINATION)
         activeDestination = destination
-        content.transitionPage(page, direction, animate)
+        (host ?: content).transitionPage(page, direction, animate)
         if (animate) {
             val startDelay = if (direction == PageDirection.NONE) 16L else 28L
-            val liftDp = if (destination == HOME_DESTINATION) 10f else 8f
-            page.staggerRevealPageContent(startDelayMs = startDelay, liftDp = liftDp)
+            page.staggerRevealPageContent(startDelayMs = startDelay)
         }
         return true
     }
@@ -1796,18 +1996,14 @@ class MainActivity : AppCompatActivity() {
     fun showMessage(message: String) {
         if (isFinishing || isDestroyed) return
         if (::snackbarHost.isInitialized) {
-            val bar = Snackbar.make(uiContext, snackbarHost, message, Snackbar.LENGTH_SHORT)
-                .setAnimationMode(Snackbar.ANIMATION_MODE_SLIDE)
-            if (companionMode && !companionPreview.active) {
-                companionScreen.snackbarAnchor()?.let(bar::setAnchorView)
-            }
+            val anchor = if (companionMode && !companionPreview.active) companionScreen.snackbarAnchor() else null
+            val bar = showStyledSnackbar(snackbarHost, message, anchor)
             activeSnackbar = bar
             bar.addCallback(object : Snackbar.Callback() {
                 override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
                     if (activeSnackbar === transientBottomBar) activeSnackbar = null
                 }
             })
-            bar.show()
         } else {
             ToolboxDiagnostics.event("display", "message_fallback", DiagnosticResult.FAILURE, "壳层未就绪，回退系统提示")
             Toast.makeText(this, message, Toast.LENGTH_SHORT).show()

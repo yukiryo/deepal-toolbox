@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Deepal" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/deepal_primary</item>
-        <item name="colorOnPrimary">@color/deepal_on_primary</item>
-        <item name="colorPrimaryContainer">@color/deepal_primary_container</item>
-        <item name="colorOnPrimaryContainer">@color/deepal_on_primary_container</item>
+        <item name="colorPrimary">@color/tool_primary</item>
+        <item name="colorOnPrimary">@color/tool_on_primary</item>
+        <item name="colorPrimaryContainer">@color/tool_container</item>
+        <item name="colorOnPrimaryContainer">@color/tool_on_container</item>
         <item name="colorSecondary">@color/deepal_secondary</item>
         <item name="colorOnSecondary">@color/deepal_on_secondary</item>
         <item name="colorSecondaryContainer">@color/deepal_secondary_container</item>
@@ -13,27 +13,27 @@
         <item name="colorOnTertiary">@color/deepal_on_tertiary</item>
         <item name="colorTertiaryContainer">@color/deepal_tertiary_container</item>
         <item name="colorOnTertiaryContainer">@color/deepal_on_tertiary_container</item>
-        <item name="colorSurface">@color/deepal_surface</item>
-        <item name="colorOnSurface">@color/deepal_on_surface</item>
+        <item name="colorSurface">@color/tool_surface</item>
+        <item name="colorOnSurface">@color/tool_ink</item>
         <item name="colorSurfaceVariant">@color/deepal_surface_variant</item>
-        <item name="colorOnSurfaceVariant">@color/deepal_on_surface_variant</item>
-        <item name="colorSurfaceContainerLowest">@color/deepal_surface_container_lowest</item>
-        <item name="colorSurfaceContainerLow">@color/deepal_surface_container_low</item>
-        <item name="colorSurfaceContainer">@color/deepal_surface_container</item>
-        <item name="colorSurfaceContainerHigh">@color/deepal_surface_container_high</item>
+        <item name="colorOnSurfaceVariant">@color/tool_muted</item>
+        <item name="colorSurfaceContainerLowest">@color/tool_lowest</item>
+        <item name="colorSurfaceContainerLow">@color/tool_low</item>
+        <item name="colorSurfaceContainer">@color/tool_panel</item>
+        <item name="colorSurfaceContainerHigh">@color/tool_high</item>
         <item name="colorSurfaceContainerHighest">@color/deepal_surface_container_highest</item>
-        <item name="colorOutline">@color/deepal_outline</item>
-        <item name="colorOutlineVariant">@color/deepal_outline_variant</item>
+        <item name="colorOutline">@color/tool_control_outline</item>
+        <item name="colorOutlineVariant">@color/tool_outline</item>
         <item name="colorError">@color/deepal_error</item>
         <item name="colorOnError">@color/deepal_on_error</item>
         <item name="colorErrorContainer">@color/deepal_error_container</item>
         <item name="colorOnErrorContainer">@color/deepal_on_error_container</item>
         <item name="deepalTonalButtonStyle">@style/Widget.Material3.Button.TonalButton</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.Deepal.MaterialAlertDialog</item>
-        <item name="navigationViewStyle">@style/Widget.Deepal.NavigationView</item>
-        <item name="android:windowBackground">@color/deepal_surface</item>
-        <item name="android:statusBarColor">@color/deepal_surface</item>
-        <item name="android:navigationBarColor">@color/deepal_surface</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.Deepal.BottomSheetDialog</item>
+        <item name="android:windowBackground">@color/tool_surface</item>
+        <item name="android:statusBarColor">@color/tool_surface</item>
+        <item name="android:navigationBarColor">@color/tool_surface</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:fontFamily">sans-serif</item>

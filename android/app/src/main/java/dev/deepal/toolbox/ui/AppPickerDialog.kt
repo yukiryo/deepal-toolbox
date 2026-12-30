@@ -12,6 +12,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
@@ -20,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
@@ -178,11 +180,12 @@ object AppPickerDialog {
         var currentQuery = ""
         val isMulti = multiState != null
 
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(context.dp(20f), context.dp(12f), context.dp(20f), 0)
-            markMotionRoot()
+        val root = CappedDialogRoot(context, "app_picker")
+        val titleView = context.text(title, TextStyles.HeadlineSmall, TextTone.PRIMARY).apply {
+            setPadding(0, 0, 0, context.toolPx(10f))
+            ViewCompat.setAccessibilityHeading(this, true)
         }
+        root.addView(titleView)
 
         val searchLayout = TextInputLayout(context).apply {
             hint = "搜索应用名称或包名"
@@ -219,7 +222,7 @@ object AppPickerDialog {
             setTextAppearance(TextStyles.BodyMedium)
             setTextColor(ContextCompat.getColor(context, R.color.deepal_on_surface_variant))
             gravity = Gravity.CENTER
-            setPadding(0, context.dp(32f), 0, context.dp(32f))
+            minimumHeight = context.toolPx(84f)
             text = "没有匹配的应用，请尝试其他关键词"
             visibility = View.GONE
         }
@@ -234,25 +237,40 @@ object AppPickerDialog {
             isVerticalScrollBarEnabled = true
         }
 
-        val displayHeight = context.resources.displayMetrics.heightPixels
-        val density = context.resources.displayMetrics.density
-        val heightDp = if (density > 0f) displayHeight / density else 480f
-        val listParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            context.dp(computeListHeightDp(heightDp, filteredApps.size))
-        )
-        root.addView(listView, listParams)
+        root.addView(listView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.secondaryInfo = listOf(titleView, statusText)
 
         fun applyListHeight() {
-            val target = context.dp(computeListHeightDp(heightDp, filteredApps.size))
-            val params = listView.layoutParams
-            if (params != null && params.height != target) {
-                params.height = target
-                listView.layoutParams = params
+            val empty = filteredApps.isEmpty()
+            if (empty != (emptyText.visibility == View.VISIBLE)) {
+                root.beginSmoothLayoutChange(durationMs = 190L)
             }
+            listView.visibility = if (empty) View.GONE else View.VISIBLE
+            emptyText.visibility = if (empty) View.VISIBLE else View.GONE
+            root.scrollContent = if (empty) emptyText else listView
+            val metrics = context.resources.displayMetrics
+            val heightDp = if (metrics.density > 0f) metrics.heightPixels / metrics.density else 480f
+            root.scrollMaxHeightPx = if (empty) Int.MAX_VALUE
+                else context.toolPx(computeListHeightDp(heightDp, filteredApps.size))
+            root.requestLayout()
         }
+        applyListHeight()
 
         var dialogRef: AlertDialog? = null
+        val footerRow = LinearLayout(context).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, context.toolPx(8f), 0, 0)
+            addView(context.button("取消", ButtonStyle.TEXT) { dialogRef?.dismiss() })
+        }
+        val confirmButton = multiState?.let { state ->
+            context.button(confirmButtonText(state.selectedCount), ButtonStyle.FILLED) {
+                onMultiConfirmed?.invoke(state.selectedApps())
+                dialogRef?.dismiss()
+            }.also { footerRow.addView(it) }
+        }
+        root.addView(footerRow)
+        root.fixedActionRows = listOf(footerRow)
+
         val iconScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
@@ -273,9 +291,7 @@ object AppPickerDialog {
                 selectedCount = selectedCount,
                 multiSelect = isMulti
             )
-            if (multiState != null) {
-                dialogRef?.getButton(AlertDialog.BUTTON_POSITIVE)?.text = confirmButtonText(selectedCount)
-            }
+            confirmButton?.text = confirmButtonText(selectedCount)
         }
         refreshHeaderAndConfirm()
 
@@ -454,38 +470,17 @@ object AppPickerDialog {
                 filteredApps = filterApps(apps, currentQuery)
                 applyListHeight()
                 adapter.notifyDataSetChanged()
-                if (filteredApps.isEmpty()) {
-                    if (emptyText.visibility != View.VISIBLE) {
-                        root.beginSmoothLayoutChange(durationMs = 190L)
-                    }
-                    emptyText.visibility = View.VISIBLE
-                    listView.visibility = View.GONE
-                } else {
-                    if (emptyText.visibility == View.VISIBLE) {
-                        root.beginSmoothLayoutChange(durationMs = 190L)
-                    }
-                    emptyText.visibility = View.GONE
-                    listView.visibility = View.VISIBLE
-                }
                 refreshHeaderAndConfirm()
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
 
-        val builder = MaterialAlertDialogBuilder(context)
-            .setTitle(title)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setView(root)
-            .setNegativeButton("取消", null)
             .setOnDismissListener { iconScope.cancel() }
-        if (multiState != null) {
-            builder.setPositiveButton(confirmButtonText(multiState.selectedCount)) { _, _ ->
-                onMultiConfirmed?.invoke(multiState.selectedApps())
-            }
-        }
-        val dialog = builder.create()
-        if (multiState != null) {
-            dialog.setOnShowListener { refreshHeaderAndConfirm() }
-        }
+            .create()
+        @Suppress("DEPRECATION")
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         dialogRef = dialog
         return dialog
     }

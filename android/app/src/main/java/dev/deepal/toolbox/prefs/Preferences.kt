@@ -19,6 +19,7 @@ import dev.deepal.toolbox.privilege.PrivilegeMigrationEvidence
 import dev.deepal.toolbox.privilege.PrivilegeDiagnostics
 import dev.deepal.toolbox.privilege.PrivilegeSwitchJournal
 import dev.deepal.toolbox.ui.OnboardingPolicy
+import dev.deepal.toolbox.ui.home.CarHomeLayout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -44,7 +45,8 @@ data class ToolboxSettingsSnapshot(
     val autoScaleEnabled: Boolean,
     val autoScaleRules: List<AutoScaleRule>,
     val hudLyricsEnabled: Boolean,
-    val nightMode: Int = NightModePolicy.MODE_SYSTEM
+    val nightMode: Int = NightModePolicy.MODE_SYSTEM,
+    val carHomeLayout: CarHomeLayout = CarHomeLayout.DEFAULT
 )
 
 object NightModePolicy {
@@ -273,6 +275,17 @@ object ToolboxPreferences {
         display(context).edit().putInt("nightMode", normalized).apply()
     }
 
+    fun readCarHomeLayout(prefs: SharedPreferences): CarHomeLayout =
+        CarHomeLayout.parse(prefs.getString(CarHomeLayout.PREF_KEY, null))
+
+    fun getCarHomeLayout(context: Context): CarHomeLayout = runCatching {
+        readCarHomeLayout(display(context))
+    }.getOrDefault(CarHomeLayout.DEFAULT)
+
+    fun setCarHomeLayout(context: Context, layout: CarHomeLayout): Boolean = runCatching {
+        display(context).edit().putString(CarHomeLayout.PREF_KEY, layout.key).commit()
+    }.getOrDefault(false)
+
     fun readSnapshot(context: Context): ToolboxSettingsSnapshot = runCatching {
         val displayPrefs = display(context)
         val backgroundPrefs = background(context)
@@ -311,7 +324,8 @@ object ToolboxPreferences {
                 hudLyricsEnabled = hudPrefs.getBoolean("enabled", false),
                 nightMode = NightModePolicy.normalize(
                     displayPrefs.getInt("nightMode", NightModePolicy.MODE_SYSTEM)
-                )
+                ),
+                carHomeLayout = readCarHomeLayout(displayPrefs)
             )
     }.getOrElse {
         ToolboxSettingsSnapshot(
@@ -330,7 +344,8 @@ object ToolboxPreferences {
             autoScaleEnabled = false,
             autoScaleRules = emptyList(),
             hudLyricsEnabled = false,
-            nightMode = NightModePolicy.MODE_SYSTEM
+            nightMode = NightModePolicy.MODE_SYSTEM,
+            carHomeLayout = CarHomeLayout.DEFAULT
         )
     }
 

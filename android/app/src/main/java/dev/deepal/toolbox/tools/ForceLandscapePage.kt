@@ -1,15 +1,18 @@
 package dev.deepal.toolbox.tools
 
+import android.content.Context
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
-import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.Lifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.ui.*
 import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.landscape.LandscapeApp
@@ -21,38 +24,6 @@ import dev.deepal.toolbox.privilege.PrivilegeBackend
 import dev.deepal.toolbox.privilege.PrivilegeBackendState
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import dev.deepal.toolbox.ui.AppEntry
-import dev.deepal.toolbox.ui.AppPickerDialog
-import dev.deepal.toolbox.ui.BadgeTone
-import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.LocalAdbConfigDialog
-import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
-import dev.deepal.toolbox.ui.LabCoexistence
-import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addPaneCard
-import dev.deepal.toolbox.ui.addSpace
-import dev.deepal.toolbox.ui.addSupportingNotice
-import dev.deepal.toolbox.ui.addSupportingSection
-import dev.deepal.toolbox.ui.beginSmoothLayoutChange
-import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.cardColumn
-import dev.deepal.toolbox.ui.colorOf
-import dev.deepal.toolbox.ui.dividerView
-import dev.deepal.toolbox.ui.dp
-import dev.deepal.toolbox.ui.findMotionRoot
-import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.logResult
-import dev.deepal.toolbox.ui.progress
-import dev.deepal.toolbox.ui.safeError
-import dev.deepal.toolbox.ui.setTextAnimated
-import dev.deepal.toolbox.ui.setVisibilityAnimated
-import dev.deepal.toolbox.ui.statusBadge
-import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoPanePageRoot
-import dev.deepal.toolbox.ui.updateBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +33,31 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class LandscapeDisplay(
+    val status: String, val canToggle: Boolean, val canRead: Boolean, val canReset: Boolean
+)
+
+internal fun landscapeDisplay(
+    platform: Boolean, ready: Boolean, busy: Boolean, desired: Boolean, selected: Int,
+    records: Int, pending: Int, confirmed: Int
+): LandscapeDisplay {
+    val available = platform && !busy
+    val status = when {
+        !platform -> "需 Android 14 及以上"
+        busy -> "处理中…"
+        pending > 0 -> "待处理 $pending 项"
+        !desired && records > 0 -> "待还原 $records 项"
+        !desired -> "未启用"
+        selected == 0 -> "未选择应用"
+        !ready -> "等待执行方式就绪"
+        confirmed == 0 -> "待核对系统状态"
+        confirmed == selected -> "已回读 $confirmed/$selected 生效"
+        else -> "已回读 $confirmed/$selected 生效，待核对"
+    }
+    return LandscapeDisplay(status, available && (desired || (ready && selected > 0)),
+        available && ready && (selected > 0 || records > 0), available && (desired || records > 0))
+}
 
 class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private companion object {
@@ -79,7 +75,8 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private var disposed = false
     private var operationEpoch = 0L
     private var dialogGeneration = 0L
-    private var activeDialog: AlertDialog? = null
+    private var activeDialog: ThemedAppPicker? = null
+    private var loadingApps = false
 
     private var desiredEnabled = false
     private var selectedApps: List<LandscapeApp> = emptyList()
@@ -93,23 +90,22 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
     private var lastRenderSignature: String? = null
     private var lastListHintText: String? = null
     private var lastStateText: String? = null
-    private var lastAdbText: String? = null
+    private var lastDisplay: LandscapeDisplay? = null
 
     private val appRowButtons = mutableListOf<MaterialButton>()
     private lateinit var listHint: MaterialTextView
     private lateinit var appListRows: LinearLayout
     private lateinit var pendingResetRows: LinearLayout
-    private lateinit var chooseApp: MaterialButton
-    private lateinit var adbChip: MaterialTextView
-    private lateinit var adbText: MaterialTextView
+    private lateinit var chooseApp: View
+    private lateinit var chooseLabel: MaterialTextView
+    private lateinit var backendRow: ToolStatusRow
     private lateinit var probeBtn: MaterialButton
     private lateinit var configAdbBtn: MaterialButton
-    private lateinit var stateChip: MaterialTextView
     private lateinit var stateText: MaterialTextView
     private lateinit var progress: LinearProgressIndicator
-    private lateinit var toggle: MaterialButton
-    private lateinit var readbackBtn: MaterialButton
-    private lateinit var resetAllBtn: MaterialButton
+    private lateinit var toggle: ToolStateSwitch
+    private lateinit var readbackBtn: View
+    private lateinit var resetAllBtn: View
 
     private val platformSupported: Boolean
         get() = LandscapeCompatController.isPlatformSupported()
@@ -125,113 +121,66 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
 
     override fun refreshLayout() {
         if (disposed) return
-        activeDialog?.let { activity.fitDialogWindow(it) }
+        activeDialog?.refreshTheme()
         lastRenderSignature = null
         lastListHintText = null
         lastStateText = null
-        lastAdbText = null
         appRowButtons.clear()
         val context = activity.uiContext
         readLocalSnapshot()
-        // 修正版 M3 两窗格：主窗格放目标应用列表与精准状态，支持窗格固定 360dp 满高承接本机 ADB 状态、总开关与说明。
-        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
-            title = "强制锁定横屏",
-            subtitle = "通过全局所选执行方式为指定应用启用 Android 14 系统级横屏兼容，不改动系统全局方向，零后台常驻。",
+            groupedActions = true,
             focusContent = { focus -> buildAppsPane(focus) },
             supportingContent = { supporting -> buildControlPane(supporting) }
         )
         renderAll()
     }
 
-    /** 主窗格：已选应用列表、系统回读状态与待还原残留区（仅单层卡片，不套卡中卡）。 */
     private fun buildAppsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        val appsCard = context.addPaneCard(focus, "目标应用")
-        listHint = context.text("正在读取已保存的应用。", TextStyles.BodyMedium)
-        context.addCardInset(appsCard, listHint)
-
-        appListRows = context.cardColumn().apply {
-            visibility = View.GONE
-        }
-        context.addCardInset(appsCard, appListRows)
-
-        pendingResetRows = context.cardColumn().apply {
-            visibility = View.GONE
-        }
-        context.addCardInset(appsCard, pendingResetRows)
-
-        chooseApp = context.button("选择应用", style = ButtonStyle.TONAL) { openAppPicker() }
-        context.addCardInset(appsCard, chooseApp)
+        val group = context.toolGroup(focus)
+        listHint = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+        chooseLabel = context.caption("选择应用", 16f, context.colorOf(R.color.tool_ink), true)
+        chooseApp = context.addToolRow(group, chooseLabel, listHint, Glyph.APP) { openAppPicker() }
+        chooseApp.minimumHeight = context.toolPx(68f)
+        readbackBtn = context.addToolRow(group, context.caption("回读系统状态", 16f, context.colorOf(R.color.tool_ink), true),
+            glyph = Glyph.RETRY, last = true) { readSystemState() }
+        appListRows = context.toolGroup(focus)
+        (appListRows.layoutParams as LinearLayout.LayoutParams).topMargin = context.toolPx(12f)
     }
 
-    /** 支持窗格：本机 ADB 状态、横屏总开关、系统回读、全部还原与边界说明。 */
     private fun buildControlPane(supporting: LinearLayout) {
         val context = activity.uiContext
-        val backendStatus = context.addSupportingSection(supporting, "系统操作状态")
-        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
-        adbChip = context.statusBadge("检查中", BadgeTone.NEUTRAL)
-        val adbSec = context.addSupportingSection(supporting, "所选方式状态", adbChip)
-        context.addSpace(adbSec, 12)
-        adbText = context.text("正在检测所选执行方式状态。", TextStyles.BodyMedium, TextTone.SECONDARY)
-        adbSec.addView(adbText)
-        context.addSpace(adbSec, 12)
-        probeBtn = context.button("重新检测", style = ButtonStyle.TONAL) { reprobeLocalAdb() }
-        adbSec.addView(
-            probeBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(adbSec, 8)
-        configAdbBtn = context.button("配置本机 ADB", style = ButtonStyle.OUTLINED) { openLocalAdbConfig() }
-        adbSec.addView(
-            configAdbBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        backendRow = ToolStatusRow(activity, supporting, MODULE)
+        val details = backendRow.details
+        details.addView(PrivilegeBackendStatusPanel(activity, compact = true))
+        probeBtn = context.toolButton("重新检测", Glyph.RETRY, ButtonStyle.TONAL) { reprobeLocalAdb() }
+        context.addCardInset(details, probeBtn)
+        configAdbBtn = context.toolButton("配置本机 ADB", Glyph.TUNE, ButtonStyle.TONAL) { openLocalAdbConfig() }
+        context.addCardInset(details, configAdbBtn)
+        context.addCardInset(details, context.caption(
+            "仅写入所选应用的 5 项 Android 14 横屏规则。已在后台的应用需关闭后重开。执行方式恢复后会补还未完成项。",
+            14f, context.colorOf(R.color.tool_muted)))
 
-        stateChip = context.statusBadge("未启用", BadgeTone.NEUTRAL)
-        val controlSec = context.addSupportingSection(supporting, "横屏控制", stateChip)
-        context.addSpace(controlSec, 12)
-        stateText = context.text("正在读取横屏兼容状态。", TextStyles.BodyLarge, TextTone.PRIMARY).apply {
+        val controls = context.toolGroup(supporting)
+        (controls.layoutParams as LinearLayout.LayoutParams).topMargin = context.toolPx(12f)
+        toggle = ToolStateSwitch(controls, "强制锁定横屏", null, glyph = Glyph.WIDE) { toggleEnabled() }
+        resetAllBtn = context.addToolRow(controls,
+            context.caption("一键还原全部台账", 16f, context.colorOf(R.color.tool_ink), true),
+            glyph = Glyph.RETRY, last = true) { resetAll() }
+        context.addCardInset(supporting, context.toolNotice("关闭开关会停用并全部还原。"))
+        progress = context.progress(indeterminate = true).apply { visibility = if (isBusy) View.VISIBLE else View.GONE }
+        supporting.addView(progress)
+        stateText = context.caption("", 14f, context.colorOf(R.color.tool_ink)).apply {
+            background = context.face(context.colorOf(R.color.tool_panel), 22f)
+            val pad = context.toolPx(14f)
+            setPadding(pad, context.toolPx(12f), pad, context.toolPx(12f))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        controlSec.addView(stateText)
-        context.addSpace(controlSec, 10)
-        progress = context.progress(indeterminate = true).apply {
-            visibility = View.GONE
-        }
-        controlSec.addView(
-            progress,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(controlSec, 12)
-        toggle = context.button("启用强制横屏", style = ButtonStyle.FILLED) { toggleEnabled() }
-        controlSec.addView(
-            toggle,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(controlSec, 8)
-        readbackBtn = context.button("回读系统状态", style = ButtonStyle.TONAL) { readSystemState() }
-        controlSec.addView(
-            readbackBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(controlSec, 8)
-        resetAllBtn = context.button("一键还原全部台账", style = ButtonStyle.OUTLINED) { resetAll() }
-        controlSec.addView(
-            resetAllBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-
-        context.addSupportingNotice(
-            supporting,
-            "使用说明",
-            listOf(
-                "仅对所选应用逐包写入 5 项 Android 14 系统级横屏兼容覆写，不修改系统全局方向或显示设置。",
-                "写入后由系统持久化生效，无需后台常驻服务；不强杀目标应用，若已在后台运行请手动关闭后重开。",
-                "停用、移除应用或卸载后自动逐项精准还原；若所选执行方式暂未就绪，将在下次就绪后自动补还。"
-            )
-        )
+        context.addCardInset(supporting, stateText)
+        pendingResetRows = context.toolGroup(supporting)
+        (pendingResetRows.layoutParams as LinearLayout.LayoutParams).topMargin = context.toolPx(12f)
     }
 
     private fun readLocalSnapshot() {
@@ -319,7 +268,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             val refreshedTargets = buildInspectTargetsAfterLocalRead()
             if (refreshedTargets.isNotEmpty()) {
                 val rb = LandscapeCompatController.readSystemState(appContext, refreshedTargets)
-                if (rb.ok) readbacks = rb.readbacks
+                readbacks = rb.readbacks
             }
             readLocalSnapshot()
         }
@@ -357,7 +306,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 val targets = buildInspectTargetsAfterLocalRead()
                 if (targets.isNotEmpty()) {
                     val rb = LandscapeCompatController.readSystemState(activity.applicationContext, targets)
-                    if (rb.ok) readbacks = rb.readbacks
+                    readbacks = rb.readbacks
                 }
                 readLocalSnapshot()
             } else {
@@ -396,22 +345,18 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             val entries = apps.map { AppEntry(it.first, it.second) }
             val initialSelected = selectedApps.mapTo(HashSet()) { it.packageName }
             val generation = closeDialog()
-            val dialog = AppPickerDialog.createMulti(
-                context = activity.uiContext,
-                title = "选择要强制横屏的应用",
-                apps = entries,
-                initialSelectedPackages = initialSelected
-            ) { confirmed ->
-                if (disposed) return@createMulti
-                closeDialog()
-                val nextApps = confirmed.map { LandscapeApp(it.packageName, it.label) }
-                if (nextApps != selectedApps) {
-                    applySelectionChange(desiredEnabled, nextApps)
+            val dialog = ThemedAppPicker(activity, "选择要强制横屏的应用", entries, initialSelected) { confirmed ->
+                if (!disposed && generation == dialogGeneration) {
+                    closeDialog()
+                    val nextApps = confirmed.map { LandscapeApp(it.packageName, it.label) }
+                    if (nextApps != selectedApps) {
+                        applySelectionChange(desiredEnabled, nextApps)
+                    } else {
+                        renderAll()
+                    }
                 }
             }
-            // 先结束本次 picker 加载锁，再展示弹窗（由 activeDialog 互斥接管）
-            isBusy = false
-            progress.setVisibilityAnimated(false)
+            logAction(MODULE, "picker", "available=${entries.size}", DiagnosticResult.SUCCESS)
             showDialog(dialog, generation)
         }
     }
@@ -432,9 +377,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             desiredEnabled = result.enabled
             selectedApps = result.selectedApps
             ledger = result.ledger
-            if (result.readbacks.isNotEmpty()) {
-                readbacks = result.readbacks
-            }
+            readbacks = result.readbacks
             actionMessage = result.message
             if (result.ok) {
                 activity.showMessage(result.message)
@@ -463,6 +406,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 return
             }
             if (!adbReady) {
+                backendRow.revealRemedy()
                 activity.showError(PrivilegeRuntime.cachedState(activity.applicationContext).message)
                 return
             }
@@ -486,9 +430,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             desiredEnabled = result.enabled
             selectedApps = result.selectedApps
             ledger = result.ledger
-            if (result.readbacks.isNotEmpty()) {
-                readbacks = result.readbacks
-            }
+            readbacks = result.readbacks
             actionMessage = result.message
             if (result.ok) {
                 activity.showMessage(result.message)
@@ -509,8 +451,8 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             if (!adbReady) throw IllegalStateException(PrivilegeRuntime.cachedState(activity.applicationContext).message)
             val result = LandscapeCompatController.readSystemState(activity.applicationContext, targets)
             actionMessage = result.message
+            readbacks = result.readbacks
             if (result.ok) {
-                readbacks = result.readbacks
                 val appliedApps = selectedApps.count { readbacks[it.packageName]?.isFullyApplied == true }
                 val summary = if (selectedApps.isNotEmpty()) {
                     "回读完成：${appliedApps}/${selectedApps.size} 个应用已全部生效 5/5。"
@@ -532,9 +474,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             desiredEnabled = result.enabled
             selectedApps = result.selectedApps
             ledger = result.ledger
-            if (result.readbacks.isNotEmpty()) {
-                readbacks = result.readbacks
-            }
+            readbacks = result.readbacks
             actionMessage = result.message
             if (result.ok) {
                 activity.showMessage(result.message)
@@ -553,12 +493,14 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         if (isBusy || disposed || activeDialog != null) return
         operationEpoch++
         isBusy = true
+        loadingApps = stage == "picker"
         if (!silentProgress) {
             progress.setVisibilityAnimated(true)
         }
         renderAll()
         logAction(MODULE, stage, "开始：$name", DiagnosticResult.START)
         operationJob = scope.launch {
+            var showRemedy = false
             try {
                 action()
             } catch (error: Throwable) {
@@ -567,6 +509,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 } else {
                     logResult(MODULE, stage, name, Result.failure<Unit>(error))
                     val readable = readableError(error)
+                    showRemedy = stage == "readback" && !adbReady
                     actionMessage = readable
                     if (!disposed && !activity.isFinishing && !activity.isDestroyed) {
                         activity.showError(readable)
@@ -574,15 +517,18 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
                 }
             } finally {
                 if (!disposed) {
-                    isBusy = false
-                    progress.setVisibilityAnimated(false)
-                    adbStatus = withContext(Dispatchers.IO) {
+                    // 选择器已接管互斥，不能让其回调撞上后台刷新。
+                    if (activeDialog == null) adbStatus = withContext(Dispatchers.IO) {
                         runCatching { PrivilegeRuntime.state(activity.applicationContext) }.getOrDefault(adbStatus).also {
                             lastAdbProbeAtMs = android.os.SystemClock.elapsedRealtime()
                         }
                     }
+                    isBusy = false
+                    loadingApps = false
+                    progress.setVisibilityAnimated(false)
                     readLocalSnapshot()
                     renderAll()
+                    if (showRemedy) backendRow.revealRemedy()
                 }
             }
         }
@@ -593,9 +539,9 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         val context = activity.uiContext
 
         val nextListHint = when {
-            selectedApps.isEmpty() -> "还没有添加应用。请点击下方「选择应用」勾选需要在车机强制横屏的应用。"
-            desiredEnabled -> "已选 ${selectedApps.size} 个应用（开关已开启）。增删应用会即时写入/还原；若目标已在后台，请手动关闭后重开。"
-            else -> "已保存 ${selectedApps.size} 个应用（当前未启用）。点击右侧「启用强制横屏」下发系统级规则。"
+            selectedApps.isEmpty() -> "尚未选择 · 可多选"
+            desiredEnabled -> "已选 ${selectedApps.size} 个 · 增删会即时写入或还原"
+            else -> "已选 ${selectedApps.size} 个 · 尚未启用"
         }
         if (nextListHint != lastListHintText) {
             lastListHintText = nextListHint
@@ -608,202 +554,177 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
             lastRenderSignature = signature
             renderAppRows(context)
             renderPendingResetRows(context, pendingEntries)
-        } else {
-            val enabledAction = !isBusy && activeDialog == null
-            appRowButtons.forEach { it.isEnabled = enabledAction }
         }
 
         val selectedState = PrivilegeRuntime.cachedState(activity.applicationContext)
-        val nextAdbText = when {
-            !platformSupported -> "此功能依赖 Android 14 及以上的系统兼容规则 API，当前系统不支持。"
-            !receivedState -> "正在检测${selectedState.backend.label}服务状态。"
-            !selectedState.ready -> selectedState.message
-            else -> "${selectedState.backend.label}已就绪，可执行系统级横屏写入与精准还原。"
+        val pendingCount = ledger.count { entry ->
+            !desiredEnabled || selectedApps.none { it.packageName == entry.packageName } ||
+                entry.status != LandscapeSyncPolicy.LedgerStatus.APPLIED
         }
-        if (nextAdbText != lastAdbText) {
-            lastAdbText = nextAdbText
-            adbText.setTextAnimated(nextAdbText)
+        val canInteract = !isBusy && activeDialog == null
+        val ready = receivedState && selectedState.ready
+        val confirmed = selectedApps.count { readbacks[it.packageName]?.isFullyApplied == true }
+        val display = landscapeDisplay(platformSupported, ready, isBusy, desiredEnabled,
+            selectedApps.size, ledger.size, pendingCount, confirmed)
+        if (lastDisplay != display) {
+            lastDisplay = display
+            logAction(MODULE, "controls", "ready=$ready desired=$desiredEnabled busy=$isBusy " +
+                "selected=${selectedApps.size} confirmed=$confirmed pending=$pendingCount", DiagnosticResult.SUCCESS)
         }
-        when {
-            !receivedState -> adbChip.updateBadge("检查中", BadgeTone.NEUTRAL)
-            !platformSupported -> adbChip.updateBadge("不支持", BadgeTone.ERROR)
-            !selectedState.ready -> adbChip.updateBadge("未就绪", BadgeTone.WARNING)
-            else -> adbChip.updateBadge("已就绪", BadgeTone.SUCCESS)
+        val availability = when {
+            !receivedState -> "检测中"
+            ready -> "已就绪"
+            else -> "未就绪"
         }
-
-        val pendingCount = ledger.count {
-            it.status == LandscapeSyncPolicy.LedgerStatus.PENDING_RESET ||
-                it.status == LandscapeSyncPolicy.LedgerStatus.PARTIAL
-        }
-        val legacyGlobalHint = desiredEnabled && selectedApps.isEmpty() && ledger.isEmpty()
-        val baseState = when {
-            !platformSupported -> "当前系统低于 Android 14，无法下发系统级横屏覆写。"
-            legacyGlobalHint -> "已升级为按应用系统级横屏；不再使用全局悬浮窗。请选择目标应用后启用。"
-            desiredEnabled && selectedApps.isNotEmpty() -> {
-                val applied = ledger.count { it.status == LandscapeSyncPolicy.LedgerStatus.APPLIED }
-                "强制横屏已启用：列表 ${selectedApps.size} 个应用（台账已写入 $applied 个）。"
-            }
-            pendingCount > 0 -> "当前未启用，仍有 $pendingCount 个应用待精准还原；保持所选执行方式可用后将自动清理或点下方「一键还原全部台账」。"
-            ledger.isNotEmpty() -> "当前已停用；台账仍有 ${ledger.size} 个残留记录待精准还原。"
-            else -> "强制横屏未启用。只按所选应用写入 5 项系统规则，不影响系统其他界面。"
-        }
-        val nextStateText = actionMessage?.takeIf { it.isNotBlank() }?.let { "$baseState\n最近结果：$it" } ?: baseState
+        val notReady = receivedState && !selectedState.ready
+        backendRow.bindSummary("${selectedState.backend.label} · $availability · ${display.status}", notReady, configAdbBtn)
+        backendRow.setAvailable(canInteract)
+        val nextStateText = buildList {
+            if (desiredEnabled && selectedApps.isEmpty()) add("请先选择需要强制横屏的应用。")
+            if (pendingCount > 0) add("仍有 $pendingCount 个应用待处理，请查看台账和回读结果。")
+            if (!isBusy) actionMessage?.takeIf { it.isNotBlank() }?.let { add("最近结果：$it") }
+        }.joinToString("\n")
         if (nextStateText != lastStateText) {
             lastStateText = nextStateText
+            stateText.setVisibilityAnimated(nextStateText.isNotEmpty())
             stateText.setTextAnimated(nextStateText)
         }
-
-        when {
-            !platformSupported -> stateChip.updateBadge("不支持", BadgeTone.ERROR)
-            pendingCount > 0 -> stateChip.updateBadge("待还原", BadgeTone.WARNING)
-            desiredEnabled && selectedApps.isNotEmpty() -> stateChip.updateBadge("已启用", BadgeTone.SUCCESS)
-            else -> stateChip.updateBadge("未启用", BadgeTone.NEUTRAL)
-        }
-
-        val canInteract = !isBusy && activeDialog == null
         val adbSelected = PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB
-        chooseApp.text = if (selectedApps.isEmpty()) "选择应用" else "选择应用（已选 ${selectedApps.size} 个）"
-        chooseApp.isEnabled = canInteract
+        val chooseText = if (loadingApps) "正在读取应用…" else "选择应用"
+        if (chooseLabel.text != chooseText) chooseLabel.text = chooseText
+        chooseApp.setToolAvailable(canInteract && platformSupported)
+        appRowButtons.forEach { it.setToolAvailable(canInteract) }
         probeBtn.visibility = if (adbSelected) View.VISIBLE else View.GONE
         configAdbBtn.visibility = if (adbSelected) View.VISIBLE else View.GONE
         probeBtn.isEnabled = canInteract && platformSupported
         configAdbBtn.isEnabled = canInteract && platformSupported
-
-        toggle.text = if (desiredEnabled) "停用并全部还原" else "启用强制横屏"
-        toggle.isEnabled = canInteract && platformSupported && (desiredEnabled || (selectedApps.isNotEmpty() && adbReady))
-
-        readbackBtn.isEnabled = canInteract && platformSupported && adbReady &&
-            (selectedApps.isNotEmpty() || ledger.isNotEmpty())
-        resetAllBtn.isEnabled = canInteract && platformSupported && (desiredEnabled || selectedApps.isNotEmpty() || ledger.isNotEmpty())
+        val help = backendRow.takeIf { notReady && canInteract && platformSupported }
+        toggle.render(desiredEnabled, canInteract && display.canToggle, blockedBy = help?.takeIf { selectedApps.isNotEmpty() })
+        readbackBtn.setToolAvailable(canInteract && display.canRead,
+            blockedBy = help?.takeIf { selectedApps.isNotEmpty() || ledger.isNotEmpty() })
+        resetAllBtn.setToolAvailable(canInteract && display.canReset)
     }
 
-    private fun renderAppRows(context: android.content.Context) {
-        if (appListRows.isAttachedToWindow && appListRows.isLaidOut) {
-            appListRows.findMotionRoot()?.beginSmoothLayoutChange()
+    private fun LinearLayout.addListRow(index: Int, count: Int, vertical: Boolean = false): LinearLayout {
+        val top = if (index == 0) 30f else 8f
+        val bottom = if (index == count - 1) 30f else 8f
+        val row = LinearLayout(context).apply {
+            if (vertical) orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            background = context.face(context.colorOf(R.color.tool_panel), top, top, bottom, bottom)
+            setPadding(context.toolPx(16f), context.toolPx(10f), context.toolPx(16f), context.toolPx(10f))
+            minimumHeight = context.toolPx(68f)
         }
+        addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            if (index > 0) topMargin = context.toolPx(4f)
+        })
+        return row
+    }
+
+    private fun Context.packageLabel(packageName: String) =
+        caption(packageName, 13f, colorOf(R.color.tool_muted)).apply {
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+        }
+
+    private fun renderAppRows(context: Context) {
+        appListRows.beginSmoothLayoutChange()
         appListRows.removeAllViews()
         appRowButtons.clear()
-        if (selectedApps.isEmpty()) {
-            appListRows.visibility = View.GONE
-            return
-        }
-        appListRows.visibility = View.VISIBLE
+        appListRows.visibility = if (selectedApps.isEmpty()) View.GONE else View.VISIBLE
         val ledgerByPkg = ledger.associateBy { it.packageName }
         selectedApps.forEachIndexed { index, app ->
-            if (index > 0) {
-                appListRows.addView(
-                    context.dividerView(),
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dp(1f))
-                )
-            }
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, context.dp(10f), 0, context.dp(10f))
-            }
-            val infoCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            infoCol.addView(
-                context.text(app.label, TextStyles.TitleMedium, TextTone.PRIMARY).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-            )
-            infoCol.addView(
-                context.text(app.packageName, TextStyles.BodySmall, TextTone.SECONDARY).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-            )
-            val statusLine = formatAppStatusLine(ledgerByPkg[app.packageName], readbacks[app.packageName])
-            infoCol.addView(
-                context.text(statusLine.first, TextStyles.BodySmall, statusLine.second).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-            )
-            row.addView(
-                infoCol,
-                // allow-two-column: 应用标题信息与移除按钮左右排布，不是双列面板
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = context.dp(8f)
-                }
-            )
-            val removeBtn = context.button("移除", style = ButtonStyle.TEXT) {
-                removeApp(app)
-            }.apply {
-                minimumHeight = context.dp(48f)
-                minimumWidth = 0
-                minWidth = 0
-                setPadding(context.dp(12f), 0, context.dp(12f), 0)
-                setTextColor(context.colorOf(R.color.deepal_error))
+            val row = appListRows.addListRow(index, selectedApps.size)
+            row.addView(ToolIconPlate(context, Glyph.WIDE, active = true),
+                LinearLayout.LayoutParams(context.toolPx(40f), context.toolPx(40f)).apply {
+                    marginEnd = context.toolPx(12f)
+                })
+            val infoCol = context.cardColumn()
+            infoCol.addView(context.caption(app.label, 16f, context.colorOf(R.color.tool_ink), true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            infoCol.addView(context.packageLabel(app.packageName))
+            val (status, color) = formatAppStatusLine(ledgerByPkg[app.packageName], readbacks[app.packageName])
+            infoCol.addView(context.caption(status, 13f, context.colorOf(color)).apply {
+                setTextIsSelectable(true)
+            })
+            // allow-two-column: 行内应用信息与移除按钮
+            row.addView(infoCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                marginEnd = context.toolPx(8f)
+            })
+            val remove = context.removeAppButton { removeApp(app) }.apply {
                 contentDescription = "从横屏列表移除 ${app.label}"
-                isEnabled = !isBusy && activeDialog == null
             }
-            appRowButtons.add(removeBtn)
-            row.addView(
-                removeBtn,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-            appListRows.addView(
-                row,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
+            appRowButtons.add(remove)
+            row.addView(remove)
         }
     }
 
     private fun renderPendingResetRows(
-        context: android.content.Context,
+        context: Context,
         pendingEntries: List<LandscapeSyncPolicy.LandscapeLedgerEntry>
     ) {
         pendingResetRows.removeAllViews()
-        if (pendingEntries.isEmpty()) {
-            pendingResetRows.visibility = View.GONE
-            return
-        }
-        pendingResetRows.visibility = View.VISIBLE
-        pendingResetRows.addView(
-            context.dividerView(),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dp(1f)).apply {
-                topMargin = context.dp(6f)
-                bottomMargin = context.dp(8f)
-            }
-        )
-        pendingResetRows.addView(
-            context.text("待精准还原应用（已移除/停用，等待所选执行方式恢复）：", TextStyles.BodySmall, TextTone.ERROR)
-        )
-        pendingEntries.forEach { entry ->
+        pendingResetRows.visibility = if (pendingEntries.isEmpty()) View.GONE else View.VISIBLE
+        if (pendingEntries.isEmpty()) return
+        pendingResetRows.addView(context.caption("待精准还原应用（已移除/停用，等待所选执行方式恢复）",
+            14f, context.colorOf(R.color.deepal_error), true),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = context.toolPx(8f) })
+        pendingEntries.forEachIndexed { index, entry ->
             val rb = readbacks[entry.packageName]
-            val rbText = when {
-                rb == null -> "待连接后精准还原 5 项"
-                rb.isClean -> "系统已无覆写（待移除台账）"
-                else -> "系统残留 ${rb.totalOverrideCount}/5 项"
+            val (label, detail) = when {
+                rb == null -> "待还原 5 项" to "待连接后精准还原 5 项"
+                rb.isClean -> "待移除台账" to "系统已无覆写，待移除台账"
+                else -> "残留 ${rb.totalOverrideCount}/5 项" to "系统残留 ${rb.totalOverrideCount}/5 项"
             }
-            pendingResetRows.addView(
-                context.text("• ${entry.label}（${entry.packageName}）· $rbText", TextStyles.BodySmall, TextTone.SECONDARY)
-            )
+            val row = pendingResetRows.addListRow(index, pendingEntries.size, vertical = true)
+            val heading = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                isBaselineAligned = false
+            }
+            val title = context.caption(entry.label, 15f, context.colorOf(R.color.tool_ink), true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            // allow-two-column: 行内应用名和待还原状态
+            heading.addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                marginEnd = context.toolPx(8f)
+            })
+            val tone = if (rb?.isClean == true) R.color.tool_primary else R.color.deepal_error
+            heading.addView(context.caption(label, 13f, context.colorOf(tone), true).apply {
+                contentDescription = detail
+                isSingleLine = true
+                background = context.face(context.colorOf(R.color.tool_low), 20f)
+                setPadding(context.toolPx(8f), context.toolPx(4f), context.toolPx(8f), context.toolPx(4f))
+            })
+            row.addView(heading)
+            row.addView(context.packageLabel(entry.packageName))
         }
     }
 
     private fun formatAppStatusLine(
         entry: LandscapeSyncPolicy.LandscapeLedgerEntry?,
         readback: LandscapeDumpParser.PackageReadback?
-    ): Pair<String, TextTone> = when {
-        readback != null && readback.isFullyApplied ->
-            "系统已生效 5/5" to TextTone.ACCENT
-        readback != null && readback.totalOverrideCount > 0 ->
-            "系统已命中 ${readback.matchedExpectedCount}/5 项" to TextTone.SECONDARY
-        readback != null && entry == null ->
-            "系统无覆写记录" to TextTone.SECONDARY
-        entry?.status == LandscapeSyncPolicy.LedgerStatus.APPLIED ->
-            "已记录写入（待回读确认）" to TextTone.ACCENT
-        entry?.status == LandscapeSyncPolicy.LedgerStatus.PARTIAL ->
-            "上次部分写入，待补齐/还原" to TextTone.ERROR
+    ): Pair<String, Int> = when {
         entry?.status == LandscapeSyncPolicy.LedgerStatus.PENDING_RESET ->
-            "待精准还原" to TextTone.ERROR
+            "待精准还原" to R.color.deepal_error
+        entry?.status == LandscapeSyncPolicy.LedgerStatus.PARTIAL ->
+            "部分完成 · 待处理" to R.color.deepal_error
+        readback != null && readback.isFullyApplied ->
+            "系统已生效 5/5" to R.color.tool_primary
+        readback != null && readback.totalOverrideCount > 0 ->
+            "系统已命中 ${readback.matchedExpectedCount}/5 项" to R.color.tool_muted
+        readback != null ->
+            "系统无覆写记录" to R.color.tool_muted
+        entry?.status == LandscapeSyncPolicy.LedgerStatus.APPLIED ->
+            "已记录写入（待回读确认）" to R.color.tool_primary
         desiredEnabled ->
-            "已勾选，等待同步写入" to TextTone.SECONDARY
+            "已勾选，等待同步写入" to R.color.tool_muted
         else ->
-            "未写入系统覆写" to TextTone.SECONDARY
+            "未写入系统覆写" to R.color.tool_muted
     }
 
     private fun buildPendingResetEntries(): List<LandscapeSyncPolicy.LandscapeLedgerEntry> {
@@ -819,7 +740,7 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         append(desiredEnabled).append('|')
         selectedApps.forEach { append(it.packageName).append('=').append(it.label).append(';') }
         append('|')
-        ledger.forEach { append(it.packageName).append(':').append(it.status.name).append(';') }
+        ledger.forEach { append(it.packageName).append('=').append(it.label).append(':').append(it.status.name).append(';') }
         append('|')
         readbacks.forEach { (pkg, rb) ->
             append(pkg).append(':').append(rb.matchedExpectedCount).append('/').append(rb.totalOverrideCount).append(';')
@@ -850,18 +771,16 @@ class ForceLandscapePage(private val activity: MainActivity) : ToolPage {
         return dialogGeneration
     }
 
-    private fun showDialog(dialog: AlertDialog, generation: Long) {
+    private fun showDialog(dialog: ThemedAppPicker, generation: Long) {
         if (disposed || generation != dialogGeneration) return
         activeDialog = dialog
-        dialog.setOnDismissListener {
+        dialog.show {
             if (activeDialog === dialog) {
                 activeDialog = null
                 dialogGeneration++
                 if (!disposed) renderAll()
             }
         }
-        dialog.show()
-        activity.fitDialogWindow(dialog)
         renderAll()
     }
 

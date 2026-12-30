@@ -1,62 +1,27 @@
 package dev.deepal.toolbox.ambient
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
-import androidx.core.content.ContextCompat
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.button.MaterialButtonToggleGroup
-import com.google.android.material.chip.Chip
-import com.google.android.material.chip.ChipGroup
+import android.widget.ScrollView
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.doOnPreDraw
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.hud.HudLyricsSettings
-import dev.deepal.toolbox.ui.BadgeTone
-import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.CardStyle
-import dev.deepal.toolbox.ui.PageRefreshPolicy
-import dev.deepal.toolbox.ui.PageRefreshSnapshot
-import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.twoPanePageRoot
-import dev.deepal.toolbox.ui.caption
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addDivider
-import dev.deepal.toolbox.ui.addListRow
-import dev.deepal.toolbox.ui.addSpace
-import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.card
-import dev.deepal.toolbox.ui.colorOf
-import dev.deepal.toolbox.ui.column
-import dev.deepal.toolbox.ui.dp
-import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.materialSwitch
-import dev.deepal.toolbox.ui.roundedRipple
-import dev.deepal.toolbox.ui.segmentedGroup
-import dev.deepal.toolbox.ui.setTextAnimated
-import dev.deepal.toolbox.ui.setTextImmediate
-import dev.deepal.toolbox.ui.setVisibilityAnimated
-import dev.deepal.toolbox.ui.statusBadge
-import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.updateBadge
+import dev.deepal.toolbox.ui.*
+import dev.deepal.toolbox.ui.layout.PanePolicy
+import kotlin.math.ceil
 
-/**
- * 「媒体增强」页内的「氛围灯音乐律动」独立卡片面板。
- *
- * 遵循 Material Design 3 规范：
- * - 外层采用 Filled Card + 主开关；
- * - 顶部嵌入「实车暗槽光刃」实时效果预览卡（支持未开模拟演示 / 已开实时镜像 / 轻点切换）；
- * - 1. 律动效果：标准 M3 单选 Filter Chip 组（4 项一键直点）；
- * - 2. 灯光颜色：标准 M3 Segmented Button（3 项互斥直点）；
- * - 3. 高级设置：标准 M3 分隔线 + 默认折叠双行列表项（收纳「采集音源」与「接管 QQ 音乐」）。
- */
+/** 开关、节拍预览与设置共用一个控制器，布局重排不重新申请权限。 */
 class AmbientRhythmPanel(
     private var context: Context,
     private val host: Host
@@ -71,28 +36,26 @@ class AmbientRhythmPanel(
 
     private val appContext = context.applicationContext
     private var disposed = false
-    private var updating = false
     private var permissionDeniedOnce = false
     private var advancedExpanded = false
     private var state = AmbientRhythmSettings.state(appContext)
     private var lastSnapshot: PageRefreshSnapshot? = null
 
-    private var chip: MaterialTextView? = null
-    private var toggle: MaterialSwitch? = null
+    private lateinit var size: PanePolicy.Size
+    private lateinit var effectSummary: MaterialTextView
+    private lateinit var toggle: MaterialSwitch
     private var previewView: AmbientRhythmPreviewView? = null
-    private var effectChipGroup: ChipGroup? = null
-    private val effectChipIds = linkedMapOf<AmbientEffectPreset, Int>()
-    private var colorSegmentGroup: MaterialButtonToggleGroup? = null
-    private val colorSegmentButtonIds = linkedMapOf<AmbientColorPreset, Int>()
-    private var albumPermissionBanner: MaterialTextView? = null
-    private var advancedSummaryView: MaterialTextView? = null
-    private var advancedChevronView: ImageView? = null
-    private var advancedBodyContainer: LinearLayout? = null
-    private var audioSourceSegmentGroup: MaterialButtonToggleGroup? = null
-    private val audioSourceButtonIds = linkedMapOf<AmbientAudioSourceMode, Int>()
-    private var qqTakeOverToggle: MaterialSwitch? = null
-    private var grantPermissionButton: MaterialButton? = null
-    private var openSettingsButton: MaterialButton? = null
+    private lateinit var effects: PresetGrid
+    private lateinit var colors: PresetGrid
+    private lateinit var albumPermissionBanner: View
+    private lateinit var advancedHeader: LinearLayout
+    private lateinit var advancedSummaryView: MaterialTextView
+    private lateinit var advancedBody: DisclosureDetails
+    private lateinit var sources: LinearLayout
+    private lateinit var microphone: ToolStateSwitch
+    private lateinit var takeOver: ToolStateSwitch
+    private lateinit var grantPermissionButton: View
+    private lateinit var openSettingsButton: View
     private var statusView: MaterialTextView? = null
     private var errorView: MaterialTextView? = null
 
@@ -100,8 +63,11 @@ class AmbientRhythmPanel(
         previewView?.dispose()
         context = next
         lastSnapshot = null
+        size = context.toolSize(widthDp)
+        state = AmbientRhythmSettings.state(appContext)
         val root = context.twoPanePageRoot(
-            widthDp, mediaPreview = true, focusContent = ::buildPreview, supportingContent = ::buildOptions
+            widthDp, mediaPreview = true, groupedActions = true,
+            focusContent = ::buildPreview, supportingContent = ::buildOptions
         )
         render()
         return root
@@ -125,300 +91,152 @@ class AmbientRhythmPanel(
     }
 
     private fun buildPreview(focus: LinearLayout) {
-        val content = context.column(14)
-        val row = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = context.dp(56f)
+        val heading = context.caption("氛围灯音乐律动", 16f, context.colorOf(R.color.ambient_chamber_title), true)
+        effectSummary = context.caption("", 14f, context.colorOf(R.color.ambient_chamber_detail))
+        fun tint(on: Int, off: Int) = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(on, off))
+        toggle = MaterialSwitch(context).apply {
+            val blue = context.colorOf(R.color.ambient_chamber_switch_active)
+            val navy = context.colorOf(R.color.ambient_chamber_switch_on_active)
+            minHeight = 0
+            minimumHeight = 0
+            trackTintList = tint(blue, context.colorOf(R.color.ambient_chamber_switch_track))
+            trackDecorationTintList = tint(blue, context.colorOf(R.color.ambient_chamber_switch_outline))
+            thumbTintList = tint(navy, context.colorOf(R.color.ambient_chamber_switch_thumb))
+            thumbIconTintList = ColorStateList.valueOf(blue)
+            thumbIconDrawable = null
         }
-        val heading = context.column(0).apply {
-            addView(context.caption("氛围灯音乐律动", 18f, Color.WHITE, true))
-            chip = context.statusBadge("已关闭", BadgeTone.NEUTRAL)
-            context.addSpace(this, 5)
-            addView(chip)
+        val group = context.cardColumn()
+        val row = context.addToolRow(group, heading, effectSummary, toggle = toggle) {
+            onToggle(!state.enabled)
         }
-        row.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
-        toggle = context.materialSwitch("", state.enabled) { onToggle(it) }.apply {
-            contentDescription = "开启或关闭氛围灯音乐律动"
-            minimumHeight = context.dp(48f)
-        }
-        row.addView(toggle)
-        row.setOnClickListener { toggle?.performClick() }
-        row.isFocusable = false
-        row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        content.addView(row)
-        previewView = AmbientRhythmPreviewView(context)
-        context.addCardInset(content, previewView!!)
-        context.addCardInset(content, context.caption("仅分析节拍，无音源自动呼吸，原车关灯自动待机", 13f, 0xffdce5ff.toInt()))
-        focus.addView(context.card(content, CardStyle.FILLED).apply {
-            setCardBackgroundColor(0xff111b32.toInt())
-            radius = context.dp(26f).toFloat()
-        })
+        row.background = null
+        row.updateTapShape(context.face(android.graphics.Color.TRANSPARENT, 32f, 32f, 0f, 0f))
+        row.minimumHeight = context.toolPx(78f)
+        row.setPadding(context.toolPx(18f), context.toolPx(8f), context.toolPx(18f), context.toolPx(8f))
+        val compact = size == PanePolicy.Size.SHORT && context.resources.configuration.fontScale <= 1.2f
+        previewView = AmbientRhythmPreviewView(context, group, compact)
+        // allow-bare-pane: 预览本身绘制整张纯平圆角暗槽卡。
+        focus.addView(previewView)
     }
 
     private fun buildOptions(content: LinearLayout) {
-        // 1. 律动效果（标准 M3 单选 Filter Chip 组）
-        context.addSpace(content, 4)
-        context.addCardInset(
-            content,
-            context.text("律动效果", TextStyles.TitleSmall, TextTone.SECONDARY)
-        )
-        effectChipGroup = buildEffectChipGroup()
-        context.addCardInset(content, effectChipGroup!!)
-
-        // 2. 灯光颜色（标准 M3 三项分段按钮）
-        context.addSpace(content, 4)
-        context.addCardInset(
-            content,
-            context.text("灯光颜色", TextStyles.TitleSmall, TextTone.SECONDARY)
-        )
-        val colorPresets = AmbientColorPreset.entries
-        val colorGroup = context.segmentedGroup(
-            options = colorPresets.map { it.label },
-            selectedIndex = colorPresets.indexOf(state.colorPreset).coerceAtLeast(0)
-        ) { idx ->
-            val selected = colorPresets.getOrNull(idx) ?: return@segmentedGroup
-            handleColorPresetSelected(selected)
-        }.apply {
-            contentDescription = "选择氛围灯灯光颜色模式"
+        val wide = size == PanePolicy.Size.WIDE
+        val cardPadH = context.toolPx(16f)
+        val cardPadV = context.toolPx(if (wide) 16f else 13f)
+        val segGap = context.toolPx(4f)
+        val group = context.toolGroup(content)
+        fun heading(title: String) = context.caption(title, 13.5f, context.colorOf(R.color.tool_muted), true).apply {
+            minimumHeight = context.toolPx(20f)
+            gravity = Gravity.CENTER_VERTICAL
         }
-        colorPresets.forEachIndexed { index, preset ->
-            val child = colorGroup.getChildAt(index)
-            if (child is MaterialButton) {
-                child.setPadding(context.dp(4f), context.dp(6f), context.dp(4f), context.dp(6f))
-                child.maxLines = 3
-                colorSegmentButtonIds[preset] = child.id
+        val effectSlice = context.cardColumn().apply {
+            background = context.face(context.colorOf(R.color.tool_panel), 30f, 30f, 8f, 8f)
+            setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
+            addView(heading("律动效果"))
+            effects = PresetGrid(context, AmbientEffectPreset.entries.map { it.label }, size, true) {
+                handleEffectPresetSelected(AmbientEffectPreset.entries[it])
             }
+            addView(effects, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(10f) })
         }
-        colorSegmentGroup = colorGroup
-        context.addCardInset(content, colorGroup)
+        group.addView(effectSlice, LinearLayout.LayoutParams(-1, -2))
 
-        // 专辑封面色未授权「通知使用权」时的 M3 轻量提醒条
-        albumPermissionBanner = context.text(
-            "需授权",
-            TextStyles.BodySmall,
-            TextTone.PRIMARY
-        ).apply {
-            contentDescription = "请在「媒体读取权限」中开启通知使用权以读取歌曲封面，未授权时自动回退原车色。"
-            setTextColor(context.colorOf(R.color.deepal_on_warning_container))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = context.dp(12f).toFloat()
-                setColor(context.colorOf(R.color.deepal_warning_container))
+        val colorSlice = context.cardColumn().apply {
+            background = context.face(context.colorOf(R.color.tool_panel), 8f, 8f, 8f, 8f)
+            setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
+            addView(heading("灯光颜色"))
+            colors = PresetGrid(context, AmbientColorPreset.entries.map { it.label }, size, false) {
+                handleColorPresetSelected(AmbientColorPreset.entries[it])
             }
-            setPadding(context.dp(12f), context.dp(9f), context.dp(12f), context.dp(9f))
-            visibility = View.GONE
+            addView(colors, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(10f) })
+            albumPermissionBanner = context.toolNotice("专辑封面色需要媒体读取权限。未允许时回退到原车色。")
+            addView(albumPermissionBanner, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(10f) })
         }
-        context.addCardInset(content, albumPermissionBanner!!)
-        albumPermissionBanner!!.layoutParams = (albumPermissionBanner!!.layoutParams as LinearLayout.LayoutParams).apply {
-            width = LinearLayout.LayoutParams.WRAP_CONTENT
-        }
+        group.addView(colorSlice, LinearLayout.LayoutParams(-1, -2).apply { topMargin = segGap })
 
-        // 录音权限引导按钮（仅缺权限时显示）
-        grantPermissionButton = context.button("允许音频节拍权限（录音权限）", style = ButtonStyle.FILLED) {
+        advancedHeader = buildAdvancedHeader()
+        group.addView(advancedHeader, LinearLayout.LayoutParams(-1, -2).apply { topMargin = segGap })
+        advancedBody = DisclosureDetails(context, last = true)
+        sources = context.toolGroup(advancedBody)
+        microphone = ToolStateSwitch(sources, "使用车内麦克风",
+            if (size == PanePolicy.Size.SHORT) null else "关闭时使用系统混音", glyph = Glyph.MUSIC) {
+            handleAudioSourceSelected(if (state.audioSourceMode == AmbientAudioSourceMode.CABIN_MIC)
+                AmbientAudioSourceMode.SYSTEM_MIX else AmbientAudioSourceMode.CABIN_MIC)
+        }
+        takeOver = ToolStateSwitch(sources, "接管 QQ 音乐原生律动", null, glyph = Glyph.AMBIENT, last = true) {
+            onToggleQqTakeOver(!state.takeOverQqMusic)
+        }
+        for (index in 0 until sources.childCount) {
+            val row = sources.getChildAt(index)
+            val top = if (index == 0) 18f else 8f
+            val bottom = if (index == sources.childCount - 1) 18f else 8f
+            row.background = context.face(context.colorOf(R.color.tool_low), top, top, bottom, bottom)
+            row.updateTapShape()
+        }
+        grantPermissionButton = context.toolButton("允许音频节拍权限（录音权限）", Glyph.MUSIC, ButtonStyle.FILLED) {
             requestPermissionAndStartIfNeeded(autoEnableOnGrant = false)
         }
-        context.addCardInset(content, grantPermissionButton!!)
-
-        openSettingsButton = context.button("前往系统应用设置开启权限", style = ButtonStyle.OUTLINED) {
+        context.addCardInset(advancedBody, grantPermissionButton)
+        openSettingsButton = context.toolButton("前往系统应用设置开启权限", Glyph.TUNE, ButtonStyle.OUTLINED) {
             host.openAppSettings()
-        }.apply { visibility = View.GONE }
-        context.addCardInset(content, openSettingsButton!!)
-
-        // 3. 默认折叠的「高级设置」（标准 M3 分隔线 + 双行可展开列表项，无嵌套方框）
-        context.addDivider(content, verticalMarginDp = 12)
-        content.addView(buildAdvancedHeaderRow())
-
-        val advBody = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
         }
-        context.addCardInset(
-            advBody,
-            context.text("采集音源", TextStyles.TitleSmall, TextTone.SECONDARY)
-        )
-        val audioSources = AmbientAudioSourceMode.entries
-        val sourceGroup = context.segmentedGroup(
-            options = listOf("系统混音（推荐）", "车内麦克风"),
-            selectedIndex = audioSources.indexOf(state.audioSourceMode).coerceAtLeast(0)
-        ) { idx ->
-            val selected = audioSources.getOrNull(idx) ?: return@segmentedGroup
-            handleAudioSourceSelected(selected)
-        }.apply {
-            contentDescription = "选择氛围灯音频采集来源"
-        }
-        audioSources.forEachIndexed { index, mode ->
-            val child = sourceGroup.getChildAt(index)
-            if (child != null) audioSourceButtonIds[mode] = child.id
-        }
-        audioSourceSegmentGroup = sourceGroup
-        context.addCardInset(advBody, sourceGroup)
-
-        qqTakeOverToggle = context.materialSwitch("", state.takeOverQqMusic) { value ->
-            onToggleQqTakeOver(value)
-        }.apply { contentDescription = "切换是否接管车机 QQ 音乐氛围灯" }
-        context.addSpace(advBody, 4)
-        context.addListRow(
-            advBody,
-            "接管 QQ 音乐原生律动",
-            subtitle = "默认避让 QQ 音乐，开启后建议关闭原厂律动",
-            trailing = qqTakeOverToggle
-        )
-        advancedBodyContainer = advBody
-        advBody.visibility = if (advancedExpanded) View.VISIBLE else View.GONE
-        advancedChevronView?.rotation = if (advancedExpanded) 180f else 0f
-        content.addView(advBody)
-
-        statusView = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+        context.addCardInset(advancedBody, openSettingsButton)
+        context.addCardInset(advancedBody, context.toolNotice(
+            "仅分析节拍，关闭麦克风即使用系统混音。无音源时自动呼吸，原车关灯时待机。接管 QQ 音乐前建议关闭原厂律动。"))
+        statusView = context.caption("", 14f, context.colorOf(R.color.tool_muted)).apply {
             setTextIsSelectable(true)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        context.addCardInset(content, statusView!!)
-
-        errorView = context.text("", TextStyles.BodyMedium, TextTone.ERROR).apply {
-            setTextIsSelectable(true)
-            visibility = View.GONE
-        }
-        context.addCardInset(content, errorView!!)
-
+        context.addCardInset(advancedBody, statusView!!)
+        group.addView(advancedBody, LinearLayout.LayoutParams(-1, -2).apply { topMargin = segGap })
+        advancedBody.bind(advancedHeader, advancedExpanded)
+        errorView = errorBanner(context).apply { setTextIsSelectable(true) }
+        content.addView(errorView!!, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(12f) })
     }
 
-    private fun buildEffectChipGroup(): ChipGroup {
-        val group = object : ChipGroup(context) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val available = MeasureSpec.getSize(widthMeasureSpec)
-                val half = (available - chipSpacingHorizontal) / 2
-                val itemWidth = if (half >= context.dp(136f * resources.configuration.fontScale)) half else available
-                for (i in 0 until childCount) getChildAt(i).layoutParams.width = itemWidth
-                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-            }
-        }.apply {
-            isSingleSelection = true
-            isSelectionRequired = true
-            chipSpacingHorizontal = context.dp(8f)
-            chipSpacingVertical = context.dp(4f)
-            contentDescription = "选择氛围灯律动效果"
-        }
-
-        val checkedStates = arrayOf(
-            intArrayOf(android.R.attr.state_checked),
-            intArrayOf()
-        )
-        val bgColors = ColorStateList(
-            checkedStates,
-            intArrayOf(
-                context.colorOf(R.color.deepal_secondary_container),
-                context.colorOf(R.color.deepal_surface_container_high)
-            )
-        )
-        val textColors = ColorStateList(
-            checkedStates,
-            intArrayOf(
-                context.colorOf(R.color.deepal_on_secondary_container),
-                context.colorOf(R.color.deepal_on_surface_variant)
-            )
-        )
-        val strokeColors = ColorStateList(
-            checkedStates,
-            intArrayOf(
-                Color.TRANSPARENT,
-                Color.TRANSPARENT
-            )
-        )
-        val checkIcon = ContextCompat.getDrawable(context, R.drawable.ic_check)
-        val checkTint = ColorStateList.valueOf(context.colorOf(R.color.deepal_on_secondary_container))
-
-        AmbientEffectPreset.entries.forEach { preset ->
-            val chipId = View.generateViewId()
-            effectChipIds[preset] = chipId
-            val filterChip = Chip(context).apply {
-                id = chipId
-                text = preset.label
-                isCheckable = true
-                isClickable = true
-                isCheckedIconVisible = true
-                checkedIcon = checkIcon?.constantState?.newDrawable()?.mutate()
-                checkedIconTint = checkTint
-                shapeAppearanceModel = shapeAppearanceModel.toBuilder()
-                    .setAllCornerSizes(context.dp(20f).toFloat())
-                    .build()
-                chipStrokeWidth = 0f
-                chipStrokeColor = strokeColors
-                chipBackgroundColor = bgColors
-                setTextColor(textColors)
-                chipMinHeight = context.dp(48f).toFloat()
-                gravity = Gravity.CENTER
-                textAlignment = View.TEXT_ALIGNMENT_CENTER
-                text?.let { setPadding(context.dp(8f), context.dp(4f), context.dp(8f), context.dp(4f)) }
-                setEnsureMinTouchTargetSize(true)
-                ensureAccessibleTouchTarget(context.dp(48f))
-            }
-            group.addView(filterChip)
-        }
-
-        effectChipIds[state.effectPreset]?.let { group.check(it) }
-        group.setOnCheckedStateChangeListener { _, checkedIds ->
-            if (updating || disposed) return@setOnCheckedStateChangeListener
-            val checkedId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
-            val preset = effectChipIds.entries.firstOrNull { it.value == checkedId }?.key ?: return@setOnCheckedStateChangeListener
-            handleEffectPresetSelected(preset)
-        }
-        return group
-    }
-
-    private fun buildAdvancedHeaderRow(): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = context.dp(52f)
-            setPadding(context.dp(4f), context.dp(6f), context.dp(4f), context.dp(6f))
-            background = context.roundedRipple(Color.TRANSPARENT, cornerDp = 12f)
-            isClickable = true
-            isFocusable = true
-            contentDescription = "展开或收起氛围灯高级设置"
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val textCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        textCol.addView(context.text("高级设置", TextStyles.TitleSmall, TextTone.PRIMARY))
-        advancedSummaryView = context.text("", TextStyles.BodySmall, TextTone.SECONDARY).apply {
-            setPadding(0, context.dp(2f), 0, 0)
-        }
-        textCol.addView(advancedSummaryView)
-        row.addView(textCol)
-
-        advancedChevronView = ImageView(context).apply {
-            setImageResource(R.drawable.ic_expand_more)
-            imageTintList = ColorStateList.valueOf(context.colorOf(R.color.deepal_on_surface_variant))
-            layoutParams = LinearLayout.LayoutParams(context.dp(22f), context.dp(22f))
-        }
-        row.addView(advancedChevronView)
-
-        row.setOnClickListener {
-            if (disposed) return@setOnClickListener
-            setAdvancedExpanded(!advancedExpanded, notifyHost = true)
-        }
+    private fun buildAdvancedHeader(): LinearLayout {
+        advancedSummaryView = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+        val row = context.buildToolRow(
+            context.caption("高级设置", 16f, context.colorOf(R.color.tool_ink), true),
+            advancedSummaryView, Glyph.TUNE, first = false, last = true) {
+            if (!disposed) setAdvancedExpanded(!advancedExpanded, true)
+        } as LinearLayout
+        row.minimumHeight = context.toolPx(68f)
         return row
     }
 
     private fun setAdvancedExpanded(expanded: Boolean, notifyHost: Boolean) {
+        val target = when {
+            !expanded -> advancedHeader
+            advancedExpanded && permissionDeniedOnce && !notifyHost -> openSettingsButton
+            else -> sources
+        }
         advancedExpanded = expanded
-        advancedBodyContainer?.setVisibilityAnimated(expanded)
-        advancedChevronView?.animate()
-            ?.rotation(if (expanded) 180f else 0f)
-            ?.setDuration(180L)
-            ?.start()
-        if (expanded && notifyHost) {
-            host.onOptionExpanded()
+        advancedBody.setExpanded(expanded)
+        if (advancedHeader.isShown) revealAdvancedRows(advancedBody.parent as LinearLayout, expanded, target)
+        if (expanded && notifyHost) host.onOptionExpanded()
+    }
+
+    private fun revealAdvancedRows(panel: LinearLayout, expanded: Boolean, target: View) {
+        panel.doOnPreDraw {
+            if (disposed || !panel.isShown || panel !== advancedBody.parent ||
+                advancedExpanded != expanded || !target.isShown) return@doOnPreDraw
+            // 局部高度过渡期间，ScrollView 会把超出当前内容高度的目标截短。
+            val ready = if (expanded) advancedBody.height >= target.bottom else advancedBody.visibility == View.GONE
+            if (!ready) {
+                revealAdvancedRows(panel, expanded, target)
+                return@doOnPreDraw
+            }
+            val scroll = generateSequence(panel.parent) { it.parent }.filterIsInstance<ScrollView>().firstOrNull()
+                ?: return@doOnPreDraw
+            val bounds = Rect(0, 0, target.width, target.height)
+            scroll.offsetDescendantRectToMyCoords(target, bounds)
+            val headerBounds = Rect(0, 0, advancedHeader.width, advancedHeader.height)
+            scroll.offsetDescendantRectToMyCoords(advancedHeader, headerBounds)
+            val y = advancedScrollTop(scroll.scrollY, scroll.height, headerBounds.top, bounds.top, bounds.bottom)
+            if (ToolboxMotion.isMotionEnabled(context)) scroll.smoothScrollTo(0, y) else scroll.scrollTo(0, y)
+            logAction("ambient", "advanced", "expanded=$expanded fits=${bounds.height() <= scroll.height}",
+                DiagnosticResult.SUCCESS)
         }
     }
 
@@ -428,28 +246,32 @@ class AmbientRhythmPanel(
         if (hasPerm) permissionDeniedOnce = false
         val hasNotifAccess = HudLyricsSettings.notificationAccess(appContext)
 
-        updating = true
-        try {
-            toggle?.isChecked = state.enabled
-            qqTakeOverToggle?.isChecked = state.takeOverQqMusic
-
-            val targetEffectId = effectChipIds[state.effectPreset]
-            if (targetEffectId != null && effectChipGroup?.checkedChipId != targetEffectId) {
-                effectChipGroup?.check(targetEffectId)
-            }
-
-            val targetColorId = colorSegmentButtonIds[state.colorPreset]
-            if (targetColorId != null && colorSegmentGroup?.checkedButtonId != targetColorId) {
-                colorSegmentGroup?.check(targetColorId)
-            }
-
-            val targetSourceId = audioSourceButtonIds[state.audioSourceMode]
-            if (targetSourceId != null && audioSourceSegmentGroup?.checkedButtonId != targetSourceId) {
-                audioSourceSegmentGroup?.check(targetSourceId)
-            }
-        } finally {
-            updating = false
+        val snapshot = PageRefreshSnapshot(
+            trackKey = "${state.effectPreset.id}|${state.colorPreset.id}|${state.audioSourceModeId}|${state.takeOverQqMusic}",
+            playState = listOf(
+                state.enabled,
+                hasPerm, permissionDeniedOnce,
+                hasNotifAccess,
+                state.lastAlbumColorActive,
+                state.running,
+                AmbientRhythmService.isRunning,
+                state.lastOutcome
+            ).joinToString("|"),
+            matchState = listOf(state.lastYieldReason, state.lastError, state.lastCarModel).joinToString("|"),
+            textKey = "",
+            progress = "${state.lastBright}|${state.lastColor}"
+        )
+        val decision = PageRefreshPolicy.compare(lastSnapshot, snapshot)
+        lastSnapshot = snapshot
+        if (!decision.updateText && !decision.updateProgress) return
+        if (toggle.isChecked != state.enabled) {
+            toggle.isChecked = state.enabled
+            toggle.thumbIconDrawable = if (state.enabled) Glyph.OK.drawable(context, context.colorOf(R.color.ambient_chamber_switch_active), 16) else null
         }
+        microphone.render(state.audioSourceMode == AmbientAudioSourceMode.CABIN_MIC, true)
+        takeOver.render(state.takeOverQqMusic, true)
+        effects.select(state.effectPreset.ordinal)
+        colors.select(state.colorPreset.ordinal)
 
         val liveMirror = state.enabled &&
             (state.running || AmbientRhythmService.isRunning) &&
@@ -466,51 +288,34 @@ class AmbientRhythmPanel(
         )
 
         val showAlbumNotice = state.colorPreset == AmbientColorPreset.ALBUM_COVER && !hasNotifAccess
-        albumPermissionBanner?.setVisibilityAnimated(showAlbumNotice)
-
-        val qqSummary = if (state.takeOverQqMusic) "接管 QQ 音乐" else "不接管 QQ 音乐"
-        advancedSummaryView?.text = "${state.audioSourceMode.shortLabel} · $qqSummary"
-
-        grantPermissionButton?.setVisibilityAnimated(!hasPerm)
-        openSettingsButton?.setVisibilityAnimated(!hasPerm && permissionDeniedOnce)
+        albumPermissionBanner.visibility = if (showAlbumNotice) View.VISIBLE else View.GONE
+        val source = state.audioSourceMode.shortLabel + if (state.takeOverQqMusic) " · 接管 QQ 音乐" else ""
+        if (advancedSummaryView.text.toString() != source) advancedSummaryView.text = source
+        grantPermissionButton.visibility = if (hasPerm) View.GONE else View.VISIBLE
+        openSettingsButton.visibility = if (!hasPerm && permissionDeniedOnce) View.VISIBLE else View.GONE
 
         val badgeSpec = AmbientRhythmPolicy.badgeFor(
             state = state,
             hasAudioPermission = hasPerm,
             serviceRunning = AmbientRhythmService.isRunning
         )
-        chip?.updateBadge(badgeSpec.label, mapTone(badgeSpec.tone))
+        val summary = state.effectPreset.label + " · " + when {
+            !hasPerm -> "需录音权限"
+            else -> badgeSpec.label
+        }
+        if (effectSummary.text.toString() != summary) effectSummary.text = summary
 
-        val snapshot = PageRefreshSnapshot(
-            trackKey = "${state.effectPreset.id}|${state.colorPreset.id}|${state.audioSourceModeId}|${state.takeOverQqMusic}",
-            playState = listOf(
-                state.enabled,
-                hasPerm,
-                hasNotifAccess,
-                state.lastAlbumColorActive,
-                state.running,
-                AmbientRhythmService.isRunning,
-                state.lastOutcome
-            ).joinToString("|"),
-            matchState = listOf(state.lastYieldReason, state.lastError, state.lastCarModel).joinToString("|"),
-            textKey = "",
-            progress = "${state.lastBright}|${state.lastColor}"
+        val nextText = AmbientRhythmPolicy.statusSummary(
+            state = state,
+            hasAudioPermission = hasPerm,
+            serviceRunning = AmbientRhythmService.isRunning,
+            hasNotificationAccess = hasNotifAccess
         )
-        val decision = PageRefreshPolicy.compare(lastSnapshot, snapshot)
-        lastSnapshot = snapshot
-        if (decision.updateText || decision.updateProgress) {
-            val nextText = AmbientRhythmPolicy.statusSummary(
-                state = state,
-                hasAudioPermission = hasPerm,
-                serviceRunning = AmbientRhythmService.isRunning,
-                hasNotificationAccess = hasNotifAccess
-            )
-            statusView?.let {
-                if (decision.animate) {
-                    it.setTextAnimated(nextText)
-                } else {
-                    it.setTextImmediate(nextText)
-                }
+        statusView?.let {
+            if (decision.animate) {
+                it.setTextAnimated(nextText)
+            } else {
+                it.setTextImmediate(nextText)
             }
         }
         val showErr = state.lastError.isNotBlank() && state.lastOutcome == AmbientRhythmSettings.OUTCOME_ERROR
@@ -519,7 +324,7 @@ class AmbientRhythmPanel(
     }
 
     private fun onToggle(value: Boolean) {
-        if (updating || disposed) return
+        if (disposed) return
         if (!value) {
             AmbientRhythmSettings.writeEnabled(appContext, false)
             AmbientRhythmService.stop(appContext)
@@ -569,6 +374,7 @@ class AmbientRhythmPanel(
             } else {
                 permissionDeniedOnce = true
                 logAction("ambient", "permission", "用户未允许音频节拍权限", DiagnosticResult.FAILURE)
+                setAdvancedExpanded(true, notifyHost = false)
                 host.showError("需要允许录音权限用于分析音频节拍；若不再弹窗，请点「前往系统应用设置开启权限」。")
                 refresh()
             }
@@ -576,7 +382,7 @@ class AmbientRhythmPanel(
     }
 
     private fun handleEffectPresetSelected(effect: AmbientEffectPreset) {
-        if (updating || disposed) return
+        if (disposed) return
         if (effect == state.effectPreset) return
         if (!AmbientRhythmSettings.writePreset(appContext, effect, state.colorPreset)) {
             host.showError("律动效果没能保存，请重试。")
@@ -586,12 +392,13 @@ class AmbientRhythmPanel(
         if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
             AmbientRhythmService.refreshConfig(appContext)
         }
+        logAction("ambient", "preset", "effect=${effect.id}", DiagnosticResult.SUCCESS)
         host.showMessage("已切换律动效果：${effect.label}")
         refresh()
     }
 
     private fun handleColorPresetSelected(color: AmbientColorPreset) {
-        if (updating || disposed) return
+        if (disposed) return
         if (color == state.colorPreset) return
         if (!AmbientRhythmSettings.writePreset(appContext, state.effectPreset, color)) {
             host.showError("灯光颜色没能保存，请重试。")
@@ -601,6 +408,7 @@ class AmbientRhythmPanel(
         if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
             AmbientRhythmService.refreshConfig(appContext)
         }
+        logAction("ambient", "preset", "color=${color.id}", DiagnosticResult.SUCCESS)
         val tip = if (color == AmbientColorPreset.ALBUM_COVER &&
             !HudLyricsSettings.notificationAccess(appContext)
         ) {
@@ -613,7 +421,7 @@ class AmbientRhythmPanel(
     }
 
     private fun handleAudioSourceSelected(mode: AmbientAudioSourceMode) {
-        if (updating || disposed) return
+        if (disposed) return
         if (mode == state.audioSourceMode) return
         if (!AmbientRhythmSettings.writeAudioSourceModeId(appContext, mode.id)) {
             host.showError("采集音源没能保存，请重试。")
@@ -623,6 +431,7 @@ class AmbientRhythmPanel(
         if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
             AmbientRhythmService.refreshConfig(appContext)
         }
+        logAction("ambient", "preset", "mode=${mode.id}", DiagnosticResult.SUCCESS)
         host.showMessage(
             if (mode == AmbientAudioSourceMode.CABIN_MIC) {
                 "已切换采集音源：车内麦克风（已开启抗胎噪滤波；通话与语音交互时自动让麦）"
@@ -634,7 +443,7 @@ class AmbientRhythmPanel(
     }
 
     private fun onToggleQqTakeOver(value: Boolean) {
-        if (updating || disposed) return
+        if (disposed) return
         if (!AmbientRhythmSettings.writeTakeOverQqMusic(appContext, value)) {
             host.showError("接管 QQ 音乐设置没能保存，请重试。")
             refresh()
@@ -643,6 +452,7 @@ class AmbientRhythmPanel(
         if (AmbientRhythmSettings.enabled(appContext) && AmbientRhythmService.isRunning) {
             AmbientRhythmService.refreshConfig(appContext)
         }
+        logAction("ambient", "preset", "takeover=${value}", DiagnosticResult.SUCCESS)
         host.showMessage(
             if (value) "已开启「接管 QQ 音乐」：建议顺手关闭车机原厂音乐律动防闪烁冲突。"
             else "已恢复自动避让车机 QQ 音乐。"
@@ -651,19 +461,161 @@ class AmbientRhythmPanel(
     }
 
     private fun revertToggle() {
-        updating = true
-        try {
-            toggle?.isChecked = false
-        } finally {
-            updating = false
+        toggle.isChecked = false
+        toggle.thumbIconDrawable = null
+    }
+
+}
+
+/** 能同时看到标题和操作时保留标题。高度极小时优先显示音源和接管，仍可手动滚动。 */
+internal fun advancedScrollTop(current: Int, height: Int, header: Int, top: Int, bottom: Int): Int {
+    val start = if (bottom - header <= height) header else top
+    return current.coerceAtLeast(bottom - height).coerceAtMost(start).coerceAtLeast(0)
+}
+
+internal fun presetColumns(count: Int, short: Boolean, available: Int, item: Int, gap: Int): Int = when {
+    (count == 3 || short) && available >= count * item + (count - 1) * gap -> count
+    count == 4 && available >= 2 * item + gap -> 2
+    else -> 1
+}
+
+/** 只在容得下最长标签（含勾选图标）时增加列数。按钮收发的仍是原枚举索引。 */
+private class PresetGrid(
+    context: Context, labels: List<String>, private val size: PanePolicy.Size,
+    private val effect: Boolean, action: (Int) -> Unit
+) : LinearLayout(context) {
+    private val gap = context.toolPx(if (effect) 6f else 3f)
+    private val inset = context.toolPx(3f)
+    private val iconSize = context.toolPx(19f)
+    private val iconGap = context.toolPx(5f)
+    private val fill = context.colorOf(R.color.tool_container_surface)
+    private val activeFill = context.colorOf(R.color.home_m3e_primary)
+    private val ink = context.colorOf(R.color.tool_muted)
+    private val activeInk = context.colorOf(R.color.home_m3e_on_primary)
+    private val captions = labels.map {
+        context.caption(it, 14f, ink, true).apply {
+            gravity = Gravity.CENTER
+            letterSpacing = 0f
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+    }
+    private val checks = labels.map {
+        ImageView(context).apply {
+            setImageDrawable(Glyph.OK.drawable(context, activeInk, 19))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            visibility = GONE
+        }
+    }
+    private val layers = List(labels.size) { mutableListOf<GradientDrawable>() }
+    private val progress = FloatArray(labels.size)
+    private var animator: ValueAnimator? = null
+    private var columns = 0
+    private val buttons = labels.mapIndexed { index, label ->
+        LinearLayout(context).apply {
+            isBaselineAligned = false
+            gravity = Gravity.CENTER
+            contentDescription = label
+            val shape = context.face(fill, 28f)
+            background = shape
+            tap { action(index) }
+            layers[index].add(shape)
+            updateTapShape(shape, layers[index])
+            minimumHeight = context.toolPx(if (size == PanePolicy.Size.WIDE) 56f else 48f)
+            setPadding(inset, 0, inset, 0)
+            addView(checks[index], LayoutParams(iconSize, iconSize).apply { marginEnd = iconGap })
+            addView(captions[index])
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                @Suppress("DEPRECATION")
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = "android.widget.RadioButton"
+                    info.isCheckable = true
+                    info.isChecked = host.isSelected
+                }
+            }
+        }
+    }
+    private var selected = -1
+    init { orientation = VERTICAL }
+
+    fun select(index: Int) {
+        if (selected == index) return
+        val animate = selected >= 0 && isLaidOut && isAttachedToWindow && ToolboxMotion.isMotionEnabled(context)
+        animator?.cancel()
+        animator = null
+        selected = index
+        buttons.forEachIndexed { i, button ->
+            val chosen = index == i
+            button.isSelected = chosen
+            val check = checks[i]
+            check.animate().cancel()
+            check.visibility = if (chosen) VISIBLE else GONE
+            check.alpha = 1f
+            if (chosen && animate) check.crossfadeIn(180L, fromScale = 1f)
+            if (!animate) paintButton(i, if (chosen) 1f else 0f)
+        }
+        if (!animate) return
+        // 快速连点从当前颜色和圆角续播，避免旧动画结束时覆盖新选择。
+        val from = progress.copyOf()
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 180L
+            interpolator = ToolboxMotion.EMPHASIZED_DECELERATE
+            addUpdateListener {
+                for (i in from.indices) {
+                    val target = if (i == index) 1f else 0f
+                    if (from[i] != target) paintButton(i, from[i] + (target - from[i]) * it.animatedFraction)
+                }
+            }
+            start()
         }
     }
 
-    private fun mapTone(tone: AmbientRhythmPolicy.AmbientBadgeTone): BadgeTone = when (tone) {
-        AmbientRhythmPolicy.AmbientBadgeTone.NEUTRAL -> BadgeTone.NEUTRAL
-        AmbientRhythmPolicy.AmbientBadgeTone.ACTIVE -> BadgeTone.ACTIVE
-        AmbientRhythmPolicy.AmbientBadgeTone.SUCCESS -> BadgeTone.SUCCESS
-        AmbientRhythmPolicy.AmbientBadgeTone.WARNING -> BadgeTone.WARNING
-        AmbientRhythmPolicy.AmbientBadgeTone.ERROR -> BadgeTone.ERROR
+    private fun paintButton(i: Int, amount: Float) {
+        progress[i] = amount
+        captions[i].setTextColor(ColorUtils.blendARGB(ink, activeInk, amount))
+        val shapes = layers[i]
+        shapes.first().setColor(ColorUtils.blendARGB(fill, activeFill, amount))
+        val density = resources.displayMetrics.density
+        val inner = (if (effect) 16f + 12f * amount else 10f + 18f * amount) * density
+        val start = if (!effect && i == 0) 28f * density else inner
+        val end = if (!effect && i == buttons.lastIndex) 28f * density else inner
+        val radii = if (columns == 1) {
+            floatArrayOf(start, start, start, start, end, end, end, end)
+        } else {
+            floatArrayOf(start, start, end, end, end, end, start, start)
+        }
+        shapes.forEach { it.cornerRadii = radii }
+        buttons[i].invalidateOutline()
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.end()
+        animator = null
+        checks.forEach {
+            it.animate().cancel()
+            it.alpha = 1f
+        }
+        super.onDetachedFromWindow()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val required = captions.maxOf { ceil(it.paint.measureText(it.text.toString())).toInt() } +
+            iconSize + iconGap + 2 * inset
+        val next = presetColumns(buttons.size, size == PanePolicy.Size.SHORT,
+            MeasureSpec.getSize(widthMeasureSpec), required, gap)
+        if (columns != next) {
+            columns = next
+            if (!effect) buttons.indices.forEach { paintButton(it, progress[it]) }
+            buttons.forEach { (it.parent as? LinearLayout)?.removeView(it) }
+            removeAllViews()
+            buttons.chunked(columns).forEachIndexed { j, items ->
+                val line = LinearLayout(context).apply { isBaselineAligned = false }
+                items.forEachIndexed { k, item ->
+                    line.addView(item, LayoutParams(0, -2, 1f).apply { if (k > 0) marginStart = gap })
+                }
+                addView(line, LayoutParams(-1, -2).apply { if (j > 0) topMargin = gap })
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }

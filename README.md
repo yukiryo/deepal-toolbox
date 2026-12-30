@@ -8,7 +8,7 @@
 
 应用自动缩放 · 强制锁定横屏 · 媒体增强（HUD 歌词 / 主页媒体卡片 / 氛围灯律动 / 桌面灵动岛）· APK 适配与安装
 
-[![稳定版](https://img.shields.io/badge/稳定版-v2.5.2-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
+[![稳定版](https://img.shields.io/badge/稳定版-v2.6.0-1f6feb?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases/latest)
 [![预发布](https://img.shields.io/badge/预发布-暂无-f0a030?style=flat-square)](https://github.com/yukiryo/deepal-toolbox/releases)
 [![Stars](https://img.shields.io/github/stars/yukiryo/deepal-toolbox?style=flat-square&label=Stars)](https://github.com/yukiryo/deepal-toolbox/stargazers)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
@@ -48,34 +48,34 @@
 
 <img src="docs/screenshots/01-home.png" alt="工具箱首页" width="100%">
 
-<sub>工具箱首页：六大工具一屏直达，左侧一体化侧边栏</sub>
+<sub>工具箱总览主页（默认「灵动磁贴盘」样式，可在关于页切换 4 套 M3E 布局）；左侧五项一级导航支持点击左上角图标收起为纯图标窄栏</sub>
 
 <br><br>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/02-media.png" alt="媒体增强"><br><sub><b>媒体增强</b>：HUD 歌词开关、歌词源并发测速、正在播放</sub></td>
-<td width="50%"><img src="docs/screenshots/03-scale.png" alt="应用自动缩放"><br><sub><b>应用自动缩放</b>：按应用添加规则，右侧显示执行方式与监测服务状态</sub></td>
+<td width="50%"><img src="docs/screenshots/02-media.png" alt="媒体增强"><br><sub><b>媒体增强</b>：HUD 歌词 / 主页卡片 / 灵动岛 / 氛围灯四项平级视图切换，纯平暗槽预览与效果颜色一键直选</sub></td>
+<td width="50%"><img src="docs/screenshots/03-scale.png" alt="应用自动缩放"><br><sub><b>应用 · 自动缩放</b>：四分段标签收纳应用工具，独立分段卡片与右侧系统操作状态一目了然</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/screenshots/04-apk.png" alt="修改 APK"><br><sub><b>修改 APK</b>：分屏兼容 / 应用内 DPI 工具，本地重签名</sub></td>
-<td width="50%"><img src="docs/screenshots/05-background.png" alt="后台与开机"><br><sub><b>后台与开机</b>：后台保活与开机自动恢复清单</sub></td>
+<td width="50%"><img src="docs/screenshots/04-apk.png" alt="修改 APK"><br><sub><b>应用 · 修改 APK</b>：分屏兼容与应用内 DPI 注入，同心图标底板与双栏输出操作区</sub></td>
+<td width="50%"><img src="docs/screenshots/05-background.png" alt="后台与开机"><br><sub><b>后台与开机</b>：顶部保护状态头卡与 9 瓣曲奇计数，左侧分组开关与右侧恢复清单清晰对齐</sub></td>
 </tr>
 </table>
 
 <img src="docs/screenshots/06-about.png" alt="关于" width="100%">
 
-<sub>关于页：全局执行方式单选、下载加速节点、诊断与反馈入口</sub>
+<sub>关于页：内置 4 套「车机主页样式」带缩略图直选、折叠式执行方式配置、版本更新与脱敏诊断导出</sub>
 
 </div>
 
-> 截图说明：手机「连接」「安装」页新截图实拍于 Android 14 模拟器（1080×2400 / 420dpi），其余页面实拍于 MuMu 模拟器（车机 2560×1440 / 1280dpi、手机「工具」「更多」1080×2400 / 420dpi），均为**浅色（跟随系统）界面**；HUD、主页媒体卡片与氛围灯效果需在实车验证。手机端的伴侣导航见[手机端伴侣](#手机端伴侣)。
+> 截图说明：全部 10 张截图均实拍于 MuMu Android 15 模拟器**日间（浅色）模式**——车机 6 页采用 L06 规格（2560×1440 / 1280dpi，默认「灵动磁贴盘」主页样式），手机伴侣 4 页采用主流手机竖屏规格（1080×2400 / 420dpi）；HUD、主页媒体卡片与氛围灯效果需在实车验证。手机端的伴侣导航见[手机端伴侣](#手机端伴侣)。
 
 ---
 
 ## 功能一览
 
-表中「可用」列为 **2.5.2 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
+表中「可用」列为 **2.6.0 正式版**已发布的能力。仍在使用 1.4.0 的用户需先升级，才能使用标有「2.0 新增」的模块（见 [CHANGELOG](CHANGELOG.md)）。
 
 | 模块 | 能做什么 | 可用 | 前提 |
 | --- | --- | :---: | :---: |
@@ -89,10 +89,10 @@
 | **安装 APK** | 本机 ADB / Shizuku 安装、系统安装器、远端 ADB（IPv4/IPv6）搜索安装、应用内检测更新（优先更新清单与 Atom 备用通道，不依赖 API 限流）与真实速度测速多节点下载（下载慢自动切换节点、节点列表可在线刷新）；支持直接选择 QQ / 微信保存的 `.apk.1`、`.apk.2` 等安装包，也可在 QQ / 微信 / 文件管理里选择用工具箱打开并校验安装 | ✅ | 本机安装与自更新需所选执行方式就绪；系统安装器与远端 ADB 独立 |
 | **全局执行方式**（2.0 新增） | 在「关于」页统一选择本机 ADB 或 Shizuku，缩放、横屏、安装、更新与开机恢复共同跟随；不再逐页切换、不静默回退 | ✅ | — |
 | **手机一键装到车机**（2.0 新增） | 手机与车机同一 Wi-Fi 或热点时，手机离线取用自身安装包，自动发现车机、处理调试授权，一键推送并自动打开；伴侣「连接」页与「安装」页顶部均提供醒目直达入口，底部工作表展示 4 步进度，已连接车机时直接复用当前会话推送并保持不断开 | ✅ | 车机 ADB 可连接并允许调试，无需预装工具箱 |
-| **手机端伴侣**（2.0 新增） | 手机竖屏自动进入伴侣形态，底部采用连接 / 安装 / 工具三项悬浮胶囊导航，右上角 `i` 图标进入独立「更多」页，支持连接页快捷跳转与安装页置顶一键装到车机（工作表承载多设备选择与 M3 进度条百分比）、搜索进度与失败提示、推送本机应用与分片 APK（含 QQ / 微信 `.apk.1` 等）、外部打开的安装包可选择安装到本机或车机、传文件、截车机屏、管理车机应用、远程激活 Shizuku、配置 GitHub 令牌与下载加速节点 | ✅ | 手机与车机同一 Wi-Fi 或热点，车机已开启调试授权 |
-| **车机界面预览** | 在手机上体验六个车机工具的示例操作，退出后清空本次模拟状态 | ✅ | 手机伴侣「更多」页，无需连接车机 |
+| **手机端伴侣**（2.0 新增） | 手机竖屏自动进入伴侣形态，采用 Material 3 Expressive 视觉与紧致单色悬浮胶囊底栏（连接 / 安装 / 工具，选中展开文字、进入次级页或弹键盘时弹簧隐藏），保留原版「深蓝 L06」连接头图与互联插画，右上角 `i` 图标进入独立「更多」页；支持一键安装工具箱到车机（工作表承载多设备选择与 M3 进度条百分比）、搜索进度与失败提示、推送本机应用与分片 APK（含 QQ / 微信 `.apk.1` 等）、外部打开的安装包可选择安装到本机或车机、2×2 大触控磁贴工具页（传文件、截车机屏、管理车机应用、远程激活 Shizuku）、配置 GitHub 令牌与下载加速节点 | ✅ | 手机与车机同一 Wi-Fi 或热点，车机已开启调试授权 |
+| **车机界面预览** | 在手机上离线体验 4 套车机 M3E 主页样式与六大车机工具示例操作，退出后清空本次模拟状态 | ✅ | 手机伴侣「更多」页，无需连接车机 |
 | **后台与开机** | 前台常驻服务减少被系统清理；开机后等待执行方式就绪，自动恢复缩放、横屏与媒体增强 | ✅ | 通知显示权限；建议加入电池优化白名单 |
-| **界面与引导** | 首次安装 3 步引导、夜间模式圆形波纹切换、一体化侧边栏、100%～200% 界面大小调节 | ✅ | — |
+| **界面与引导** | Material 3 Expressive 纯平色阶与同心圆角、4 套可选车机主页样式（默认「灵动磁贴盘」，在关于页即时切换）、五项一级导航（点左上角图标展开/收起纯图标窄栏）、弹簧物理动效、弹窗防裁切限高保护、首次安装 3 步引导、夜间模式圆形波纹切换、100%～200% 界面大小调节 | ✅ | — |
 
 - **1.4.0 差异**：1.4.0 中自动缩放与强制锁定横屏只支持 Shizuku，本机 ADB 仅用于「安装 APK」与应用内更新；2.0 起本机 ADB 成为与 Shizuku 并列的全局执行方式，并新增手机一键装到车机与手机端伴侣。
 
@@ -100,16 +100,16 @@
 
 ## 手机端伴侣
 
-在**手机竖屏**打开工具箱，会自动进入「手机伴侣」形态；横屏、宽屏与车机形态仍保留原来的六个工具界面。手机变成车机的遥控器：连上同一网络的车机后，装应用、传文件、截屏、管应用都在手机上完成，**车机不需要预装工具箱**。底部是「连接 / 安装 / 工具」三项悬浮胶囊导航，右上角 `i` 图标进入独立「更多」页。
+在**手机竖屏**打开工具箱，会自动进入「手机伴侣」形态；横屏、宽屏与车机形态则呈现 Material 3 Expressive 五项一级导航与总览主页（完整保留全部六大核心工具）。手机变成车机的遥控器：连上同一网络的车机后，装应用、传文件、截屏、管应用都在手机上完成，**车机不需要预装工具箱**。底部为「连接 / 安装 / 工具」紧致单色悬浮胶囊导航（选中项展开文字，进入次级页或弹出键盘时平滑收隐），右上角 `i` 图标进入独立「更多」页。
 
 <div align="center">
 
 <table>
 <tr>
-<td width="25%"><img src="docs/screenshots/07-phone-connect.png" alt="连接"><br><sub><b>连接</b>：状态卡片、一键安装快捷入口、搜索网络与手动输入</sub></td>
-<td width="25%"><img src="docs/screenshots/08-phone-install.png" alt="安装"><br><sub><b>安装</b>：置顶一键安装到车机主卡、从文件安装与本机应用</sub></td>
-<td width="25%"><img src="docs/screenshots/09-phone-tools.png" alt="工具"><br><sub><b>工具</b>：传文件、截车机屏、车机应用管理、激活 Shizuku</sub></td>
-<td width="25%"><img src="docs/screenshots/10-phone-more.png" alt="更多"><br><sub><b>更多</b>：右上角 <code>i</code> 进入；车机界面预览、按真实速度测速下载节点、更新与 GitHub 令牌</sub></td>
+<td width="25%"><img src="docs/screenshots/07-phone-connect.png" alt="连接"><br><sub><b>连接</b>：原版「深蓝 L06」互联头图、一键安装快捷入口、手动输入与紧致悬浮底栏</sub></td>
+<td width="25%"><img src="docs/screenshots/08-phone-install.png" alt="安装"><br><sub><b>安装</b>：32dp 一键安装工具箱主色卡、选择 APK 文件与本机应用推送</sub></td>
+<td width="25%"><img src="docs/screenshots/09-phone-tools.png" alt="工具"><br><sub><b>工具</b>：2×2 大触控磁贴（传文件、截车机屏、应用管理、激活 Shizuku）</sub></td>
+<td width="25%"><img src="docs/screenshots/10-phone-more.png" alt="更多"><br><sub><b>更多</b>：右上角 <code>i</code> 进入（底栏收隐）；4 套 M3E 车机界面预览、更新测速、令牌与诊断</sub></td>
 </tr>
 </table>
 
@@ -144,8 +144,8 @@
 
 | 通道 | 版本 | 说明 |
 | --- | --- | --- |
-| **正式版** | [v2.5.2](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
-| **上一正式版** | [v2.5.1](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.5.1) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
+| **正式版** | [v2.6.0](https://github.com/yukiryo/deepal-toolbox/releases/latest) | 应用内「检查更新」读取此通道 |
+| **上一正式版** | [v2.5.2](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.5.2) | 保留供参考，versionCode 更低，无法直接覆盖降级 |
 
 ### 安装步骤
 
@@ -180,11 +180,11 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 当前正式版 | `2.5.2` / versionCode 101（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
-| 上一正式版 | `2.5.1` / versionCode 100（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.5.1)） |
-| 已发布版本 | 57 个 Release（含 Pre-release） |
-| 代码规模 | 156 个 Kotlin 源文件，约 5.0 万行非空代码 |
-| 单元测试 | 67 个测试文件、801 项 `@Test` |
+| 当前正式版 | `2.6.0` / versionCode 102（[Release](https://github.com/yukiryo/deepal-toolbox/releases/latest)） |
+| 上一正式版 | `2.5.2` / versionCode 101（[Release](https://github.com/yukiryo/deepal-toolbox/releases/tag/v2.5.2)） |
+| 已发布版本 | 60 个 Release（含 Pre-release） |
+| 代码规模 | 174 个 Kotlin 源文件，约 5.7 万行非空代码 |
+| 单元测试 | 71 个测试文件（70 套测试类）、885 项 `@Test` |
 | 支持系统 | Android 8.0（API 26）及以上，targetSdk 36 |
 | 开源协议 | GNU GPL-3.0 |
 

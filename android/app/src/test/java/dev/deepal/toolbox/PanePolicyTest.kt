@@ -1,18 +1,12 @@
 package dev.deepal.toolbox
 
+import dev.deepal.toolbox.ui.Glyph
 import dev.deepal.toolbox.ui.NavigationMode
+import dev.deepal.toolbox.ui.RailDestination
 import dev.deepal.toolbox.ui.layout.PanePolicy
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * 修正版 M3 两窗格策略单测（宿主 JVM，不依赖 Android 框架）。
- * 对应官方文档出处写在 [PanePolicy] 中：
- * - 断点：https://m3.material.io/foundations/layout/breakpoints
- * - 支持窗格（24dp spacer + 360dp 固定宽）：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
- * - 列表行高：https://m3.material.io/components/lists/specs
- * - 统一间距：https://m3.material.io/foundations/layout/grids-spacing/spacing
- */
 class PanePolicyTest {
     @Test fun navigationKeepsTheLogoAndReservesOnlyTheVisibleRailWidth() {
         for (expanded in listOf(false, true)) {
@@ -30,6 +24,22 @@ class PanePolicyTest {
         }
     }
 
+    @Test fun logoYieldsToBackOnToolsAndDrawerRemainsReachable() {
+        for (mode in NavigationMode.entries) {
+            assertEquals(mode == NavigationMode.LOGO, mode.showsToolbarLogo(home = true))
+            assertEquals(false, mode.showsToolbarLogo(home = false))
+            assertEquals(mode == NavigationMode.LOGO || mode == NavigationMode.DRAWER, mode.usesDrawer)
+        }
+    }
+
+    @Test fun navigationIconsAreBoundToDestinations() {
+        assertEquals(Glyph.HOME, RailDestination.HOME.glyph)
+        assertEquals(Glyph.APP, RailDestination.APPS.glyph)
+        assertEquals(Glyph.MUSIC, RailDestination.MEDIA.glyph)
+        assertEquals(Glyph.BOOT, RailDestination.BACKGROUND.glyph)
+        assertEquals(Glyph.INFO, RailDestination.ABOUT.glyph)
+    }
+
     @Test fun railAndDashboardUseRemainingSpace() {
         for ((w, h, rail) in listOf(Triple(1280,720,100), Triple(853,480,88), Triple(640,360,72))) {
             assertEquals(rail, PanePolicy.railWidth(w.toFloat(), h.toFloat()))
@@ -38,58 +48,75 @@ class PanePolicyTest {
         assertEquals(false, PanePolicy.overviewColumns(568f, 290f, 1f))
         assertEquals(false, PanePolicy.overviewColumns(765f, 410f, 1.5f))
         assertEquals(false, PanePolicy.overviewColumns(1180f, 200f, 1f))
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(765f, 480f, 1f))
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(900f, 320f, 1f))
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(900f, 720f, 2f))
-        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.toolMode(1180f, 720f, 1f))
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(1400f, 720f, 2f))
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.toolMode(930f, 432f - 54f - 52f, 1f))
     }
 
-
-    @Test
-    fun compactAndMediumUseStackedPanes() {
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.paneMode(320f))
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.paneMode(599f))
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.paneMode(600f))
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.paneMode(839f))
+    @Test fun wholeWindowDecidesInsetsAndToolbarEvenWithRailVisible() {
+        for ((width, expected) in listOf(
+            839.99f to PanePolicy.Size.SHORT, 840f to PanePolicy.Size.MEDIUM,
+            999.99f to PanePolicy.Size.MEDIUM, 1000f to PanePolicy.Size.WIDE
+        )) assertEquals(expected, PanePolicy.size(width))
+        assertEquals(listOf(10f, 16f, 24f), PanePolicy.Size.entries.map { it.edge })
+        assertEquals(listOf(8f, 12f, 18f), PanePolicy.Size.entries.map { it.tabGap })
+        assertEquals(listOf(52f, 64f, 78f), PanePolicy.Size.entries.map { it.bar })
+        assertEquals(listOf(21f, 24f, 28f), PanePolicy.Size.entries.map { it.title })
     }
 
-    @Test
-    fun expandedAndWiderUseSideBySidePanes() {
-        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.paneMode(840f))
-        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.paneMode(853f))
-        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.paneMode(1000f))
-        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.paneMode(1200f))
-        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.paneMode(1600f))
-        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.paneMode(2560f))
+    @Test fun fiveScalesUseTheRealWidthLeftByNavigation() {
+        for ((w, h) in listOf(1280 to 720, 1024 to 576, 853 to 480, 731 to 411, 640 to 360)) {
+            val size = PanePolicy.size(w.toFloat())
+            val width = w - PanePolicy.railWidth(w.toFloat(), h.toFloat())
+            val height = h - size.bar - 48 - size.tabGap
+            val expected = if (w >= 840) PanePolicy.PaneMode.SIDE_BY_SIDE else PanePolicy.PaneMode.STACKED
+            assertEquals(expected, PanePolicy.toolMode(size, width.toFloat(), height, 1f))
+        }
+        assertEquals(513f, PanePolicy.focusWidth(PanePolicy.Size.WIDE, 1180f), .1f)
+        assertEquals(394.44f, PanePolicy.focusWidth(PanePolicy.Size.WIDE, 924f), .1f)
+        assertEquals(331.94f, PanePolicy.focusWidth(PanePolicy.Size.MEDIUM, 765f), .1f)
     }
 
-    @Test
-    fun expandedBreakpointIsExactBoundary() {
-        assertEquals(PanePolicy.PaneMode.STACKED, PanePolicy.paneMode(839.5f))
-        assertEquals(PanePolicy.PaneMode.SIDE_BY_SIDE, PanePolicy.paneMode(840f))
-        assertEquals(840f, PanePolicy.EXPANDED_MIN_WIDTH_DP, 0f)
+    @Test fun compactAndExpandedWindowBoundariesAccountForRailAndFont() {
+        val stack = PanePolicy.PaneMode.STACKED
+        val columns = PanePolicy.PaneMode.SIDE_BY_SIDE
+        for (w in listOf(320f, 599f, 600f, 839f, 839.5f)) {
+            assertEquals(stack, PanePolicy.toolMode(PanePolicy.size(w), w, 720f, 1f))
+        }
+        for (w in listOf(840f, 853f, 1000f, 1200f, 1600f, 2560f)) {
+            val width = w - PanePolicy.railWidth(w, 720f)
+            assertEquals(columns, PanePolicy.toolMode(PanePolicy.size(w), width, 720f, 1f))
+        }
+        assertEquals(columns, PanePolicy.toolMode(PanePolicy.Size.MEDIUM, 765f, 480f, 1f))
+        assertEquals(stack, PanePolicy.toolMode(PanePolicy.Size.MEDIUM, 900f, 320f, 1f))
+        assertEquals(stack, PanePolicy.toolMode(PanePolicy.Size.MEDIUM, 900f, 720f, 2f))
+        assertEquals(stack, PanePolicy.toolMode(PanePolicy.Size.WIDE, 1400f, 720f, 2f))
     }
 
-    @Test
-    fun supportingPaneIsFixedWidthOnlyWhenSideBySide() {
-        assertEquals(
-            360f,
-            PanePolicy.supportingPaneWidthDp(PanePolicy.PaneMode.SIDE_BY_SIDE),
-            0f
-        )
-        assertEquals(0f, PanePolicy.supportingPaneWidthDp(PanePolicy.PaneMode.STACKED), 0f)
-        assertEquals(360f, PanePolicy.SUPPORTING_PANE_WIDTH_DP, 0f)
-    }
-
-    @Test
-    fun paneSpacerIsTwentyFourDpAcrossModes() {
-        assertEquals(24f, PanePolicy.PANE_SPACER_DP, 0f)
-        assertEquals(24f, PanePolicy.paneSpacerDp(PanePolicy.PaneMode.SIDE_BY_SIDE), 0f)
-        assertEquals(24f, PanePolicy.paneSpacerDp(PanePolicy.PaneMode.STACKED), 0f)
+    @Test fun columnsShareCappedContentAfterBothInsetsAndOneGap() {
+        val wide = PanePolicy.Size.WIDE
         assertEquals(16f, PanePolicy.GAP_DP, 0f)
         assertEquals(1f, PanePolicy.SEPARATOR_DP, 0f)
+        assertEquals(24f, wide.edge, 0f)
+        assertEquals(1.16f, PanePolicy.SUPPORT_WEIGHT, 0f)
+        val left = PanePolicy.focusWidth(wide, 1180f)
+        assertEquals(595.04f, left * PanePolicy.SUPPORT_WEIGHT, .1f)
+        assertEquals(1180f, left * (1f + PanePolicy.SUPPORT_WEIGHT) + 3 * wide.edge, .01f)
+        assertEquals(1200f, PanePolicy.MAX_PAGE_WIDTH_DP, 0f)
+        assertEquals(PanePolicy.focusWidth(wide, 1200f), PanePolicy.focusWidth(wide, 2560f), 0f)
+    }
+
+    @Test fun noPhantomTabsOnPagesWithoutSegments() {
+        val size = PanePolicy.Size.MEDIUM
+        val columns = PanePolicy.PaneMode.SIDE_BY_SIDE
+        val stack = PanePolicy.PaneMode.STACKED
+        assertEquals(columns, PanePolicy.toolMode(size, 765f, 366f, 1f))
+        assertEquals(columns, PanePolicy.toolMode(size, 752f, 356f, 1f))
+        assertEquals(columns, PanePolicy.toolMode(size, 765f, 350f, 1f))
+        assertEquals(stack, PanePolicy.toolMode(size, 765f, 350f - size.tabGap - 48f, 1f))
+        assertEquals(stack, PanePolicy.toolMode(size, 685f, 600f, 1f))
+        assertEquals(stack, PanePolicy.toolMode(size, 765f, 356f, 1.3f))
+        assertEquals(stack, PanePolicy.toolMode(PanePolicy.Size.WIDE, 1180f, 720f, 2f))
+        assertEquals(stack, PanePolicy.toolMode(PanePolicy.Size.SHORT, 780f, 1200f, 1f))
+        assertEquals(stack, PanePolicy.toolMode(PanePolicy.Size.WIDE, 930f, 326f, 1f))
+        assertEquals(columns, PanePolicy.toolMode(PanePolicy.Size.WIDE, 1180f, 576f, 1.5f))
     }
 
     @Test

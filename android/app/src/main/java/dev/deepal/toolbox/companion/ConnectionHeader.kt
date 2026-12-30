@@ -1,8 +1,9 @@
 package dev.deepal.toolbox.companion
 
+import android.animation.ArgbEvaluator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Color
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
@@ -10,12 +11,14 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import com.google.android.material.button.MaterialButton
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.RemoteSessionPhase
+import dev.deepal.toolbox.companion.CompanionUiPolicy.Primary
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.*
 
-internal enum class LinkStage(val title: String, val glyph: Glyph, val tone: LinkTone? = null) {
+internal enum class LinkStage(val title: String, val glyph: Glyph, val tone: LinkTone = LinkTone.IDLE) {
     OFFLINE("未连接", Glyph.WIFI),
     SCANNING("搜索中", Glyph.SEARCH, LinkTone.BUSY),
     FOUND("发现车机", Glyph.CAR),
@@ -40,49 +43,113 @@ internal fun CompanionState.linkStage(): LinkStage = when {
 }
 
 internal class ConnectionHeader(context: Context) : LinearLayout(context) {
-    private val compact = resources.configuration.let { it.screenWidthDp <= 360 || it.screenHeightDp < 730 }
-    private val accent = if (context.linkNight) 0xffd9ff6c.toInt() else 0xffdeff72.toInt()
-    private val ink = if (context.linkNight) 0xff11254e.toInt() else 0xff10264c.toInt()
-    private val status = context.caption("", 13f, ink, true).apply {
+    private val compact = context.phoneCompact
+    private val big = resources.configuration.fontScale > 1.3f
+    private val accent = context.colorOf(R.color.companion_hero_accent)
+    private val ink = context.colorOf(R.color.companion_hero_on_accent)
+    private val statusFace = context.face(context.colorOf(LinkTone.IDLE.pill), 30f)
+    private var statusColor: ValueAnimator? = null
+    private var primaryColor: ValueAnimator? = null
+    private val status = context.caption("", if (big) 12f else 13f, ink, true).apply {
+        background = statusFace
         setPadding(context.dp(10f), context.dp(5f), context.dp(10f), context.dp(5f))
         compoundDrawablePadding = context.dp(5f)
         gravity = Gravity.CENTER
     }
-    private val message = context.caption("", 14f, if (context.linkNight) 0xffdce5ff.toInt() else 0xffe2eaff.toInt())
+    private val message = context.caption("", 14f, context.colorOf(R.color.companion_hero_detail))
     private val art = ConnectionArtwork(context)
     private var current: LinkStage? = null
+    private var currentAction: Primary? = null
+    private val primary = context.button("", ButtonStyle.FILLED) { }
+
 
     init {
         orientation = VERTICAL
         val pad = context.dp(if (compact) 12f else 16f)
         setPadding(pad, context.dp(if (compact) 14f else 17f), pad, context.dp(if (compact) 12f else 15f))
-        background = context.face(if (context.linkNight) 0xff18358d.toInt() else 0xff2549c6.toInt(),
+        background = context.face(context.colorOf(R.color.companion_hero_surface),
             if (compact) 26f else 30f, if (compact) 36f else 42f)
         val brand = SpannableString("深蓝 L06").apply {
             setSpan(RelativeSizeSpan(1.19f), 3, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        val stack = resources.configuration.fontScale > if (compact) 1.1f else 1.45f
+        val stack = resources.configuration.fontScale > if (compact) 1.15f else 1.45f
         addView(LinearLayout(context).apply {
             orientation = if (stack) VERTICAL else HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isBaselineAligned = false
-            addView(context.caption(brand, if (compact) 21f else 23f, Color.WHITE, true),
+            addView(context.caption(brand, if (!big) 23f else if (compact) 17f else 18.5f, context.colorOf(R.color.companion_hero_on_surface), true),
                 if (stack) LayoutParams(-1, -2) else LayoutParams(0, -2, 1f))
             addView(status, LayoutParams(-2, -2).apply { if (stack) topMargin = context.dp(5f) })
-        }, LayoutParams(-1, -2))
+        }, LayoutParams(-1, -2).apply {
+            marginStart = context.toolPx(3f)
+            marginEnd = marginStart
+        })
         message.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        addView(message, LayoutParams(-1, -2).apply { topMargin = context.dp(7f) })
+        addView(message, LayoutParams(-1, -2).apply {
+            topMargin = context.toolPx(7f)
+            marginStart = context.toolPx(3f)
+            marginEnd = marginStart
+        })
         addView(art, LayoutParams(-2, -2).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = context.dp(6f)
+            topMargin = context.toolPx(if (big && compact) 4f else 6f)
         })
+        addView(primary, LayoutParams(-1, -2).apply { topMargin = context.toolPx(if (big && compact) 7f else 9f) })
     }
 
-    fun stylePrimary(button: MaterialButton, glyph: Glyph) {
-        val busy = glyph == Glyph.DISMISS
-        button.apply {
-            val foreground = if (busy) LinkTone.BUSY.ink else ink
-            backgroundTintList = ColorStateList.valueOf(if (busy) LinkTone.BUSY.pill else accent)
+    fun onPrimary(action: (Primary) -> Unit) {
+        primary.setOnClickListener { currentAction?.let(action) }
+    }
+
+    private fun transitionColor(from: Int?, to: Int, paint: (Int) -> Unit): ValueAnimator? {
+        if (from == null || from == to || !isLaidOut || !isShown || !ToolboxMotion.isMotionEnabled(context)) {
+            paint(to)
+            return null
+        }
+        return ValueAnimator.ofObject(ArgbEvaluator(), from, to).apply {
+            duration = 200L
+            interpolator = ToolboxMotion.STANDARD
+            addUpdateListener { paint(it.animatedValue as Int) }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        statusColor?.end()
+        primaryColor?.end()
+        statusColor = null
+        primaryColor = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun stylePrimary(key: Primary) {
+        if (key == currentAction) return
+        currentAction = key
+        val (label, glyph) = when (key) {
+            Primary.SEARCH -> "搜索当前网络" to Glyph.SEARCH
+            Primary.RESCAN -> "重新搜索" to Glyph.RETRY
+            Primary.CONNECT -> "连接车机" to Glyph.LINK
+            Primary.CHOOSE -> "选择车机" to Glyph.CAR
+            Primary.RETRY -> "重试连接" to Glyph.RETRY
+            Primary.INSTALL -> "去安装应用" to Glyph.INSTALL
+            Primary.CANCEL_SCAN -> "取消搜索" to Glyph.DISMISS
+            Primary.CANCEL -> "取消并断开" to Glyph.DISMISS
+            Primary.LEAVING -> "正在断开" to Glyph.LINK
+        }
+        val busy = glyph == Glyph.DISMISS || key == Primary.LEAVING
+        primary.apply {
+            text = label
+            textSize = 16f
+            includeFontPadding = false
+            letterSpacing = 0f
+            iconSize = context.toolPx(23f)
+            iconPadding = context.toolPx(9f)
+            val foreground = if (busy) context.colorOf(LinkTone.BUSY.ink) else ink
+            primaryColor?.cancel()
+            val target = if (busy) context.colorOf(LinkTone.BUSY.pill) else accent
+            primaryColor = transitionColor(backgroundTintList?.defaultColor, target) {
+                backgroundTintList = ColorStateList.valueOf(it)
+            }
             setTextColor(foreground)
             icon = glyph.drawable(context, foreground, 23)
             iconTint = ColorStateList.valueOf(foreground)
@@ -98,19 +165,25 @@ internal class ConnectionHeader(context: Context) : LinearLayout(context) {
     }
 
     fun bind(state: CompanionState, detail: CompanionStatus) {
+        stylePrimary(CompanionUiPolicy.primary(state))
+        primary.setToolAvailable(currentAction != Primary.LEAVING && !state.quickInstall.busy)
         val stage = state.linkStage()
         val copy = if (stage == LinkStage.OFFLINE && state.message.isBlank() && state.session.message.isBlank())
             "手机与车机需连接同一 Wi-Fi 或热点" else detail.message
-        if (message.text != copy) message.text = copy
+        message.setTextAnimated(copy)
         if (current == stage) return
         current = stage
-        val tone = stage.tone ?: if (context.linkNight) LinkTone.NIGHT else LinkTone.DAY
+        val tone = stage.tone
+        val statusInk = context.colorOf(tone.ink)
         art.bind(tone, stage.glyph)
-        status.background = context.face(tone.pill, 30f)
-        status.setTextColor(tone.ink)
+        statusColor?.cancel()
+        statusColor = transitionColor(statusFace.color?.defaultColor, context.colorOf(tone.pill)) {
+            statusFace.setColor(it)
+        }
+        status.setTextColor(statusInk)
         status.text = stage.title
         val badge = if (stage == LinkStage.OFFLINE) Glyph.LINK else stage.glyph
-        status.setCompoundDrawablesRelativeWithIntrinsicBounds(badge.drawable(context, tone.ink, 16), null, null, null)
+        status.setCompoundDrawablesRelativeWithIntrinsicBounds(if (big) null else badge.drawable(context, statusInk, 16), null, null, null)
         ToolboxDiagnostics.event("companion_ui", "connection_header", DiagnosticResult.SUCCESS, "stage=$stage")
     }
 }

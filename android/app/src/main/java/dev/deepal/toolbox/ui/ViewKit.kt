@@ -20,6 +20,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
@@ -30,13 +31,14 @@ import androidx.annotation.ColorRes
 import androidx.annotation.DrawableRes
 import androidx.annotation.StyleRes
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
@@ -111,7 +113,7 @@ fun Context.roundedRipple(
     val mask = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = radiusPx
-        setColor(Color.WHITE)
+        setColor(ColorUtils.setAlphaComponent(rippleColor, 255))
     }
     val rippleTint = ColorStateList.valueOf(rippleColor).withAlpha(32)
     return RippleDrawable(rippleTint, content, mask)
@@ -284,12 +286,11 @@ fun Context.iconPlate(
     addView(image, FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER))
 }
 
-fun Context.addPageHeader(column: LinearLayout, title: String, subtitle: String) {
-    column.addView(text(title, TextStyles.HeadlineMedium, TextTone.PRIMARY))
-    addSpace(column, 6)
-    column.addView(text(subtitle, TextStyles.BodyLarge, TextTone.SECONDARY))
-    addSpace(column, 20)
-}
+/** 局部使用精确取整，避免相邻短行和 3dp 行缝连续多出像素。 */
+internal fun Context.toolPx(dp: Float) = (dp * resources.displayMetrics.density).roundToInt()
+
+internal fun Context.toolSize(widthDp: Float) =
+    PanePolicy.size((this as? ToolDisplayContext)?.windowWidthDp ?: widthDp)
 
 fun Context.column(padding: Int = 24): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
@@ -317,33 +318,33 @@ fun Context.addDivider(column: LinearLayout, verticalMarginDp: Int = 12) {
 }
 
 fun Context.card(child: View, style: CardStyle = CardStyle.FILLED): MaterialCardView = MaterialCardView(this).apply {
+    setTag(R.id.deepal_motion_reveal_item, true)
     cardElevation = 0f
     maxCardElevation = 0f
     rippleColor = ColorStateList.valueOf(colorOf(R.color.deepal_primary)).withAlpha(24)
     when (style) {
         CardStyle.FILLED -> {
-            radius = dp(20f).toFloat()
+            radius = dp(22f).toFloat()
             strokeWidth = 0
             setCardBackgroundColor(colorOf(R.color.deepal_surface_container_low))
         }
         CardStyle.OUTLINED -> {
             radius = dp(16f).toFloat()
-            strokeWidth = dp(1f)
-            strokeColor = colorOf(R.color.deepal_outline_variant)
-            setCardBackgroundColor(colorOf(R.color.deepal_surface_container_lowest))
+            strokeWidth = 0
+            setCardBackgroundColor(colorOf(R.color.deepal_surface_container_low))
         }
         CardStyle.TONAL -> {
-            radius = dp(20f).toFloat()
+            radius = dp(22f).toFloat()
             strokeWidth = 0
             setCardBackgroundColor(colorOf(R.color.deepal_primary_container))
         }
         CardStyle.SUBTLE -> {
-            radius = dp(20f).toFloat()
+            radius = dp(22f).toFloat()
             strokeWidth = 0
             setCardBackgroundColor(colorOf(R.color.deepal_surface_container))
         }
         CardStyle.ERROR -> {
-            radius = dp(16f).toFloat()
+            radius = dp(22f).toFloat()
             strokeWidth = 0
             setCardBackgroundColor(colorOf(R.color.deepal_error_container))
         }
@@ -371,131 +372,38 @@ fun Context.addCard(
     return materialCard
 }
 
-/**
- * 修正版 M3 两窗格页面根容器（Supporting Pane）：
- * - 并排（可用宽度 ≥ 840dp）：左主窗格弹性宽（独立滚动），中间固定 24dp 标准间隙，
- *   右支持窗格固定 360dp 并以独立圆角容器铺满可视区高度（内部独立滚动、分区用 1dp 分隔线隔开）。
- * - 堆叠（可用宽度 < 840dp）：单层滚动容器内自上而下排布主窗格、24dp 间距、支持窗格。
- *
- * 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
- */
+/** 分段自身占用所需高度，正文无需预扣分段。 */
 fun Context.twoPanePageRoot(
     widthDp: Float,
     title: String? = null,
     subtitle: String? = null,
     mediaPreview: Boolean = false,
+    groupedActions: Boolean = false,
     focusContent: (LinearLayout) -> Unit,
     supportingContent: (LinearLayout) -> Unit
 ): View {
-    val heightDp = (this as? ToolDisplayContext)?.paneHeightDp
-        ?: (resources.displayMetrics.heightPixels / resources.displayMetrics.density)
-    val font = resources.configuration.fontScale
-    val mode = when {
-        !mediaPreview -> PanePolicy.toolMode(widthDp, heightDp, font)
-        PanePolicy.mediaColumns(widthDp, heightDp, font) -> PanePolicy.PaneMode.SIDE_BY_SIDE
-        else -> PanePolicy.PaneMode.STACKED
-    }
     val focus = paneColumn()
-    focusContent(focus)
-
-    val resultView: View = if (mode == PanePolicy.PaneMode.SIDE_BY_SIDE) {
-        val supporting = SupportingSectionColumnView(this).apply {
-            val inset = dp(if (mediaPreview) 14f else 20f)
-            setPadding(inset, dp(12f), inset, dp(12f))
-        }
-        supportingContent(supporting)
-
-        val focusArea = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        if (title != null) {
-            addPageHeader(focusArea, title, subtitle.orEmpty())
-        }
-        focusArea.addView(
-            focus,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        val scaffold = TwoPaneScaffold(this).apply {
-            bindSideBySide(focusArea, supporting, mediaPreview)
-        }
-        val bounded = MaxWidthFrameLayout(this, dp(PanePolicy.MAX_PAGE_WIDTH_DP)).apply {
-            markMotionRoot()
-            addView(
-                scaffold,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
-        FrameLayout(this).apply {
-            addView(
-                bounded,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    Gravity.CENTER_HORIZONTAL
-                )
-            )
-        }
-    } else {
-        val supporting = SupportingSectionColumnView(this).apply {
-            val pad = dp(20f)
-            setPadding(pad, pad, pad, pad)
-        }
-        supportingContent(supporting)
-
-        val rootColumn = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(
-                dp(PanePolicy.PAGE_HORIZONTAL_MARGIN_DP),
-                dp(PanePolicy.PAGE_VERTICAL_MARGIN_DP),
-                dp(PanePolicy.PAGE_HORIZONTAL_MARGIN_DP),
-                dp(20f)
-            )
-        }
-        if (title != null) {
-            addPageHeader(rootColumn, title, subtitle.orEmpty())
-        }
-        rootColumn.addView(
-            focus,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-        addSpace(rootColumn, PanePolicy.paneSpacerDp(mode).toInt())
-        val supportingCard = TwoPaneScaffold.createSupportingContainer(this).apply {
-            addView(
-                supporting,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
-        }
-        rootColumn.addView(
-            supportingCard,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-        scroll(rootColumn, maxWidthDp = PanePolicy.MAX_PAGE_WIDTH_DP.toInt())
+    // 顶栏已有页名，保留其它页仍需展示的操作说明。
+    if (title != null && !subtitle.isNullOrBlank()) {
+        focus.addView(caption(subtitle, 14f, colorOf(R.color.tool_muted)))
     }
-
-    logAction(
-        "ui",
-        "pane",
-        "两窗格：模式=${mode.name}；可用宽=${widthDp.roundToInt()}dp；窗格间距=${PanePolicy.paneSpacerDp(mode).toInt()}dp；支持窗格=" +
-            if (mode == PanePolicy.PaneMode.SIDE_BY_SIDE) "${PanePolicy.SUPPORTING_PANE_WIDTH_DP.toInt()}dp满高" else "堆叠弹性",
-        DiagnosticResult.SUCCESS
-    )
-    return resultView
+    focusContent(focus)
+    val supporting = SupportingSectionColumnView(this).apply {
+        if (!groupedActions) {
+            val inset = toolPx(if (mediaPreview) 14f else 18f)
+            setPadding(inset, toolPx(12f), inset, toolPx(12f))
+            background = face(colorOf(R.color.tool_panel), 32f)
+        }
+    }
+    supportingContent(supporting)
+    val scaffold = TwoPaneScaffold(this, toolSize(widthDp), focus, supporting)
+    val bounded = MaxWidthFrameLayout(this, toolPx(PanePolicy.MAX_PAGE_WIDTH_DP)).apply {
+        markMotionRoot()
+        addView(scaffold, MATCH_PARENT, MATCH_PARENT)
+    }
+    return FrameLayout(this).apply {
+        addView(bounded, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER_HORIZONTAL))
+    }
 }
 
 /** 窗格内单列容器：自然高度，卡片之间固定 16dp（M3 spacing：间距统一，不随内容变化）。 */
@@ -532,52 +440,6 @@ fun Context.addPaneCard(pane: LinearLayout, title: String? = null): LinearLayout
         )
     )
     return content
-}
-
-/** 后台与关于复用总览配色。保留原卡片容器，继续由两窗格控制间距和滚动。 */
-internal fun Context.addM3ePaneCard(
-    pane: LinearLayout,
-    title: String,
-    glyph: Glyph,
-    @ColorRes backgroundRes: Int = R.color.overview_sheet
-): LinearLayout = addPaneCard(pane, title).also { styleM3ePaneCard(it, glyph, backgroundRes) }
-
-internal fun Context.styleM3ePaneCard(
-    content: LinearLayout,
-    glyph: Glyph?,
-    @ColorRes backgroundRes: Int = R.color.overview_sheet
-) {
-    val warm = backgroundRes == R.color.overview_peach
-    content.paneCardHost().apply {
-        setCardBackgroundColor(colorOf(backgroundRes))
-        shapeAppearanceModel = shapeAppearanceModel.toBuilder()
-            .setAllCornerSizes(dp(24f).toFloat())
-            .setTopRightCornerSize(dp(if (warm || backgroundRes == R.color.overview_blue) 40f else 24f).toFloat())
-            .build()
-    }
-    val inset = dp(16f)
-    content.setPadding(inset, inset, inset, inset)
-    if (glyph != null) {
-        (content.getChildAt(0) as MaterialTextView).styleSectionTitle(glyph, warm)
-    }
-}
-
-private fun MaterialTextView.styleSectionTitle(glyph: Glyph, warm: Boolean = false) {
-    val ink = context.colorOf(if (warm) R.color.overview_warm else R.color.overview_ink)
-    val accent = context.colorOf(if (warm) R.color.overview_warm else R.color.overview_primary)
-    setTextColor(ink)
-    setTypeface(typeface, android.graphics.Typeface.BOLD)
-    textSize = 19f
-    includeFontPadding = false
-    gravity = Gravity.CENTER_VERTICAL
-    compoundDrawablePadding = context.dp(10f)
-    setCompoundDrawablesRelativeWithIntrinsicBounds(glyph.drawable(context, accent), null, null, null)
-}
-
-internal fun Context.addM3eSupportingSection(
-    supporting: LinearLayout, title: String, glyph: Glyph
-): LinearLayout = addSupportingSection(supporting).apply {
-    addView(text(title, TextStyles.TitleMedium).apply { styleSectionTitle(glyph) })
 }
 
 /** 卡内子分组容器：卡里需要整块显隐的内容，由 [addCardInset] 控制项间间距。 */
@@ -730,53 +592,253 @@ fun Context.addListRow(
     )
 }
 
-/** 同组行只在首尾使用大圆角。状态文字可由页面原有的轮询逻辑独立刷新。 */
-internal fun Context.addM3eRow(
-    column: LinearLayout,
-    title: String,
-    trailing: View,
+/** 方案 2 雕塑展台风统一 40dp 同心图标底板：常态 12dp 清晰圆角方底板，开启/活跃态形变为正圆 999dp primaryContainer。 */
+internal class ToolIconPlate(
+    context: Context,
+    private val glyph: Glyph,
+    active: Boolean = false,
+    private val tertiary: Boolean = false,
+    private val live: Boolean = false,
+    private val circle: Boolean = false
+) : FrameLayout(context) {
+    private val plateBg = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
+    private val icon = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private var currentActive: Boolean? = null
+
+    init {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        background = plateBg
+        val iconPx = context.toolPx(20f)
+        addView(icon, LayoutParams(iconPx, iconPx, Gravity.CENTER))
+        setActive(active)
+    }
+
+    fun setActive(active: Boolean) {
+        if (currentActive == active) return
+        currentActive = active
+        val bgRes = when {
+            active -> R.color.tool_container
+            tertiary -> R.color.home_m3e_tertiary_container
+            live -> R.color.home_m3e_live_container
+            else -> R.color.tool_container_surface
+        }
+        val fgRes = when {
+            active -> R.color.tool_on_container
+            tertiary -> R.color.home_m3e_on_tertiary_container
+            live -> R.color.home_m3e_on_live_container
+            else -> R.color.tool_primary
+        }
+        val radiusDp = if (active || circle) 999f else 12f
+        plateBg.setColor(context.colorOf(bgRes))
+        plateBg.cornerRadius = context.toolPx(radiusDp).toFloat()
+        icon.setImageDrawable(glyph.drawable(context, context.colorOf(fgRes), 20))
+        invalidate()
+    }
+}
+
+/** 更新分段行的上下圆角并同步波纹裁切遮罩，彻底消除折叠展开“葫芦掐腰”。 */
+internal fun View.updateSegmentedCorners(topDp: Float, bottomDp: Float) {
+    val bg = background as? GradientDrawable ?: return
+    val d = resources.displayMetrics.density
+    val top = topDp * d
+    val bottom = bottomDp * d
+    bg.cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+    updateTapShape(bg)
+}
+
+/** 一组相连的工具行。整行只提供一个点击目标和一个读屏焦点。 */
+internal fun Context.toolGroup(pane: LinearLayout) = cardColumn().also {
+    it.setTag(R.id.deepal_motion_reveal_item, true)
+    pane.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+}
+
+internal fun Context.buildToolRow(
+    label: MaterialTextView,
     detail: MaterialTextView? = null,
     glyph: Glyph? = null,
-    last: Boolean = false
-) {
-    val first = column.getChildAt(column.childCount - 1)?.getTag(R.id.deepal_list_row) != true
-    val top = if (first) 18f else 5f
-    val bottom = if (last) 18f else 5f
-    val switch = trailing as? MaterialSwitch
-    val surface = colorOf(if (switch != null) R.color.overview_sheet else R.color.overview_track)
-    val row = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        isBaselineAligned = false
+    toggle: MaterialSwitch? = null,
+    first: Boolean = false,
+    last: Boolean = false,
+    iconPlate: ToolIconPlate? = null,
+    tertiaryIcon: Boolean = false,
+    liveIcon: Boolean = false,
+    action: () -> Unit
+): View {
+    val top = if (first) 30f else 8f
+    val bottom = if (last) 30f else 8f
+    val row = ToolRowLayout(this).apply {
+        segmentFirst = first
+        segmentLast = last
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(if (detail == null) 52f else 68f)
-        setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
-        setTag(R.id.deepal_list_row, true)
-        background = face(surface, top, top, bottom, bottom)
-        if (switch != null) {
-            // 读屏焦点和选中状态只交给真实开关，整行触摸转发同一个点击事件。
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            setOnClickListener { if (switch.isEnabled) switch.performClick() }
-            attachPressFeedback(.988f)
+        isBaselineAligned = false
+        background = face(colorOf(R.color.tool_panel), top, top, bottom, bottom)
+        setPadding(toolPx(16f), toolPx(10f), toolPx(16f), toolPx(10f))
+        tap {
+            val help = blockedBy
+            if (help != null) help.revealRemedy() else action()
+        }
+        minimumHeight = toolPx(when {
+            toggle == null -> 56f
+            detail == null -> 60f
+            else -> 68f
+        })
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.text = listOfNotNull(label.text, detail?.text?.takeIf { it.isNotBlank() }).joinToString("，")
+                val switch = toggle != null && blockedBy == null
+                info.className = if (switch) "android.widget.Switch" else "android.widget.Button"
+                info.isCheckable = switch
+                info.isChecked = switch && toggle?.isChecked == true
+            }
         }
     }
-    if (glyph != null) {
-        row.addView(ImageView(this).apply {
-            setImageDrawable(glyph.drawable(context, colorOf(R.color.overview_primary), 21))
-        }, LinearLayout.LayoutParams(dp(24f), dp(24f)).apply { marginEnd = dp(10f) })
+    val leadingPlate = iconPlate ?: glyph?.let {
+        ToolIconPlate(this, it, active = toggle?.isChecked == true, tertiary = tertiaryIcon, live = liveIcon)
+    }
+    if (leadingPlate != null) {
+        row.addView(
+            leadingPlate,
+            LinearLayout.LayoutParams(toolPx(40f), toolPx(40f)).apply { marginEnd = toolPx(12f) }
+        )
     }
     val copy = cardColumn().apply {
-        addView(caption(title, if (switch != null) 17f else 16f, colorOf(R.color.overview_ink), switch != null))
-        if (detail != null) {
-            addSpace(this, 2)
-            detail.setTextColor(colorOf(R.color.overview_muted))
-            addView(detail)
-        }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        addView(label)
+        if (detail != null) addView(detail, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = toolPx(3f)
+        })
     }
     row.addView(copy, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-    row.addView(trailing, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10f) })
-    column.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-        topMargin = dp(if (first) 12f else 3f)
+    val end = toggle ?: ImageView(this).apply {
+        setImageDrawable(Glyph.NEXT.drawable(context, colorOf(R.color.tool_muted), 20))
+    }
+    end.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    end.isClickable = false
+    end.isFocusable = false
+    row.addView(end, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = toolPx(12f) })
+    return row
+}
+
+internal fun Context.addToolRow(
+    group: LinearLayout,
+    label: MaterialTextView,
+    detail: MaterialTextView? = null,
+    glyph: Glyph? = null,
+    toggle: MaterialSwitch? = null,
+    last: Boolean = false,
+    iconPlate: ToolIconPlate? = null,
+    tertiaryIcon: Boolean = false,
+    liveIcon: Boolean = false,
+    action: () -> Unit
+): View {
+    val first = group.childCount == 0
+    val row = buildToolRow(label, detail, glyph, toggle, first, last, iconPlate, tertiaryIcon, liveIcon, action)
+    group.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+        if (!first) topMargin = toolPx(4f)
     })
+    return row
+}
+
+private fun stateColors(state: Int, active: Int, normal: Int) =
+    ColorStateList(arrayOf(intArrayOf(state), intArrayOf()), intArrayOf(active, normal))
+
+internal fun Context.addToolSwitch(
+    group: LinearLayout, title: String, checked: Boolean, detail: String? = null,
+    last: Boolean = false, glyph: Glyph = Glyph.TUNE, onChange: (Boolean) -> Unit
+): View {
+    val primary = colorOf(R.color.tool_primary)
+    val plate = ToolIconPlate(this, glyph, active = checked)
+    val toggle = MaterialSwitch(this).apply {
+        isChecked = checked
+        minimumHeight = 0
+        minHeight = 0
+        setPadding(0, 0, 0, 0)
+        trackTintList = stateColors(android.R.attr.state_checked, primary, colorOf(R.color.tool_high))
+        trackDecorationTintList = stateColors(android.R.attr.state_checked, primary, colorOf(R.color.tool_control_outline))
+        thumbTintList = stateColors(android.R.attr.state_checked, colorOf(R.color.tool_on_primary), colorOf(R.color.tool_muted))
+        // 透明图标依然触发 Material 的带图标大圆点。关闭时移除图标，使用原生 16dp 圆点。
+        val check = Glyph.OK.drawable(context, primary, 16)
+        thumbIconTintList = ColorStateList.valueOf(primary)
+        thumbIconDrawable = if (checked) check else null
+        setOnCheckedChangeListener { _, enabled ->
+            thumbIconDrawable = if (enabled) check else null
+            plate.setActive(enabled)
+            onChange(enabled)
+        }
+    }
+    return addToolRow(group, caption(title, 16f, colorOf(R.color.tool_ink), true),
+        detail?.let { caption(it, 14f, colorOf(R.color.tool_muted)) }, glyph = glyph, toggle = toggle, last = last, iconPlate = plate) {
+        toggle.toggle()
+    }
+}
+
+internal fun errorBanner(context: Context): MaterialTextView {
+    val ink = context.colorOf(R.color.deepal_on_error_container)
+    return context.caption("", 14f, ink).apply {
+        background = context.face(context.colorOf(R.color.deepal_error_container), 22f)
+        val pad = context.toolPx(14f)
+        setPadding(pad, pad, pad, pad)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(Glyph.ALERT.drawable(context, ink), null, null, null)
+        compoundDrawablePadding = context.toolPx(9f)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        visibility = View.GONE
+    }
+}
+
+internal fun showStyledSnackbar(
+    host: View, message: CharSequence, anchor: View? = null, duration: Int = Snackbar.LENGTH_SHORT
+): Snackbar {
+    val context = host.context
+    val bar = Snackbar.make(context, host, message, duration)
+        .setAnimationMode(Snackbar.ANIMATION_MODE_SLIDE)
+        .setTextColor(context.colorOf(R.color.tool_surface))
+    anchor?.let(bar::setAnchorView)
+    bar.view.apply {
+        background = context.face(context.colorOf(R.color.tool_ink), 16f)
+        val margin = context.toolPx(16f)
+        // 重新交给 Material 记录原始边距，后续系统栏与锚点避让在此基础上叠加。
+        layoutParams = (layoutParams as ViewGroup.MarginLayoutParams).apply {
+            setMargins(margin, margin, margin, margin)
+        }
+    }
+    bar.show()
+    return bar
+}
+
+internal fun Context.toolNotice(message: String, tertiary: Boolean = false): View = LinearLayout(this).apply {
+    gravity = Gravity.CENTER_VERTICAL
+    minimumHeight = toolPx(48f)
+    setPadding(toolPx(14f), toolPx(12f), toolPx(14f), toolPx(12f))
+    val bgRes = if (tertiary) R.color.home_m3e_tertiary_container else R.color.tool_container
+    val fgRes = if (tertiary) R.color.home_m3e_on_tertiary_container else R.color.tool_on_container
+    background = face(colorOf(bgRes), 22f)
+    val ink = colorOf(fgRes)
+    addView(ImageView(context).apply { setImageDrawable(Glyph.INFO.drawable(context, ink, 20)) },
+        LinearLayout.LayoutParams(toolPx(20f), toolPx(20f)).apply { marginEnd = toolPx(10f) })
+    // 中文字体回退已按实际字形扩展行高，额外按拉丁字体补行距会重复加高。
+    addView(caption(message, 14f, ink))
+}
+
+internal fun Context.toolButton(
+    label: String, glyph: Glyph, style: ButtonStyle, action: () -> Unit
+): MaterialButton = button(label, style, action).apply {
+    icon = glyph.drawable(context, currentTextColor, 21)
+    iconSize = toolPx(21f)
+    iconPadding = toolPx(8f)
+    iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+    insetTop = 0
+    insetBottom = 0
+    minimumHeight = toolPx(48f)
+    setPadding(toolPx(20f), toolPx(10f), toolPx(20f), toolPx(10f))
+    textSize = 15f
+    letterSpacing = 0f
+    includeFontPadding = false
+    setTypeface(typeface, android.graphics.Typeface.BOLD)
 }
 
 /**
@@ -821,21 +883,6 @@ fun Context.addSupportingNotice(
     section.addView(text(title, TextStyles.TitleMedium, TextTone.PRIMARY).apply {
         setTypeface(typeface, android.graphics.Typeface.BOLD)
     })
-    addSpace(section, 8)
-    lines.forEachIndexed { index, line ->
-        section.addView(text("• $line", TextStyles.BodyMedium, TextTone.SECONDARY))
-        if (index < lines.lastIndex) addSpace(section, 6)
-    }
-}
-
-/** 支持窗格中的 M3E 说明分区，标题与其他分区共用图标、字号和间距。 */
-internal fun Context.addM3eSupportingNotice(
-    supporting: LinearLayout,
-    title: String,
-    glyph: Glyph,
-    lines: List<String>
-) {
-    val section = addM3eSupportingSection(supporting, title, glyph)
     addSpace(section, 8)
     lines.forEachIndexed { index, line ->
         section.addView(text("• $line", TextStyles.BodyMedium, TextTone.SECONDARY))
@@ -916,6 +963,36 @@ private class CappedScrollView(context: Context, private val maxHeightDp: Float)
     }
 }
 
+/** 通用按钮与工具按钮共用胶囊轮廓和状态色。 */
+private fun MaterialButton.applyButtonStyle(style: ButtonStyle) {
+    val primary = context.colorOf(R.color.tool_primary)
+    val fill = when (style) {
+        ButtonStyle.FILLED -> primary
+        ButtonStyle.TONAL -> context.colorOf(R.color.tool_container)
+        ButtonStyle.OUTLINED, ButtonStyle.TEXT -> Color.TRANSPARENT
+    }
+    val ink = when (style) {
+        ButtonStyle.FILLED -> context.colorOf(R.color.tool_on_primary)
+        ButtonStyle.TONAL -> context.colorOf(R.color.tool_on_container)
+        ButtonStyle.OUTLINED, ButtonStyle.TEXT -> primary
+    }
+    val onSurface = context.colorOf(R.color.tool_ink)
+    val disabledContainer = ColorUtils.setAlphaComponent(onSurface, 31)
+    val disabledFill = when (style) {
+        ButtonStyle.FILLED, ButtonStyle.TONAL -> disabledContainer
+        ButtonStyle.OUTLINED, ButtonStyle.TEXT -> Color.TRANSPARENT
+    }
+    val enabled = android.R.attr.state_enabled
+    backgroundTintList = stateColors(enabled, fill, disabledFill)
+    if (style == ButtonStyle.OUTLINED) {
+        strokeColor = stateColors(enabled, context.colorOf(R.color.tool_control_outline), disabledContainer)
+    }
+    val content = stateColors(enabled, ink, ColorUtils.setAlphaComponent(onSurface, 97))
+    setTextColor(content)
+    iconTint = content
+    cornerRadius = context.toolPx(28f)
+}
+
 fun Context.button(
     label: String,
     style: ButtonStyle = ButtonStyle.FILLED,
@@ -930,7 +1007,7 @@ fun Context.button(
     return button.apply {
         text = label
         minimumHeight = dp(52f)
-        cornerRadius = dp(16f)
+        applyButtonStyle(style)
         setSingleLine(false)
         maxLines = 3
         setOnClickListener { onClick() }
@@ -972,32 +1049,16 @@ fun Context.segmentedGroup(
     return group
 }
 
-fun Context.noticeCard(title: String, lines: List<String>): MaterialCardView {
-    val content = column(20)
-    content.addView(text(title, TextStyles.TitleMedium, TextTone.PRIMARY))
-    addSpace(content, 10)
-    lines.forEachIndexed { index, line ->
-        content.addView(text("• $line", TextStyles.BodyMedium, TextTone.SECONDARY))
-        if (index < lines.lastIndex) addSpace(content, 6)
-    }
-    return card(content, CardStyle.SUBTLE)
-}
-
-fun Context.checkBox(label: String, checked: Boolean = false, onChange: (Boolean) -> Unit): MaterialCheckBox =
-    MaterialCheckBox(this).apply {
-        text = label
-        isChecked = checked
-        minimumHeight = dp(56f)
-        setTextColor(colorOf(R.color.deepal_on_surface))
-        setOnCheckedChangeListener { _, value -> onChange(value) }
-    }
-
 fun Context.materialSwitch(label: String, checked: Boolean = false, onChange: (Boolean) -> Unit): MaterialSwitch =
     MaterialSwitch(this).apply {
         text = label
         isChecked = checked
         minimumHeight = dp(56f)
-        setTextColor(colorOf(R.color.deepal_on_surface))
+        setTextColor(colorOf(R.color.tool_ink))
+        val primary = colorOf(R.color.tool_primary)
+        trackTintList = stateColors(android.R.attr.state_checked, primary, colorOf(R.color.tool_high))
+        trackDecorationTintList = stateColors(android.R.attr.state_checked, primary, colorOf(R.color.tool_control_outline))
+        thumbTintList = stateColors(android.R.attr.state_checked, colorOf(R.color.tool_on_primary), colorOf(R.color.tool_muted))
         setOnCheckedChangeListener { _, value -> onChange(value) }
     }
 
@@ -1212,9 +1273,57 @@ fun diagnosticMessage(result: Result<*>, successPrefix: String): String = result
 )
 
 /**
- * 仅在内容实际超出可视高度时允许纵向滑动，避免侧栏完整可见时出现无效拖拽或橡皮筋拉伸。
+ * 纯逻辑滚动位锁策略：用于在局部就地刷新与异步 Snackbar 弹入期间稳定保持当前 scrollY，
+ * 拦截非用户触发的归零/焦点跳顶，并在用户触控或滚轮介入时立刻解锁。
+ */
+internal class ScrollPositionLockPolicy {
+    var lockedX: Int = 0
+        private set
+    var lockedY: Int = 0
+        private set
+    private var lockUntilMs: Long = 0L
+    private var active: Boolean = false
+
+    fun lock(x: Int, y: Int, nowMs: Long, durationMs: Long = 900L) {
+        lockedX = x.coerceAtLeast(0)
+        lockedY = y.coerceAtLeast(0)
+        lockUntilMs = nowMs + durationMs.coerceAtLeast(0L)
+        active = true
+    }
+
+    fun unlock() {
+        active = false
+        lockUntilMs = 0L
+    }
+
+    fun isActive(nowMs: Long): Boolean {
+        if (!active) return false
+        if (nowMs >= lockUntilMs) {
+            active = false
+            return false
+        }
+        return true
+    }
+
+    fun resolveTargetY(requestedY: Int, maxScrollY: Int, nowMs: Long, userInitiated: Boolean): Int {
+        if (userInitiated) {
+            unlock()
+            return requestedY.coerceIn(0, maxScrollY.coerceAtLeast(0))
+        }
+        if (!isActive(nowMs)) return requestedY.coerceIn(0, maxScrollY.coerceAtLeast(0))
+        return lockedY.coerceIn(0, maxScrollY.coerceAtLeast(0))
+    }
+}
+
+/**
+ * 仅在内容实际超出可视高度时允许纵向滑动，避免侧栏完整可见时出现无效拖拽或橡皮筋拉伸；
+ * 支持短时滚动位锁定，防止局部就地刷新或异步 Snackbar 触发 ScrollView 跳回顶部。
  */
 class ConditionalScrollView(context: Context) : ScrollView(context) {
+    private val scrollLock = ScrollPositionLockPolicy()
+    private var userInteracting = false
+    private var restoringLockedPosition = false
+
     init {
         isFillViewport = true
         overScrollMode = View.OVER_SCROLL_NEVER
@@ -1227,7 +1336,39 @@ class ConditionalScrollView(context: Context) : ScrollView(context) {
         return MotionPolicy.shouldAllowSidebarScroll(child.height, viewportHeight)
     }
 
+    private fun maxVerticalScrollRange(): Int {
+        val child = getChildAt(0) ?: return 0
+        val viewportHeight = height - paddingTop - paddingBottom
+        return (child.height - viewportHeight).coerceAtLeast(0)
+    }
+
+    fun lockScrollPosition(durationMs: Long = 900L) {
+        if (!isScrollNeeded() && scrollY == 0) return
+        scrollLock.lock(scrollX, scrollY, android.os.SystemClock.uptimeMillis(), durationMs)
+    }
+
+    fun unlockScrollPosition() {
+        scrollLock.unlock()
+    }
+
+    private fun enforceLockedScrollIfNeeded() {
+        if (restoringLockedPosition || userInteracting) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!scrollLock.isActive(now)) return
+        val targetY = scrollLock.resolveTargetY(scrollY, maxVerticalScrollRange(), now, userInitiated = false)
+        if (scrollY != targetY || scrollX != scrollLock.lockedX) {
+            restoringLockedPosition = true
+            try {
+                super.scrollTo(scrollLock.lockedX, targetY)
+            } finally {
+                restoringLockedPosition = false
+            }
+        }
+    }
+
     private fun syncScrollCapability() {
+        val child = getChildAt(0)
+        val viewportHeight = height - paddingTop - paddingBottom
         val needed = isScrollNeeded()
         val targetOverScroll = if (needed) View.OVER_SCROLL_IF_CONTENT_SCROLLS else View.OVER_SCROLL_NEVER
         if (overScrollMode != targetOverScroll) {
@@ -1236,8 +1377,11 @@ class ConditionalScrollView(context: Context) : ScrollView(context) {
         if (isVerticalScrollBarEnabled != needed) {
             isVerticalScrollBarEnabled = needed
         }
-        if (!needed && scrollY != 0) {
-            scrollTo(0, 0)
+        if (child != null && child.height > 0 && viewportHeight > 0 && !needed && scrollY != 0) {
+            scrollLock.unlock()
+            super.scrollTo(0, 0)
+        } else {
+            enforceLockedScrollIfNeeded()
         }
     }
 
@@ -1246,16 +1390,85 @@ class ConditionalScrollView(context: Context) : ScrollView(context) {
         syncScrollCapability()
     }
 
+    override fun requestChildFocus(child: View?, focused: View?) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (scrollLock.isActive(now) && !userInteracting) {
+            // 锁定期间阻止焦点变更把已滚动视口强行拉回顶部。
+            return
+        }
+        super.requestChildFocus(child, focused)
+    }
+
+    override fun requestChildRectangleOnScreen(child: View, rectangle: android.graphics.Rect, immediate: Boolean): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (scrollLock.isActive(now) && !userInteracting) {
+            return false
+        }
+        return super.requestChildRectangleOnScreen(child, rectangle, immediate)
+    }
+
+    override fun scrollTo(x: Int, y: Int) {
+        if (!restoringLockedPosition && !userInteracting) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (scrollLock.isActive(now)) {
+                val targetY = scrollLock.resolveTargetY(y, maxVerticalScrollRange(), now, userInitiated = false)
+                restoringLockedPosition = true
+                try {
+                    super.scrollTo(scrollLock.lockedX, targetY)
+                } finally {
+                    restoringLockedPosition = false
+                }
+                return
+            }
+        }
+        super.scrollTo(x, y)
+    }
+
+    override fun onOverScrolled(scrollX: Int, scrollY: Int, clampedX: Boolean, clampedY: Boolean) {
+        if (!restoringLockedPosition && !userInteracting) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (scrollLock.isActive(now)) {
+                enforceLockedScrollIfNeeded()
+                return
+            }
+        }
+        super.onOverScrolled(scrollX, scrollY, clampedX, clampedY)
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        enforceLockedScrollIfNeeded()
+    }
+
     override fun canScrollVertically(direction: Int): Boolean =
         isScrollNeeded() && super.canScrollVertically(direction)
 
-    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean =
-        if (isScrollNeeded()) super.onInterceptTouchEvent(ev) else false
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
+            scrollLock.unlock()
+            userInteracting = true
+        } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            userInteracting = false
+        }
+        return if (isScrollNeeded()) super.onInterceptTouchEvent(ev) else false
+    }
 
     @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(ev: MotionEvent): Boolean =
-        if (isScrollNeeded()) super.onTouchEvent(ev) else false
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                scrollLock.unlock()
+                userInteracting = true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> userInteracting = false
+        }
+        return if (isScrollNeeded()) super.onTouchEvent(ev) else false
+    }
 
-    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
-        if (isScrollNeeded()) super.onGenericMotionEvent(event) else false
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            scrollLock.unlock()
+        }
+        return if (isScrollNeeded()) super.onGenericMotionEvent(event) else false
+    }
 }

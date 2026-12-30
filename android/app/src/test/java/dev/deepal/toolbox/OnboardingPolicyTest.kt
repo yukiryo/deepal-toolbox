@@ -1,13 +1,85 @@
 package dev.deepal.toolbox
 
+import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.ui.OnboardingPolicy
 import dev.deepal.toolbox.ui.OnboardingPolicy.LaunchDecision
+import dev.deepal.toolbox.ui.allocateDialogHeight
+import dev.deepal.toolbox.ui.dialogLayoutDetail
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class OnboardingPolicyTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun dialogLayoutReportIncludesOnlyGeometryAndRedactsSensitiveContext() {
+        val directory = temporary.newFolder("dialog-report")
+        val detail = dialogLayoutDetail(560, 302, 132, 1, true)
+        val line = ToolboxDiagnostics.formatEventLine(
+            "onboarding", "dialog_layout", DiagnosticResult.SUCCESS,
+            "$detail pairing_code=623145 /data/user/0/private/sample.apk", null
+        )
+        File(directory, "events.current.txt").writeText(requireNotNull(line))
+        val report = ToolboxDiagnostics.readReportContent(directory, "诊断导出\n")
+        assertTrue(report.contains("dialog_layout"))
+        assertTrue(report.contains("弹窗尺寸=560×302，正文高度=132，操作行数=1，底栏在窗内=true"))
+        assertFalse(report.contains("623145"))
+        assertFalse(report.contains("/data/user/0"))
+        assertFalse(report.contains("sample.apk"))
+    }
+
+    @Test
+    fun shortDialogReservesActionsBeforeSizingScrollableContent() {
+        // 640×360dp，按 84% 封顶后为 302dp。模拟扣除按钮行与间距。
+        val short = allocateDialogHeight(302 - 52 - 18, 10, listOf(36, 40, 4), 1, 48, Int.MAX_VALUE)
+        assertEquals(10, short.padding)
+        assertEquals(listOf(36, 40, 4), short.headers)
+        assertEquals(132, short.scroll)
+        val tight = allocateDialogHeight(302 - 104 - 24, 10, listOf(30, 64, 28), 1, 48, Int.MAX_VALUE)
+        assertEquals(2, tight.padding)
+        assertEquals(48, tight.scroll)
+        assertEquals(302, 104 + 24 + tight.padding * 2 + tight.headers.sum() + tight.scroll)
+    }
+
+    @Test
+    fun keyboardAndFilteringCanShrinkAndRestoreThePickerWithoutMovingItsFooterOffscreen() {
+        val headers = listOf(42, 30, 64)
+        fun measure(available: Int, listCap: Int) = allocateDialogHeight(available, 24, headers, 2, 48, listCap)
+        val full = measure(550, 360)
+        assertEquals(360, full.scroll)
+        assertEquals(68, measure(550, 68).scroll)
+        val keyboard = measure(96, 360)
+        assertEquals(listOf(0, 0, 64), keyboard.headers)
+        assertEquals(32, keyboard.scroll)
+        assertEquals(full, measure(550, 360))
+        for (available in 0..550) {
+            val plan = measure(available, 360)
+            assertTrue(plan.padding >= 0 && plan.scroll in 0..360 && plan.headers.all { it >= 0 })
+            assertTrue(plan.headers.sum() + plan.scroll + plan.padding * 2 <= available)
+        }
+    }
+
+    @Test
+    fun prerequisitePollingUpdatesExistingCardsWithoutRestartingBackendDetection() {
+        val source = File("src/main/java/dev/deepal/toolbox/ui/OnboardingDialog.kt").readText()
+        assertTrue(source.contains("同步歌词到 HUD、主页媒体卡片、桌面灵动岛与氛围灯音乐律动"))
+        assertTrue(source.contains("btn.minimumHeight = if (compactWidth) context.dp(48f) else context.dp(52f)"))
+        assertTrue(source.contains("val prerequisites by lazy"))
+        assertEquals(1, source.split("PrivilegeBackendStatusPanel(activity)").size - 1)
+        val refresh = source.substringAfter("fun refresh() {").substringBefore("fun renderStep(")
+        assertTrue(refresh.contains("mediaBadge.updateBadge("))
+        assertTrue(refresh.contains("backgroundBadge.updateBadge("))
+        assertTrue(refresh.contains("prerequisites.refresh()"))
+        assertFalse(refresh.contains("PrivilegeBackendStatusPanel("))
+        assertFalse(refresh.contains("removeAllViews()"))
+    }
+
     @Test
     fun phoneQuickInstallAppearsOnlyOnTheWelcomeStepForEligibleDevices() {
         assertTrue(OnboardingPolicy.showPhoneQuickInstallBanner(1, true))

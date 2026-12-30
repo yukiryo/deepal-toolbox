@@ -1,5 +1,6 @@
 package dev.deepal.toolbox.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
@@ -23,13 +24,9 @@ import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.diagnostics.ToolboxDiagnostics
 import dev.deepal.toolbox.hud.HudGateway
 import dev.deepal.toolbox.prefs.ToolboxPreferences
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlin.math.min
 
 private data class GuideToolSummary(
     val title: String,
@@ -41,7 +38,7 @@ private val GUIDE_TOOLS = listOf(
     GuideToolSummary("修改 APK", "为应用加入 L06 分屏兼容或应用内 DPI 组件", R.drawable.ic_split),
     GuideToolSummary("应用自动缩放", "按应用单独设置缩放比例，打开时自动生效", R.drawable.ic_text_size),
     GuideToolSummary("强制锁定横屏", "系统级按应用横屏兼容，零后台常驻", R.drawable.ic_landscape),
-    GuideToolSummary("媒体增强", "同步逐句歌词到 HUD、主页媒体卡片与氛围灯音乐律动", R.drawable.ic_hud_lyrics),
+    GuideToolSummary("媒体增强", "同步歌词到 HUD、主页媒体卡片、桌面灵动岛与氛围灯音乐律动", R.drawable.ic_hud_lyrics),
     GuideToolSummary("安装 APK", "支持本机 ADB / Shizuku、系统安装界面与无线 ADB 远程安装", R.drawable.ic_adb_install),
     GuideToolSummary("后台与开机", "保持后台稳定运行，开机或唤醒后自动恢复功能", R.drawable.ic_background)
 )
@@ -49,21 +46,61 @@ private val GUIDE_TOOLS = listOf(
 object OnboardingDialog {
     private const val MODULE = "onboarding"
     private const val DIALOG_MAX_WIDTH_DP = 560f
+    private data class ActiveSession(
+        val manual: Boolean,
+        val showPhoneQuickInstall: Boolean,
+        val onQuickInstallToCar: (() -> Unit)?,
+        val onFinished: (String) -> Unit,
+        var currentStep: Int = OnboardingPolicy.STEP_WELCOME,
+        var suppressed: Boolean = false
+    )
+
     private var activeDialog: AlertDialog? = null
     private var activeRefreshJob: Job? = null
+    private var activeSession: ActiveSession? = null
     private var suppressDismissAction = false
 
     fun dismissIfShowing() {
         activeRefreshJob?.cancel()
         activeRefreshJob = null
+        activeSession?.suppressed = true
+        activeSession = null
         LocalAdbConfigDialog.dismissIfShowing()
         val dialog = activeDialog
         activeDialog = null
         if (dialog != null && dialog.isShowing) {
             suppressDismissAction = true
+            dialog.setOnDismissListener(null)
             runCatching { dialog.dismiss() }
             suppressDismissAction = false
         }
+    }
+
+    /** 深浅色或缩放重建壳层时按新 uiContext 原步重建引导弹窗，避免停留在旧主题且防止 WindowLeaked。 */
+    fun refreshIfShowing(activity: MainActivity, uiContext: Context, scalePercent: Int) {
+        val dialog = activeDialog
+        val session = activeSession
+        if (dialog == null || !dialog.isShowing || session == null || activity.isFinishing || activity.isDestroyed) {
+            return
+        }
+        activeRefreshJob?.cancel()
+        activeRefreshJob = null
+        activeDialog = null
+        session.suppressed = true
+        suppressDismissAction = true
+        dialog.setOnDismissListener(null)
+        runCatching { dialog.dismiss() }
+        suppressDismissAction = false
+        show(
+            activity = activity,
+            uiContext = uiContext,
+            scalePercent = scalePercent,
+            manual = session.manual,
+            showPhoneQuickInstall = session.showPhoneQuickInstall,
+            onQuickInstallToCar = session.onQuickInstallToCar,
+            initialStep = session.currentStep,
+            onFinished = session.onFinished
+        )
     }
 
     // 保留第五个位置参数为 onFinished 的既有调用签名。
@@ -83,27 +120,30 @@ object OnboardingDialog {
         manual: Boolean,
         showPhoneQuickInstall: Boolean = false,
         onQuickInstallToCar: (() -> Unit)? = null,
+        initialStep: Int = OnboardingPolicy.STEP_WELCOME,
         onFinished: (String) -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         if (activeDialog?.isShowing == true) return
         suppressDismissAction = false
+        val session = ActiveSession(
+            manual = manual,
+            showPhoneQuickInstall = showPhoneQuickInstall,
+            onQuickInstallToCar = onQuickInstallToCar,
+            onFinished = onFinished,
+            currentStep = OnboardingPolicy.normalizeStep(initialStep)
+        )
+        activeSession = session
 
         val context = uiContext
         val dm = context.resources.displayMetrics
         val density = if (dm.density > 0f) dm.density else 1f
         val screenWidthDp = dm.widthPixels / density
-        val viewportHeightDp = dm.heightPixels / density
-        val maxDialogHeightDp = viewportHeightDp * 0.84f
         val dialogWidthDp = DisplayScalePolicy.dialogTargetWidthDp(screenWidthDp, DIALOG_MAX_WIDTH_DP)
             ?: screenWidthDp
 
-        val root = OnboardingDialogRoot(context, maxDialogHeightDp).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = context.dp(24f)
-            setPadding(padding, padding, padding, padding)
-            markMotionRoot()
-        }
+        val root = CappedDialogRoot(context, MODULE, maxHeightRatio = 0.90f, verticalPaddingDp = 11f)
+        val compactWidth = dialogWidthDp < 420f || context.resources.configuration.fontScale >= 1.3f
 
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -112,10 +152,13 @@ object OnboardingDialog {
         headerRow.addView(
             ImageView(context).apply {
                 setImageResource(R.drawable.ic_toolbox)
-                imageTintList = ColorStateList.valueOf(context.colorOf(R.color.deepal_primary))
+                imageTintList = ColorStateList.valueOf(context.colorOf(R.color.home_m3e_on_primary))
+                background = context.face(context.colorOf(R.color.home_m3e_primary), 999f)
+                val p = context.dp(6f)
+                setPadding(p, p, p, p)
             },
-            LinearLayout.LayoutParams(context.dp(36f), context.dp(36f)).apply {
-                marginEnd = context.dp(12f)
+            LinearLayout.LayoutParams(context.dp(32f), context.dp(32f)).apply {
+                marginEnd = context.dp(10f)
             }
         )
         val titleView = context.text(
@@ -145,21 +188,16 @@ object OnboardingDialog {
         val barsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
         }
+        val activeColor = context.colorOf(R.color.tool_primary)
+        val inactiveColor = context.colorOf(R.color.home_m3e_outline_variant)
+        val barAnimations = arrayOfNulls<ValueAnimator>(OnboardingPolicy.TOTAL_STEPS)
         val stepBars = List(OnboardingPolicy.TOTAL_STEPS) { idx ->
             View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = context.dp(999f).toFloat()
-                    setColor(
-                        context.colorOf(
-                            if (idx == 0) R.color.deepal_primary else R.color.deepal_surface_container_highest
-                        )
-                    )
-                }
+                background = context.face(if (idx == 0) activeColor else inactiveColor, 999f)
             }.also { bar ->
                 barsRow.addView(
                     bar,
-                    LinearLayout.LayoutParams(0, context.dp(4f), 1f).apply {
+                    LinearLayout.LayoutParams(0, context.dp(5f), 1f).apply {
                         if (idx < OnboardingPolicy.TOTAL_STEPS - 1) marginEnd = context.dp(6f)
                     }
                 )
@@ -168,8 +206,8 @@ object OnboardingDialog {
         root.addView(
             barsRow,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(12f)
-                bottomMargin = context.dp(14f)
+                topMargin = context.dp(5f)
+                bottomMargin = context.dp(5f)
             }
         )
 
@@ -179,6 +217,8 @@ object OnboardingDialog {
         val contentScroll = ScrollView(context).apply {
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             isVerticalScrollBarEnabled = true
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(context.dp(14f))
             clipToPadding = false
             addView(
                 stepContainer,
@@ -189,68 +229,73 @@ object OnboardingDialog {
         root.addView(
             contentScroll,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = context.dp(14f)
+                bottomMargin = context.dp(4f)
             }
         )
 
-        var currentStep = OnboardingPolicy.STEP_WELCOME
+        var currentStep = session.currentStep
         var finishReason: String? = null
         var dialogRef: AlertDialog? = null
-        var lastStep3Signature: String? = null
 
         val actionRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val skipButton = context.button("跳过", style = ButtonStyle.TEXT) {
+        val skipButton = context.toolButton("跳过", Glyph.DISMISS, ButtonStyle.TEXT) {
             finishReason = OnboardingPolicy.REASON_SKIPPED
             dialogRef?.dismiss()
-        }.apply {
-            minimumHeight = context.dp(48f)
-            setPadding(context.dp(12f), 0, context.dp(12f), 0)
         }
-        val spacer = View(context)
-        val prevButton = context.button("上一步", style = ButtonStyle.OUTLINED) {}.apply {
-            minimumHeight = context.dp(48f)
+        val prevButton = context.toolButton("上一步", Glyph.BACK, ButtonStyle.OUTLINED) {}.apply {
             visibility = View.GONE
         }
-        val nextButton = context.button(
+        val nextButton = context.toolButton(
             OnboardingPolicy.primaryButtonLabel(OnboardingPolicy.STEP_WELCOME),
-            style = ButtonStyle.FILLED
-        ) {}.apply {
-            minimumHeight = context.dp(48f)
+            Glyph.NEXT, ButtonStyle.FILLED
+        ) {}
+        listOf(skipButton, prevButton, nextButton).forEach { button ->
+            val inset = context.toolPx(if (compactWidth) 6f else 12f)
+            button.setPaddingRelative(inset, button.paddingTop, inset, button.paddingBottom)
+            if (compactWidth) {
+                button.icon = null
+                button.minWidth = context.toolPx(48f)
+                button.minimumWidth = context.toolPx(48f)
+            }
         }
         actionRow.addView(skipButton)
-        actionRow.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
-        actionRow.addView(prevButton)
-        actionRow.addView(
-            nextButton,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = context.dp(8f)
-            }
-        )
+        if (!compactWidth) actionRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        fun stepButtonParams(weight: Float) = if (compactWidth) {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight)
+        } else {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        actionRow.addView(prevButton, stepButtonParams(3f))
+        actionRow.addView(nextButton, stepButtonParams(4f).apply { marginStart = context.dp(8f) })
         root.addView(
             actionRow,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         root.fixedActionRows = listOf(actionRow)
-        root.compactActionButtons = listOf(skipButton, prevButton, nextButton)
 
         fun stopRefreshLoop() {
             activeRefreshJob?.cancel()
             activeRefreshJob = null
-                }
+        }
 
         fun buildInfoCard(title: String, body: String): View {
             val inner = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                val p = context.dp(14f)
-                setPadding(p, context.dp(12f), p, context.dp(12f))
-                addView(context.text(title, TextStyles.TitleSmall, TextTone.PRIMARY))
-                context.addSpace(this, 4)
-                addView(context.text(body, TextStyles.BodyMedium, TextTone.SECONDARY))
+                val p = context.dp(12f)
+                setPadding(p, context.dp(7f), p, context.dp(7f))
+                addView(context.text(title, TextStyles.TitleSmall, TextTone.PRIMARY).apply {
+                    includeFontPadding = false
+                })
+                context.addSpace(this, 1)
+                addView(context.text(body, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
+                    includeFontPadding = false
+                })
             }
-            return context.card(inner, CardStyle.OUTLINED)
+            inner.background = context.face(context.colorOf(R.color.tool_dialog_card), 16f)
+            return inner
         }
 
         fun buildToolMiniCard(tool: GuideToolSummary): View {
@@ -262,11 +307,13 @@ object OnboardingDialog {
                 addView(
                     context.iconPlate(
                         iconRes = tool.iconRes,
-                        boxSizeDp = 34f,
+                        boxSizeDp = 36f,
                         iconSizeDp = 18f,
-                        cornerDp = 10f
+                        cornerDp = 12f,
+                        backgroundColor = R.color.tool_container,
+                        iconTint = R.color.tool_on_container
                     ),
-                    LinearLayout.LayoutParams(context.dp(34f), context.dp(34f)).apply {
+                    LinearLayout.LayoutParams(context.dp(36f), context.dp(36f)).apply {
                         marginEnd = context.dp(10f)
                     }
                 )
@@ -276,7 +323,8 @@ object OnboardingDialog {
                 labels.addView(context.text(tool.description, TextStyles.BodySmall, TextTone.SECONDARY))
                 addView(labels, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
-            return context.card(row, CardStyle.OUTLINED)
+            row.background = context.face(context.colorOf(R.color.tool_dialog_card), 16f)
+            return row
         }
 
         fun renderStep1() {
@@ -290,11 +338,12 @@ object OnboardingDialog {
                 context.addCardInset(quickCard, context.text(
                     "可离线直接将本工具箱（v${BuildConfig.VERSION_NAME}）一键无线安装到深蓝 L06 车机，免选 APK、免开无线调试。",
                     TextStyles.BodyMedium, TextTone.ON_PRIMARY_CONTAINER))
-                context.addCardInset(quickCard, context.button("立即一键安装到车机", style = ButtonStyle.FILLED) {
+                context.addCardInset(quickCard, context.toolButton("立即一键安装到车机", Glyph.INSTALL, ButtonStyle.FILLED) {
                     finishReason = OnboardingPolicy.REASON_PHONE_QUICK_INSTALL
                     dialogRef?.dismiss()
                 })
-                stepContainer.addView(context.card(quickCard, CardStyle.TONAL),
+                quickCard.background = context.face(context.colorOf(R.color.tool_container), 16f)
+                stepContainer.addView(quickCard,
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
                 context.addSpace(stepContainer, 12)
             }
@@ -303,10 +352,10 @@ object OnboardingDialog {
                     "专为深蓝 L06 车机打造的开源实用工具箱，核心功能本地运行（仅歌词搜索与版本更新联网），无需注册账号，不收集个人隐私。",
                     TextStyles.BodyMedium,
                     TextTone.SECONDARY
-                ),
+                ).apply { includeFontPadding = false },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             )
-            context.addSpace(stepContainer, 12)
+            context.addSpace(stepContainer, 5)
             val cards = listOf(
                 "行车安全第一" to "所有应用调试与功能配置请在车辆静止并挂入 P 档时进行。",
                 "GPL-3.0 免费开源" to "本项目基于 GNU GPL-3.0 协议免费开源，请认准官方 GitHub 仓库下载，谨防非官方收费倒卖。",
@@ -316,7 +365,7 @@ object OnboardingDialog {
                 stepContainer.addView(
                     buildInfoCard(title, desc),
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        if (index < cards.lastIndex) bottomMargin = context.dp(8f)
+                        if (index < cards.lastIndex) bottomMargin = context.dp(5f)
                     }
                 )
             }
@@ -357,219 +406,185 @@ object OnboardingDialog {
                     )
                 )
             }
+            tipInner.background = context.face(context.colorOf(R.color.tool_container), 16f)
             stepContainer.addView(
-                context.card(tipInner, CardStyle.TONAL),
+                tipInner,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             )
         }
+
         fun buildCheckCard(
             title: String,
-            badgeText: String,
-            badgeTone: BadgeTone,
-            description: String,
-            buttons: List<MaterialButton>,
-            footerView: View? = null,
-            fallbackView: View? = null
-        ): View {
-            val inner = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                val p = context.dp(14f)
-                setPadding(p, context.dp(12f), p, context.dp(12f))
-                val head = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                head.addView(
-                    context.text(title, TextStyles.TitleSmall, TextTone.PRIMARY),
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                )
-                head.addView(
-                    context.statusBadge(badgeText, badgeTone),
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        marginStart = context.dp(8f)
-                    }
-                )
-                addView(head, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-                context.addSpace(this, 6)
-                addView(context.text(description, TextStyles.BodyMedium, TextTone.SECONDARY))
-                if (buttons.isNotEmpty()) {
-                    val btnRow = LinearLayout(context).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                    }
-                    buttons.forEachIndexed { idx, btn ->
-                        btn.minimumHeight = context.dp(42f)
-                        btnRow.addView(
-                            btn,
-                            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                                if (idx < buttons.lastIndex) marginEnd = context.dp(8f)
-                            }
-                        )
-                    }
-                    addView(
-                        btnRow,
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            topMargin = context.dp(10f)
-                        }
-                    )
-                }
-                footerView?.let { footer ->
-                    addView(
-                        footer,
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            topMargin = context.dp(8f)
-                        }
-                    )
-                }
-                fallbackView?.let { fallback ->
-                    addView(
-                        fallback,
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            topMargin = context.dp(8f)
-                        }
-                    )
-                }
+            badge: MaterialTextView,
+            detail: MaterialTextView,
+            vararg buttons: MaterialButton
+        ): View = context.cardColumn().apply {
+            background = context.face(context.colorOf(R.color.tool_dialog_card), 16f)
+            val p = context.dp(14f)
+            setPadding(p, context.dp(12f), p, context.dp(12f))
+            context.addCardHeader(this, title, badge, titleAppearance = TextStyles.TitleSmall)
+            context.addSpace(this, 6)
+            addView(detail)
+            val actions = LinearLayout(context).apply {
+                orientation = if (compactWidth) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
-            return context.card(inner, CardStyle.OUTLINED)
+            buttons.forEachIndexed { index, btn ->
+                btn.minimumHeight = if (compactWidth) context.dp(48f) else context.dp(52f)
+                val params = if (compactWidth) {
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                } else {
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (index > 0) marginStart = context.dp(8f)
+                    }
+                }
+                params.topMargin = context.dp(10f)
+                actions.addView(btn, params)
+            }
+            addView(actions)
         }
 
-        fun isBatteryExempt(): Boolean = runCatching {
-            val power = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
-            power.isIgnoringBatteryOptimizations(activity.packageName)
-        }.getOrDefault(false)
+        // 仅在首次进入第 3 步时创建。切回上一步会让状态面板脱离窗口并暂停自身检测。
+        class Prerequisites {
+            private val mediaBadge = context.statusBadge("", BadgeTone.NEUTRAL)
+            private val backgroundBadge = context.statusBadge("", BadgeTone.NEUTRAL)
+            private val backgroundDetail = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY)
+            private val grantMedia = context.toolButton("前往授权", Glyph.MUSIC, ButtonStyle.TONAL) {
+                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页打开通知使用权设置")
+                HudGateway.openAccessSettings(activity).onFailure {
+                    activity.showMessage("未能直接打开通知使用权设置，请在系统设置中开启")
+                }
+            }
+            private val battery = context.toolButton("关闭电池优化", Glyph.BOOT, ButtonStyle.TONAL) {
+                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页请求忽略电池优化")
+                activity.requestBackgroundPermissions()
+            }
+            private val notifications = context.toolButton("开启通知", Glyph.ALERT, ButtonStyle.TONAL) {
+                ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页打开通知设置")
+                activity.openBackgroundNotificationSettings()
+            }
+            private var mediaGranted: Boolean? = null
+            private var backgroundSpec: OnboardingPolicy.BackgroundDisplaySpec? = null
 
-        fun renderStep3(force: Boolean) {
-            if (currentStep != OnboardingPolicy.STEP_PREREQS) return
-            val hudState = HudGateway.state(activity)
-            val batteryExempt = isBatteryExempt()
-            val notifGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
-            val signature = listOf(
-                hudState.notificationAccess,
-                batteryExempt,
-                notifGranted
-            ).joinToString("|")
-            if (!force && signature == lastStep3Signature) return
-            lastStep3Signature = signature
-
-            stepContainer.removeAllViews()
-            stepContainer.addView(
-                context.text(
+            val content = context.cardColumn().apply {
+                addView(context.text(
                     "以下权限与调试能力按需准备即可，现在不设置也能直接开始使用，之后在对应工具页随时可补设。",
-                    TextStyles.BodyMedium,
-                    TextTone.SECONDARY
-                ),
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-            context.addSpace(stepContainer, 10)
-
-            stepContainer.addView(
-                context.card(PrivilegeBackendStatusPanel(activity).apply {
+                    TextStyles.BodyMedium, TextTone.SECONDARY
+                ))
+                context.addSpace(this, 10)
+                addView(PrivilegeBackendStatusPanel(activity).apply {
+                    background = context.face(context.colorOf(R.color.tool_dialog_card), 16f)
                     val inset = context.dp(14f)
                     setPadding(inset, context.dp(12f), inset, context.dp(12f))
-                }, CardStyle.OUTLINED),
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = context.dp(8f)
-                }
-            )
+                })
+                context.addSpace(this, 8)
+                addView(buildCheckCard(
+                    "媒体读取权限（通知使用权）", mediaBadge,
+                    context.text("用于 HUD 歌词桥与主页媒体卡片读取当前播放歌曲信息。", TextStyles.BodyMedium, TextTone.SECONDARY),
+                    grantMedia
+                ))
+                context.addSpace(this, 8)
+                addView(buildCheckCard(
+                    "后台保活权限（电池优化与运行通知）", backgroundBadge, backgroundDetail, battery, notifications
+                ))
+            }
 
-            val mediaGranted = hudState.notificationAccess
-            val mediaButtons = if (mediaGranted) {
-                emptyList()
-            } else {
-                listOf(
-                    context.button("前往授权", style = ButtonStyle.TONAL) {
-                        ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页打开通知使用权设置")
-                        HudGateway.openAccessSettings(activity).onFailure {
-                            activity.showMessage("未能直接打开通知使用权设置，请在系统设置中开启")
-                        }
-                    }
+            fun refresh() {
+                val granted = HudGateway.state(activity).notificationAccess
+                if (granted != mediaGranted) {
+                    mediaGranted = granted
+                    mediaBadge.updateBadge(
+                        if (granted) "已授权" else "未授权",
+                        if (granted) BadgeTone.SUCCESS else BadgeTone.WARNING
+                    )
+                    grantMedia.visibility = if (granted) View.GONE else View.VISIBLE
+                }
+
+                val batteryExempt = runCatching {
+                    val power = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    power.isIgnoringBatteryOptimizations(activity.packageName)
+                }.getOrDefault(false)
+                val spec = OnboardingPolicy.resolveBackgroundDisplay(
+                    batteryExempt, NotificationManagerCompat.from(activity).areNotificationsEnabled()
                 )
-            }
-            stepContainer.addView(
-                buildCheckCard(
-                    title = "媒体读取权限（通知使用权）",
-                    badgeText = if (mediaGranted) "已授权" else "未授权",
-                    badgeTone = if (mediaGranted) BadgeTone.SUCCESS else BadgeTone.WARNING,
-                    description = "用于 HUD 歌词桥与主页媒体卡片读取当前播放歌曲信息。",
-                    buttons = mediaButtons
-                ),
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = context.dp(8f)
-                }
-            )
-
-            val bgSpec = OnboardingPolicy.resolveBackgroundDisplay(batteryExempt, notifGranted)
-            val bgButtons = buildList {
-                if (bgSpec.showBatteryButton) {
-                    add(
-                        context.button("关闭电池优化", style = ButtonStyle.TONAL) {
-                            ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页请求忽略电池优化")
-                            activity.requestBackgroundPermissions()
-                        }
-                    )
-                }
-                if (bgSpec.showNotificationButton) {
-                    add(
-                        context.button("开启通知", style = ButtonStyle.TONAL) {
-                            ToolboxDiagnostics.event(MODULE, "action", DiagnosticResult.START, "引导页打开通知设置")
-                            activity.openBackgroundNotificationSettings()
-                        }
-                    )
+                if (spec != backgroundSpec) {
+                    backgroundSpec = spec
+                    backgroundBadge.updateBadge(spec.badgeLabel, if (spec.ready) BadgeTone.SUCCESS else BadgeTone.WARNING)
+                    backgroundDetail.text = spec.detailText
+                    battery.visibility = if (spec.showBatteryButton) View.VISIBLE else View.GONE
+                    notifications.visibility = if (spec.showNotificationButton) View.VISIBLE else View.GONE
                 }
             }
-            stepContainer.addView(
-                buildCheckCard(
-                    title = "后台保活权限（电池优化与运行通知）",
-                    badgeText = bgSpec.badgeLabel,
-                    badgeTone = if (bgSpec.ready) BadgeTone.SUCCESS else BadgeTone.WARNING,
-                    description = bgSpec.detailText,
-                    buttons = bgButtons
-                ),
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
         }
+        val prerequisites by lazy(LazyThreadSafetyMode.NONE) { Prerequisites() }
 
         fun startRefreshLoop() {
-            stopRefreshLoop()
             activeRefreshJob = activity.lifecycleScope.launch {
                 while (dialogRef?.isShowing == true && currentStep == OnboardingPolicy.STEP_PREREQS) {
                     delay(1_000L)
                     if (activity.isFinishing || activity.isDestroyed) break
                     if (currentStep == OnboardingPolicy.STEP_PREREQS && dialogRef?.isShowing == true) {
-                        renderStep3(force = false)
+                        prerequisites.refresh()
                     }
                 }
             }
         }
 
         fun renderStep(step: Int, animateContent: Boolean) {
+            val prevStep = currentStep
             currentStep = OnboardingPolicy.normalizeStep(step)
+            session.currentStep = currentStep
+            val animate = animateContent && currentStep != prevStep && ToolboxMotion.isMotionEnabled(context)
             titleView.text = OnboardingPolicy.stepTitle(currentStep)
             stepBadgeView.updateBadge(OnboardingPolicy.stepBadge(currentStep), BadgeTone.ACTIVE)
             stepBars.forEachIndexed { idx, bar ->
-                (bar.background as? GradientDrawable)?.setColor(
-                    context.colorOf(
-                        if (idx < currentStep) R.color.deepal_primary else R.color.deepal_surface_container_highest
-                    )
-                )
+                val shape = bar.background as GradientDrawable
+                barAnimations[idx]?.cancel()
+                val target = if (idx < currentStep) activeColor else inactiveColor
+                val from = shape.color?.defaultColor ?: target
+                if (animate && from != target) {
+                    barAnimations[idx] = ValueAnimator.ofArgb(from, target).apply {
+                        duration = 180L
+                        addUpdateListener { shape.setColor(it.animatedValue as Int) }
+                        start()
+                    }
+                } else {
+                    shape.setColor(target)
+                }
             }
+            if (animate) actionRow.beginSmoothLayoutChange()
             prevButton.visibility = if (OnboardingPolicy.showBackButton(currentStep)) View.VISIBLE else View.GONE
             nextButton.text = OnboardingPolicy.primaryButtonLabel(currentStep)
-
-            contentScroll.scrollTo(0, 0)
-            lastStep3Signature = null
-            if (currentStep != OnboardingPolicy.STEP_PREREQS) {
-                stopRefreshLoop()
-                stepContainer.removeAllViews()
-                when (currentStep) {
-                    OnboardingPolicy.STEP_WELCOME -> renderStep1()
-                    OnboardingPolicy.STEP_TOOLS -> renderStep2()
-                }
-            } else {
-                renderStep3(force = true)
-                startRefreshLoop()
+            if (!compactWidth) {
+                val glyph = if (currentStep == OnboardingPolicy.TOTAL_STEPS) Glyph.OK else Glyph.NEXT
+                nextButton.icon = glyph.drawable(context, nextButton.currentTextColor, 21)
             }
-            if (animateContent) stepContainer.fadeInShort()
+
+            stopRefreshLoop()
+            stepContainer.animate().cancel()
+            contentScroll.scrollTo(0, 0)
+            stepContainer.removeAllViews()
+            when (currentStep) {
+                OnboardingPolicy.STEP_WELCOME -> renderStep1()
+                OnboardingPolicy.STEP_TOOLS -> renderStep2()
+                OnboardingPolicy.STEP_PREREQS -> {
+                    prerequisites.refresh()
+                    stepContainer.addView(prerequisites.content)
+                    startRefreshLoop()
+                }
+            }
+            if (animate) {
+                val offset = context.toolPx(18f).toFloat()
+                stepContainer.translationX = if (step > prevStep) offset else -offset
+                stepContainer.alpha = 0f
+                stepContainer.animate().translationX(0f).alpha(1f)
+                    .setDuration(240L)
+                    .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
+                    .start()
+            } else {
+                stepContainer.translationX = 0f
+                stepContainer.alpha = 1f
+            }
             ToolboxDiagnostics.event(MODULE, "step", DiagnosticResult.SUCCESS, "展示引导第 $currentStep/${OnboardingPolicy.TOTAL_STEPS} 步")
         }
 
@@ -587,14 +602,17 @@ object OnboardingDialog {
             }
         }
 
-        renderStep(OnboardingPolicy.STEP_WELCOME, animateContent = false)
+        renderStep(session.currentStep, animateContent = false)
 
         val builtDialog = MaterialAlertDialogBuilder(context)
             .setView(root)
             .setOnDismissListener {
                 stopRefreshLoop()
+                barAnimations.forEach { it?.cancel() }
+                stepContainer.animate().cancel()
                 if (activeDialog === dialogRef) activeDialog = null
-                if (suppressDismissAction) return@setOnDismissListener
+                if (session.suppressed || suppressDismissAction) return@setOnDismissListener
+                if (activeSession === session) activeSession = null
                 val reason = finishReason ?: OnboardingPolicy.REASON_CANCELLED
                 if (!manual && !ToolboxPreferences.isOnboardingCompleted(activity)) {
                     ToolboxPreferences.markOnboardingCompleted(activity, BuildConfig.VERSION_CODE, reason)
@@ -625,119 +643,5 @@ object OnboardingDialog {
             DiagnosticResult.SUCCESS,
             "打开新用户引导；手动重看=$manual，当前缩放=${scalePercent}%"
         )
-    }
-}
-
-private class OnboardingDialogRoot(
-    context: Context,
-    private val maxHeightDp: Float
-) : LinearLayout(context) {
-    var scrollContent: View? = null
-    var fixedActionRows: List<View> = emptyList()
-    var compactActionButtons: List<MaterialButton> = emptyList()
-    private val buttonInsets = mutableMapOf<MaterialButton, Pair<Int, Int>>()
-    private val buttonVerticalPadding = mutableMapOf<MaterialButton, Pair<Int, Int>>()
-    private var compactMode = false
-    private var lastWidthMeasureSpec = Int.MIN_VALUE
-    private var lastHeightMeasureSpec = Int.MIN_VALUE
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val contentParams = scrollContent?.layoutParams as? LayoutParams
-        val specsChanged = widthMeasureSpec != lastWidthMeasureSpec || heightMeasureSpec != lastHeightMeasureSpec
-        if (!compactMode || specsChanged) {
-            restoreStandardLayout(contentParams)
-            compactMode = false
-        } else {
-            contentParams?.apply {
-                height = LayoutParams.WRAP_CONTENT
-                weight = 0f
-            }
-        }
-        lastWidthMeasureSpec = widthMeasureSpec
-        lastHeightMeasureSpec = heightMeasureSpec
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        val heightMode = MeasureSpec.getMode(heightMeasureSpec)
-        val heightSize = MeasureSpec.getSize(heightMeasureSpec)
-        val heightCapPx = context.dp(maxHeightDp)
-        val effectiveCap = when (heightMode) {
-            MeasureSpec.AT_MOST, MeasureSpec.EXACTLY -> min(heightCapPx, heightSize)
-            else -> heightCapPx
-        }
-        if (measuredHeight <= effectiveCap) {
-            if (compactMode) {
-                restoreStandardLayout(contentParams)
-                compactMode = false
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-            }
-            if (measuredHeight <= effectiveCap) {
-                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-                return
-            }
-        }
-
-        val minimumScrollHeight = min(context.dp(48f), effectiveCap / 6)
-        val contentHeight = scrollContent?.measuredHeight ?: 0
-        val fixedHeight = measuredHeight - contentHeight
-        val naturalScrollHeight = effectiveCap - fixedHeight
-        if (!compactMode && naturalScrollHeight >= minimumScrollHeight) {
-            contentParams?.height = naturalScrollHeight
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(effectiveCap, MeasureSpec.EXACTLY))
-            return
-        }
-
-        if (!compactMode) {
-            val compactPadding = min(context.dp(24f), (effectiveCap * 0.05f).toInt())
-            setPadding(paddingLeft, compactPadding, paddingRight, compactPadding)
-            val compactGap = min(context.dp(8f), (effectiveCap * 0.02f).toInt())
-            contentParams?.bottomMargin = compactGap
-            compactMode = true
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        }
-
-        val compactContentHeight = scrollContent?.measuredHeight ?: 0
-        val actionRowsHeight = fixedActionRows.sumOf { it.measuredHeight }
-        val nonActionFixedHeight = measuredHeight - compactContentHeight - actionRowsHeight
-        val compactButtonHeight = (effectiveCap - nonActionFixedHeight - minimumScrollHeight)
-            .coerceIn(0, context.dp(48f))
-        compactActionButtons.forEach { button ->
-            if (button.minimumHeight != compactButtonHeight) button.minimumHeight = compactButtonHeight
-            if (button.insetTop != 0) button.insetTop = 0
-            if (button.insetBottom != 0) button.insetBottom = 0
-            if (button.paddingTop != 0 || button.paddingBottom != 0) {
-                button.setPadding(button.paddingLeft, 0, button.paddingRight, 0)
-            }
-        }
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-
-        val finalContentHeight = scrollContent?.measuredHeight ?: 0
-        val finalFixedHeight = measuredHeight - finalContentHeight
-        val scrollHeight = (effectiveCap - finalFixedHeight).coerceAtLeast(0)
-        contentParams?.height = scrollHeight
-        super.onMeasure(
-            widthMeasureSpec,
-            MeasureSpec.makeMeasureSpec(effectiveCap, MeasureSpec.EXACTLY)
-        )
-    }
-
-    private fun restoreStandardLayout(contentParams: LayoutParams?) {
-        val standardPadding = context.dp(24f)
-        if (paddingTop != standardPadding || paddingBottom != standardPadding) {
-            setPadding(paddingLeft, standardPadding, paddingRight, standardPadding)
-        }
-        contentParams?.apply {
-            height = LayoutParams.WRAP_CONTENT
-            weight = 0f
-            bottomMargin = context.dp(14f)
-        }
-        compactActionButtons.forEach { button ->
-            if (button.minimumHeight != context.dp(48f)) button.minimumHeight = context.dp(48f)
-            val insets = buttonInsets.getOrPut(button) { button.insetTop to button.insetBottom }
-            if (button.insetTop != insets.first) button.insetTop = insets.first
-            if (button.insetBottom != insets.second) button.insetBottom = insets.second
-            val verticalPadding = buttonVerticalPadding.getOrPut(button) { button.paddingTop to button.paddingBottom }
-            if (button.paddingTop != verticalPadding.first || button.paddingBottom != verticalPadding.second) {
-                button.setPadding(button.paddingLeft, verticalPadding.first, button.paddingRight, verticalPadding.second)
-            }
-        }
     }
 }

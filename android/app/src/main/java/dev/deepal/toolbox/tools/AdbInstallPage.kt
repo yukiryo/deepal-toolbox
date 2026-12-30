@@ -14,10 +14,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.autofill.AutofillManager
 import android.widget.LinearLayout
+import androidx.core.view.doOnPreDraw
 import androidx.appcompat.app.AlertDialog
 import androidx.transition.TransitionManager
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
@@ -26,6 +26,7 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.ui.*
 import dev.deepal.toolbox.BuildConfig
 import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.AdbDiscoveryProgress
@@ -54,48 +55,9 @@ import dev.deepal.toolbox.installer.ApkFileNamingPolicy
 import dev.deepal.toolbox.installer.ApkInstaller
 import dev.deepal.toolbox.installer.ApkInvalidInputException
 import dev.deepal.toolbox.installer.ApkValidationResult
-import dev.deepal.toolbox.ui.BadgeTone
-import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.CardStyle
-import dev.deepal.toolbox.ui.LocalAdbConfigDialog
 import dev.deepal.toolbox.privilege.PrivilegeBackend
 import dev.deepal.toolbox.privilege.PrivilegeBackendState
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
-import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
-import dev.deepal.toolbox.ui.QuickCarInstallUiPolicy
-import dev.deepal.toolbox.ui.QuickCarProgressMode
-import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.addCardHeader
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.addDivider
-import dev.deepal.toolbox.ui.addListRow
-import dev.deepal.toolbox.ui.addPaneCard
-import dev.deepal.toolbox.ui.addSpace
-import dev.deepal.toolbox.ui.addSupportingNotice
-import dev.deepal.toolbox.ui.addSupportingSection
-import dev.deepal.toolbox.ui.attachPressFeedback
-import dev.deepal.toolbox.ui.beginSmoothLayoutChange
-import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.cappedScroll
-import dev.deepal.toolbox.ui.card
-import dev.deepal.toolbox.ui.cardColumn
-import dev.deepal.toolbox.ui.circularProgress
-import dev.deepal.toolbox.ui.colorOf
-import dev.deepal.toolbox.ui.dp
-import dev.deepal.toolbox.ui.input
-import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.logResult
-import dev.deepal.toolbox.ui.paneCardHost
-import dev.deepal.toolbox.ui.progress
-import dev.deepal.toolbox.ui.queryDisplayName
-import dev.deepal.toolbox.ui.segmentedGroup
-import dev.deepal.toolbox.ui.setTextAnimated
-import dev.deepal.toolbox.ui.statusBadge
-import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoPanePageRoot
-import dev.deepal.toolbox.ui.updateBadge
 import dev.deepal.toolbox.ui.layout.PanePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -112,17 +74,7 @@ import java.io.File
 
 internal fun installPickerNoResultDetail(retained: Boolean) = "reason=no_result retained=$retained"
 
-/**
- * 安装 APK 页面：
- * 遵循 Material Design 3 与 Android 官方交互规范：
- * 1. 两窗格布局（Supporting Pane）：主窗格配置安装包与目标设备，支持窗格固定承担主操作与状态进度。
- *    出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
- * 2. 渐进式披露（Progressive Disclosure）：ADB 首屏专注「直连 / 配对 + 搜索 + 设备列表 + 连接」，
- *    低频手动输入 IP 地址默认折叠，无线配对输入走聚焦弹窗，消除双套重复输入框。
- *    出处：https://m3.material.io/components/lists/guidelines 与 https://m3.material.io/components/dialogs/guidelines
- * 3. 加载指示器（Progress Indicators）：搜索同时提供圆形转环与线性进度条及明确文本进度。
- *    出处：https://m3.material.io/components/progress-indicators/overview
- */
+/** 本机和远端共用一份安装任务，确认与取消跟随当前目标。 */
 class AdbInstallPage(
     private val activity: MainActivity,
     private val allowQuickCarInstall: Boolean,
@@ -153,11 +105,23 @@ class AdbInstallPage(
     private var quickCancelling = false
     private var quickCommandPending = false
     private var quickPasswordDialog: AlertDialog? = null
-    private var destinationGroup: MaterialButtonToggleGroup? = null
-    private var connectionModeGroup: MaterialButtonToggleGroup? = null
+    private var remoteVerificationDialog: AlertDialog? = null
+    private lateinit var localRow: View
+    private lateinit var remoteRow: View
+    private lateinit var manualRow: View
+    private lateinit var chooseLabel: MaterialTextView
+    private lateinit var localHint: MaterialTextView
+    private lateinit var remoteHint: MaterialTextView
+    private lateinit var manualHint: MaterialTextView
+    private lateinit var backendRow: ToolStatusRow
+    private lateinit var localActions: LinearLayout
+    private lateinit var remoteActions: LinearLayout
+    private var localExpanded = false
+    private var connectionModeGroup: SectionTabBar? = null
     private var backendStatusPanel: View? = null
     private var quickInstallButton: MaterialButton? = null
-    private var destinationCardHost: MaterialCardView? = null
+    private var destinationCardHost: LinearLayout? = null
+    private var remoteDestinationsGroup: LinearLayout? = null
     private var quickCardHost: MaterialCardView? = null
     private var quickBadge: MaterialTextView? = null
     private var quickStatus: MaterialTextView? = null
@@ -185,7 +149,6 @@ class AdbInstallPage(
     private var host = ""
     private var connectionPort = "5555"
 
-    private var focusPaneRoot: LinearLayout? = null
     private var localSectionContainer: LinearLayout? = null
     private var localAdbContainer: LinearLayout? = null
     private var localAdbChip: MaterialTextView? = null
@@ -195,7 +158,7 @@ class AdbInstallPage(
     private var configLocalAdbButton: MaterialButton? = null
     private var localAdbPasswordDialog: AlertDialog? = null
     private var fileInfo: MaterialTextView? = null
-    private var choose: MaterialButton? = null
+    private var choose: View? = null
     private var install: MaterialButton? = null
     private var cancel: MaterialButton? = null
     private var status: MaterialTextView? = null
@@ -213,7 +176,6 @@ class AdbInstallPage(
     private var subnetInfo: MaterialTextView? = null
     private var resultsTitle: MaterialTextView? = null
     private var candidateRows: LinearLayout? = null
-    private var manualToggleBadge: MaterialTextView? = null
     private var manualPanel: LinearLayout? = null
     private var hostInput: TextInputEditText? = null
     private var connectionPortInput: TextInputEditText? = null
@@ -263,8 +225,7 @@ class AdbInstallPage(
         val context = activity.uiContext
         view = context.twoPanePageRoot(
             widthDp = activity.pageWidthDp,
-            title = "安装 APK",
-            subtitle = "本机安装使用全局所选执行方式，也可通过局域网 ADB 安装到其他设备。",
+            groupedActions = true,
             focusContent = { focus -> buildSettingsPane(focus) },
             supportingContent = { supporting -> buildStatusPane(supporting) }
         )
@@ -273,18 +234,18 @@ class AdbInstallPage(
         updateControls()
     }
 
-    /** 主窗格：安装方式、选择安装包、连接设备（搜索、结果、连接与折叠手动地址共卡一体）。 */
     private fun buildSettingsPane(focus: LinearLayout) {
         val context = activity.uiContext
-        focusPaneRoot = focus
 
         val quickCard = context.addPaneCard(focus, null)
         quickCardHost = quickCard.paneCardHost().apply {
-            setCardBackgroundColor(context.colorOf(R.color.deepal_primary_container))
+            radius = context.toolPx(32f).toFloat()
+            setCardBackgroundColor(context.colorOf(R.color.tool_container))
             visibility = if (quickMode) View.VISIBLE else View.GONE
         }
         quickBadge = context.statusBadge(QuickCarInstallUiPolicy.resolveQuickBadge(quickStage, quickCancelling), BadgeTone.ACTIVE)
-        context.addCardHeader(quickCard, "一键推送到深蓝 L06 车机", quickBadge, titleAppearance = TextStyles.TitleMedium)
+        val quickHeader = context.addCardHeader(quickCard, "一键推送到深蓝 L06 车机", quickBadge, titleAppearance = TextStyles.TitleMedium)
+        (quickHeader.getChildAt(0) as MaterialTextView).setTextColor(context.colorOf(R.color.tool_on_container))
         val quickStatusRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -293,8 +254,7 @@ class AdbInstallPage(
         quickStatusRow.addView(quickSpinner, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { marginEnd = context.dp(12f) })
-        quickStatus = context.text(statusText, TextStyles.BodyMedium, TextTone.PRIMARY).apply {
-            setTextColor(context.colorOf(R.color.deepal_on_primary_container))
+        quickStatus = context.caption(statusText, 14f, context.colorOf(R.color.tool_on_container)).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         // allow-two-column: 快捷状态圆环与阶段文案同行排布，不是双列面板
@@ -305,26 +265,33 @@ class AdbInstallPage(
             hideAnimationBehavior = LinearProgressIndicator.HIDE_NONE
         }
         context.addCardInset(quickCard, quickProgress!!)
-        quickCancel = context.button("取消操作", style = ButtonStyle.OUTLINED) { cancelQuickCarInstall() }
+        quickCancel = context.toolButton("取消操作", Glyph.DISMISS, ButtonStyle.OUTLINED) { cancelQuickCarInstall() }
         context.addCardInset(quickCard, quickCancel!!)
         quickActions = context.cardColumn()
         context.addCardInset(quickCard, quickActions!!)
 
-        val destinationCard = context.addPaneCard(focus, "安装方式")
-        destinationCardHost = destinationCard.paneCardHost()
-        val destGroup = context.segmentedGroup(
-            listOf("本机安装", "其他设备（ADB）"),
-            if (localDestination) 0 else 1
-        ) { index ->
-            if (quickMode) {
-                if (!isBusy) leaveQuickMode { selectDestination(index) }
-                return@segmentedGroup
+        val destinationCard = context.toolGroup(focus)
+        destinationCardHost = destinationCard
+        chooseLabel = context.caption("选择 APK", 16f, context.colorOf(R.color.tool_ink), true)
+        fileInfo = context.caption("", 14f, context.colorOf(R.color.tool_muted)).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+                if (right - left != oldRight - oldLeft) updateFileLabel()
             }
-            selectDestination(index)
         }
-        destinationGroup = destGroup
-        context.addCardInset(destinationCard, destGroup)
+        choose = context.addToolRow(destinationCard, chooseLabel, fileInfo, Glyph.FILE) { chooseApk() }
+        localHint = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+        localRow = context.addToolRow(destinationCard,
+            context.caption("本机安装", 16f, context.colorOf(R.color.tool_ink), true),
+            localHint, Glyph.PHONE, last = true) { selectDestination(0) }
+        localRow.minimumHeight = context.toolPx(68f)
+        localActions = context.toolGroup(focus)
+    }
 
+    private fun buildStatusPane(supporting: LinearLayout) {
+        val context = activity.uiContext
+        backendRow = ToolStatusRow(activity, supporting, "installer")
         localAdbChip = context.statusBadge("未检测", BadgeTone.NEUTRAL)
         localAdbContainer = context.cardColumn().apply {
             context.addListRow(this, "本机 ADB 通道", trailing = localAdbChip)
@@ -353,14 +320,14 @@ class AdbInstallPage(
             probeStatusRow.addView(localAdbInfo!!, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             context.addCardInset(this, probeStatusRow)
 
-            probeLocalAdbButton = context.button("重新检测本机 ADB", style = ButtonStyle.TONAL) {
+            probeLocalAdbButton = context.toolButton("重新检测本机 ADB", Glyph.RETRY, ButtonStyle.TONAL) {
                 if (!localAdbProbing && !isBusy) {
                     probeLocalAdb(autoTriggered = false)
                 }
             }
             context.addCardInset(this, probeLocalAdbButton!!)
 
-            configLocalAdbButton = context.button("配置端口 / 无线调试", style = ButtonStyle.OUTLINED) {
+            configLocalAdbButton = context.toolButton("配置端口 / 无线调试", Glyph.TUNE, ButtonStyle.OUTLINED) {
                 openLocalAdbConfig()
             }
             context.addCardInset(this, configLocalAdbButton!!)
@@ -368,69 +335,67 @@ class AdbInstallPage(
             context.addCardInset(
                 this,
                 context.text(
-                    "若本机未开启 ADB（如普通非车机手机），点「安装到本机」时会自动改用系统安装界面兜底。",
+                    "本机 ADB 不可用时，仅在尚未提交的情况下可使用系统安装界面。",
                     TextStyles.BodySmall,
                     TextTone.SECONDARY
                 )
             )
         }
 
-        localSectionContainer = context.cardColumn().apply {
-            visibility = if (localDestination) View.VISIBLE else View.GONE
-            backendStatusPanel = if (localDestination) PrivilegeBackendStatusPanel(activity) else null
-            backendStatusPanel?.let { addView(it) }
-            context.addCardInset(this, localAdbContainer!!)
-        }
-        context.addCardInset(destinationCard, localSectionContainer!!)
+        localSectionContainer = backendRow.details
+        backendStatusPanel = if (localDestination) localBackendPanel() else null
+        backendStatusPanel?.let { localSectionContainer?.addView(it) }
+        context.addCardInset(backendRow.details, localAdbContainer!!)
 
-        val packageCard = context.addPaneCard(focus, null)
-        val packageRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = context.dp(60f)
+        val destinations = context.toolGroup(supporting)
+        remoteDestinationsGroup = destinations
+        (destinations.layoutParams as LinearLayout.LayoutParams).topMargin =
+            if (localDestination) context.toolPx(12f) else 0
+        remoteHint = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+        remoteRow = context.addToolRow(destinations,
+            context.caption("其他设备（ADB）", 16f, context.colorOf(R.color.tool_ink), true),
+            remoteHint, Glyph.WIFI) { selectDestination(1) }
+        remoteRow.minimumHeight = context.toolPx(68f)
+        manualHint = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+        manualRow = context.addToolRow(destinations,
+            context.caption("手动输入地址", 16f, context.colorOf(R.color.tool_ink), true),
+            manualHint, Glyph.TUNE, last = true) { toggleManualPanel() }
+        manualRow.minimumHeight = context.toolPx(68f)
+        remoteActions = context.toolGroup(supporting)
+        val installSection = context.cardColumn()
+        supportingInstallSection = installSection
+        status = context.caption(statusText, 14f, context.colorOf(R.color.tool_muted)).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        val packageTexts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        packageTexts.addView(context.text("选择安装包", TextStyles.TitleMedium, TextTone.PRIMARY))
-        fileInfo = context.text(fileText, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-            setTextIsSelectable(true)
+        install = context.toolButton("安装到本机", Glyph.INSTALL, ButtonStyle.FILLED) { installApk() }
+        progress = context.progress()
+        cancel = context.toolButton("取消操作", Glyph.DISMISS, ButtonStyle.OUTLINED) { cancel() }
+        listOf(status, install, progress, cancel).forEach {
+            installSection.addView(it, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = context.toolPx(10f) })
         }
-        packageTexts.addView(
-            fileInfo!!,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = context.dp(2f) }
-        )
-        // allow-two-column: 安装包信息与选择按钮同行排布，不是双列面板
-        packageRow.addView(packageTexts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        choose = context.button("选择 APK", style = ButtonStyle.TONAL) { chooseApk() }
-        packageRow.addView(
-            choose!!,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = context.dp(12f) }
-        )
-        context.addCardInset(packageCard, packageRow)
 
-        val connectionCard = context.addPaneCard(focus, null)
+        val connectionCard = context.addPaneCard(supporting, null).apply {
+            val pad = context.toolPx(14f)
+            setPadding(pad, pad, pad, pad)
+        }
         connectionCardHost = connectionCard.paneCardHost().apply {
+            radius = context.toolPx(32f).toFloat()
+            setCardBackgroundColor(context.colorOf(R.color.tool_panel))
+            (layoutParams as LinearLayout.LayoutParams).topMargin = context.toolPx(12f)
             visibility = if (localDestination) View.GONE else View.VISIBLE
         }
         connectionBadge = context.statusBadge("未连接", BadgeTone.NEUTRAL)
         context.addCardHeader(connectionCard, "连接设备", connectionBadge, titleAppearance = TextStyles.TitleMedium)
 
-        val modeGroup = context.segmentedGroup(
-            listOf("直连", "配对"),
-            if (modeCompatible) 0 else 1
+        val modeGroup = SectionTabBar(
+            context, listOf("直连", "配对"), if (modeCompatible) 0 else 1, activity.pageWidthDp,
+            embedded = true
         ) { index ->
             if (quickMode) {
                 if (!isBusy) leaveQuickMode { selectConnectionMode(index) }
-                return@segmentedGroup
-            }
-            selectConnectionMode(index)
+            } else selectConnectionMode(index)
         }
         connectionModeGroup = modeGroup
         context.addCardInset(connectionCard, modeGroup)
@@ -438,12 +403,41 @@ class AdbInstallPage(
         modeHintText = context.text(modeDescriptionText(modeCompatible), TextStyles.BodyMedium, TextTone.SECONDARY)
         context.addCardInset(connectionCard, modeHintText!!)
 
-        quickInstallButton = context.button("一键推送本工具箱到车机", style = ButtonStyle.FILLED) {
+        manualPanel = context.cardColumn().apply {
+            visibility = if (manualInputExpanded) View.VISIBLE else View.GONE
+            hostInput = context.input(
+                this,
+                "设备 IP（IPv4 或 IPv6）",
+                host,
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            ) {
+                host = it.trim()
+                if (host.isNotEmpty()) clearManualError(ManualField.HOST)
+                if (!settingSelectedCandidate) clearSelectedDevice()
+                updateControls()
+            }
+            connectionPortInput = context.input(this, portHintText(modeCompatible), connectionPort, InputType.TYPE_CLASS_NUMBER) {
+                connectionPort = it.trim()
+                if (connectionPort.isNotEmpty()) clearManualError(ManualField.PORT)
+                if (!settingSelectedCandidate) clearSelectedDevice()
+                updateControls()
+            }
+            connectionPortLayout = connectionPortInput?.parent?.parent as? TextInputLayout
+            addressHint = context.text(
+                "支持 IPv4 与 IPv6（如 2408:...）；fe80:: 本地地址需保留 %网卡号。",
+                TextStyles.BodyMedium,
+                TextTone.SECONDARY
+            )
+            context.addCardInset(this, addressHint!!)
+        }
+        context.addCardInset(connectionCard, manualPanel!!)
+
+        quickInstallButton = context.toolButton("一键推送本工具箱到车机", Glyph.CAR, ButtonStyle.FILLED) {
             startQuickCarInstall(QuickInstallSource.INSTALL_PAGE)
         }
         context.addCardInset(connectionCard, quickInstallButton!!)
 
-        searchButton = context.button(defaultSearchButtonLabel(modeCompatible), style = ButtonStyle.TONAL) {
+        searchButton = context.toolButton(defaultSearchButtonLabel(modeCompatible), Glyph.SEARCH, ButtonStyle.TONAL) {
             onSearchButtonClick()
         }.apply {
             isSingleLine = true
@@ -480,49 +474,12 @@ class AdbInstallPage(
         subnetInfo = context.text("当前网络：$subnetSummaryText", TextStyles.BodyMedium, TextTone.SECONDARY)
         context.addCardInset(connectionCard, subnetInfo!!)
 
-        context.addDivider(connectionCard, verticalMarginDp = 8)
+        context.addSpace(connectionCard, 6)
         val resultsHeader = context.addCardHeader(connectionCard, "发现的设备（0）", titleAppearance = TextStyles.TitleSmall)
         resultsTitle = resultsHeader.getChildAt(0) as? MaterialTextView
 
         candidateRows = context.cardColumn()
         context.addCardInset(connectionCard, candidateRows!!)
-
-        context.addDivider(connectionCard, verticalMarginDp = 8)
-        manualToggleBadge = context.statusBadge(if (manualInputExpanded) "收起" else "展开", BadgeTone.NEUTRAL)
-        context.addListRow(
-            column = connectionCard,
-            title = "手动输入地址",
-            subtitle = "未自动搜到设备时，展开手动填写设备 IP 与端口",
-            trailing = manualToggleBadge,
-            onClick = { toggleManualPanel() }
-        )
-
-        manualPanel = context.cardColumn().apply {
-            visibility = if (manualInputExpanded) View.VISIBLE else View.GONE
-            hostInput = context.input(
-                this,
-                "设备 IP（IPv4 或 IPv6）",
-                host,
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            ) {
-                host = it.trim()
-                if (!settingSelectedCandidate) clearSelectedDevice()
-                updateControls()
-            }
-            connectionPortInput = context.input(this, portHintText(modeCompatible), connectionPort, InputType.TYPE_CLASS_NUMBER) {
-                connectionPort = it.trim()
-                if (!settingSelectedCandidate) clearSelectedDevice()
-                updateControls()
-            }
-            connectionPortLayout = connectionPortInput?.parent?.parent as? TextInputLayout
-            addressHint = context.text(
-                "支持 IPv4 与 IPv6（如 2408:...）；fe80:: 本地地址需保留 %网卡号。",
-                TextStyles.BodyMedium,
-                TextTone.SECONDARY
-            )
-            context.addCardInset(this, addressHint!!)
-        }
-        context.addCardInset(connectionCard, manualPanel!!)
 
         connectionInfo = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
             setTextIsSelectable(true)
@@ -530,74 +487,44 @@ class AdbInstallPage(
         }
         context.addCardInset(connectionCard, connectionInfo!!)
 
-        val actionRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        connectButton = context.button("连接设备", style = ButtonStyle.TONAL) { connectSelectedDevice() }
-        disconnectButton = context.button("断开", style = ButtonStyle.OUTLINED) { disconnectDevice() }
-        actionRow.addView(
-            connectButton!!,
+        connectButton = context.toolButton("连接设备", Glyph.LINK, ButtonStyle.TONAL) { connectSelectedDevice() }
+        disconnectButton = context.toolButton("断开", Glyph.DISMISS, ButtonStyle.OUTLINED) { disconnectDevice() }
+        if (activity.pageWidthDp < 320f * context.resources.configuration.fontScale.coerceAtLeast(1f)) {
+            context.addCardInset(connectionCard, connectButton!!)
+            context.addCardInset(connectionCard, disconnectButton!!)
+        } else {
+            val actionRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             // allow-two-column: 连接与断开按钮同行排布，不是双列面板
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8f) }
-        )
-        actionRow.addView(
-            disconnectButton!!,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addCardInset(connectionCard, actionRow)
+            actionRow.addView(connectButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.toolPx(8f)
+            })
+            actionRow.addView(disconnectButton, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            context.addCardInset(connectionCard, actionRow)
+        }
 
-        pairButton = context.button(AdbPairingEntryPolicy.BUTTON_LABEL, style = ButtonStyle.OUTLINED) { showPairingDialog() }.apply {
+        pairButton = context.toolButton(AdbPairingEntryPolicy.BUTTON_LABEL, Glyph.WIFI, ButtonStyle.OUTLINED) { showPairingDialog() }.apply {
             visibility = if (modeCompatible) View.GONE else View.VISIBLE
         }
         context.addCardInset(connectionCard, pairButton!!)
+        noticeContainer = context.cardColumn()
+        context.addCardInset(connectionCard, noticeContainer!!)
+        rebuildNotices()
     }
 
-    /** 支持窗格：主安装按钮、实时状态、进度与简明步骤提示（无嵌套卡片）。 */
-    private fun buildStatusPane(supporting: LinearLayout) {
-        val context = activity.uiContext
-        val installSection = context.addSupportingSection(supporting, "安装 APK")
-        supportingInstallSection = installSection
-        context.addSpace(installSection, 12)
-        install = context.button("安装到本机", style = ButtonStyle.FILLED) { installApk() }
-        installSection.addView(
-            install,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(installSection, 14)
-        status = context.text(statusText, TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    private fun localBackendPanel() = PrivilegeBackendStatusPanel(activity, compact = true) { snapshot ->
+        if (localDestination && !disposed && localAdbStatus != snapshot) {
+            localAdbStatus = snapshot
+            updateControls()
         }
-        installSection.addView(status)
-        context.addSpace(installSection, 12)
-        progress = context.progress()
-        installSection.addView(
-            progress,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(installSection, 10)
-        cancel = context.button("取消操作", style = ButtonStyle.OUTLINED) { cancel() }
-        installSection.addView(
-            cancel,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(installSection, 12)
-        noticeContainer = context.cardColumn()
-        supporting.addView(
-            noticeContainer!!,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        rebuildNotices()
     }
 
     private fun rebuildNotices() {
         val container = noticeContainer ?: return
         container.removeAllViews()
         val lines = when {
-            localDestination -> listOf(
-                "使用「关于」页全局选择的执行方式安装；只有尚未提交时才可使用系统安装界面。",
-                if (PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB)
-                    "遇车机调试密码时先自动使用内置默认值，仅被车机拒绝时再弹窗手输。"
-                else "Shizuku 需要已启动并授权；可在当前页打开 Shizuku 或主动申请授权。",
-                "支持先在「修改 APK」页调整分屏或内嵌 DPI 后再直接跳转到本页安装。"
-            )
+            localDestination -> return
             modeCompatible -> listOf(
                 "车机连同一 Wi-Fi 后，IPv6 5555 免开无线调试可直连。",
                 "点选车机并连接；如提示密码，留空点「继续」用默认值。",
@@ -619,15 +546,27 @@ class AdbInstallPage(
     }
 
     private fun selectDestination(index: Int) {
+        if (disposed || quickCancelling || (isBusy && !isSearching)) return
+        if (quickMode) {
+            leaveQuickMode { selectDestination(index) }
+            return
+        }
         val nextLocal = index == 0
-        if (localDestination == nextLocal) return
+        localExpanded = nextLocal && (!localDestination || !localExpanded)
+        if (nextLocal) manualInputExpanded = false
+        if (localDestination == nextLocal) {
+            if (!nextLocal) manualInputExpanded = false
+            logAction("installer", "target_details", "local=$nextLocal expanded=$localExpanded", DiagnosticResult.SUCCESS)
+            updateControls()
+            return
+        }
         if (nextLocal && isSearching) stopDiscovery("已切换为本机安装，搜索已停止。")
         if (!nextLocal && localAdbProbing) stopLocalAdbProbe("已切换为其他设备安装，检测已停止。")
         localDestination = nextLocal
         logAction("installer", "target", "切换安装目标=${if (localDestination) "本机" else "ADB"}", DiagnosticResult.SUCCESS)
         statusText = if (localDestination) {
-            "本机安装使用「关于」页全局所选执行方式；未能提交时可打开系统安装界面。"
-        } else "安装方式：其他设备（ADB）。请搜索附近设备后选择并连接。"
+            "请核对安装包与目标。仅在尚未提交时可使用系统安装界面。"
+        } else "请搜索设备或手动输入地址，连接后再确认安装。"
         if (localDestination && localAdbStatus == null && !localAdbProbing) probeLocalAdb(autoTriggered = true)
         if (!localDestination) refreshSubnetSummary()
         rebuildNotices()
@@ -636,7 +575,7 @@ class AdbInstallPage(
 
     private fun selectConnectionMode(index: Int) {
         val nextCompatible = index == 0
-        if (modeCompatible == nextCompatible) return
+        if (disposed || (isBusy && !isSearching) || modeCompatible == nextCompatible) return
         if (isSearching) stopDiscovery("连接方式已变更，搜索已停止。")
         modeCompatible = nextCompatible
         val selectedMode = if (modeCompatible) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD
@@ -691,9 +630,6 @@ class AdbInstallPage(
         quickStage = QuickCarInstallStage.CheckingPrerequisites
         isBusy = true
         statusText = QuickCarInstallUiPolicy.resolve(quickStage!!).message
-        setSegmentSelection(destinationGroup, 1)
-        setSegmentSelection(connectionModeGroup, 0)
-        manualPanel?.visibility = View.GONE
         rebuildNotices()
         renderCandidates()
         rebuildQuickActions()
@@ -763,18 +699,18 @@ class AdbInstallPage(
         val context = activity.uiContext
         val state = QuickCarInstallUiPolicy.resolve(stage)
         if (state.showNetworkSettings) {
-            context.addCardInset(actions, context.button("打开网络设置", style = ButtonStyle.TONAL) {
+            context.addCardInset(actions, context.toolButton("打开网络设置", Glyph.WIFI, ButtonStyle.OUTLINED) {
                 val opened = runCatching { activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }.isSuccess ||
                     runCatching { activity.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }.isSuccess
                 if (!opened) activity.showMessage("无法打开网络设置，请在系统设置中连接 Wi-Fi 或开启个人热点")
             })
         }
         state.retryLabel?.let { label ->
-            context.addCardInset(actions, context.button(label, style = ButtonStyle.FILLED) { startQuickCarInstall(quickSource) })
+            context.addCardInset(actions, context.toolButton(label, Glyph.RETRY, ButtonStyle.FILLED) { startQuickCarInstall(quickSource) })
         }
         if (!state.busy) {
-            context.addCardInset(actions, context.button(
-                if (state.succeeded) "继续安装其他 APK 到车机" else "返回手动选择 APK", style = ButtonStyle.OUTLINED
+            context.addCardInset(actions, context.toolButton(
+                if (state.succeeded) "继续安装其他 APK 到车机" else "返回手动选择 APK", Glyph.FILE, ButtonStyle.OUTLINED
             ) { leaveQuickMode { chooseApk() } })
         }
     }
@@ -845,10 +781,6 @@ class AdbInstallPage(
             updateControls()
             after()
         }
-    }
-
-    private fun setSegmentSelection(group: MaterialButtonToggleGroup?, index: Int) {
-        group?.getChildAt(index)?.let { group.check(it.id) }
     }
 
     private fun releaseQuickResources(coordinator: QuickCarInstallCoordinator?, installer: AdbInstaller?) {
@@ -981,10 +913,11 @@ class AdbInstallPage(
             if (!isBusy) leaveQuickMode { toggleManualPanel() }
             return
         }
+        if (disposed || isBusy || quickCancelling) return
+        if (localDestination) selectDestination(1)
         manualInputExpanded = !manualInputExpanded
-        prepareLayoutTransition(focusPaneRoot, emphasizeExit = !manualInputExpanded)
-        manualPanel?.visibility = if (manualInputExpanded) View.VISIBLE else View.GONE
-        manualToggleBadge?.updateBadge(if (manualInputExpanded) "收起" else "展开", if (manualInputExpanded) BadgeTone.ACTIVE else BadgeTone.NEUTRAL)
+        if (manualInputExpanded && selectedEndpoint == null) statusText = "请填写设备地址与端口，连接后再确认安装。"
+        updateControls()
         logAction("adb", "manual_panel", "expanded=$manualInputExpanded", DiagnosticResult.SUCCESS)
     }
 
@@ -1021,6 +954,7 @@ class AdbInstallPage(
     }
 
     private fun installApk() {
+        if (disposed || isBusy || quickMode || quickCancelling) return
         val apk = selectedApk
         if (apk == null) {
             statusText = "请先选择 APK。"
@@ -1048,6 +982,7 @@ class AdbInstallPage(
         installJob = scope.launch {
             var passwordRequired: AdbVerificationRequiredException? = null
             var passwordRejected: AdbVerificationRejectedException? = null
+            var showRemedy = false
             try {
                 val result = ApkInstaller.installUri(
                     context = activity,
@@ -1075,6 +1010,7 @@ class AdbInstallPage(
                         is AdbVerificationRejectedException -> passwordRejected = error
                         else -> {
                             val msg = error.message?.takeIf { it.isNotBlank() } ?: "本机安装未完成，请重试。"
+                            showRemedy = localAdbStatus?.ready == false
                             statusText = msg
                             logAction(
                                 "local_adb",
@@ -1095,7 +1031,10 @@ class AdbInstallPage(
                 verification?.fill('\u0000')
                 installJob = null
                 isBusy = false
-                if (!disposed) updateControls()
+                if (!disposed) {
+                    updateControls()
+                    if (showRemedy && localDestination) backendRow.revealRemedy()
+                }
             }
             if (!disposed && (passwordRequired != null || passwordRejected != null)) {
                 promptLocalAdbPassword(uri, rejectedManual = passwordRejected != null)
@@ -1293,6 +1232,7 @@ class AdbInstallPage(
         if (selectedEndpoint == null) return
         selectedEndpoint = null
         adbInstaller.select(null)
+        renderCandidates()
         statusText = "地址或端口已修改，请重新连接。"
     }
 
@@ -1324,24 +1264,24 @@ class AdbInstallPage(
                 setPadding(hPad, vPad, hPad, vPad)
                 minimumHeight = context.dp(60f)
             }
-            val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            val titleText = buildString {
-                if (selected) append("✓ ")
-                append(displayTitleForEndpoint(endpoint))
+            val texts = context.cardColumn()
+            val ink = context.colorOf(if (selected) R.color.tool_on_container else R.color.tool_ink)
+            val muted = context.colorOf(if (selected) R.color.tool_on_container else R.color.tool_muted)
+            val titleView = context.caption(displayTitleForEndpoint(endpoint), 15f, ink, true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                if (selected) {
+                    setCompoundDrawablesRelativeWithIntrinsicBounds(Glyph.OK.drawable(context, ink, 18), null, null, null)
+                    compoundDrawablePadding = context.toolPx(5f)
+                }
             }
-            val titleView = context.text(
-                titleText,
-                TextStyles.TitleSmall,
-                if (selected) TextTone.ON_PRIMARY_CONTAINER else TextTone.PRIMARY
-            )
-            val subtitleText = "${endpoint.address} · ${protocolBadgeHint(endpoint)}"
-            val subtitleView = context.text(
-                subtitleText,
-                TextStyles.BodyMedium,
-                if (selected) TextTone.ON_PRIMARY_CONTAINER else TextTone.SECONDARY
-            )
+            val subtitleView = context.caption(endpoint.address, 14f, muted).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+            }
             texts.addView(titleView)
             texts.addView(subtitleView)
+            texts.addView(context.caption(protocolBadgeHint(endpoint), 13f, muted))
             // allow-two-column: 设备名称地址与右侧连接方式标签同行排布，不是双列面板
             content.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -1365,7 +1305,11 @@ class AdbInstallPage(
                 ).apply { marginStart = context.dp(10f) }
             )
 
-            val itemCard = context.card(content, if (selected) CardStyle.TONAL else CardStyle.OUTLINED).apply {
+            val itemCard = context.card(content).apply {
+                radius = context.toolPx(18f).toFloat()
+                strokeWidth = 0
+                setCardBackgroundColor(context.colorOf(if (selected) R.color.tool_container else R.color.tool_low))
+                isSelected = selected
                 val canSelect = !quickMode || (quickStage is QuickCarInstallStage.MultipleCandidates && !quickCommandPending && !quickCancelling)
                 isEnabled = canSelect
                 isClickable = canSelect
@@ -1386,7 +1330,7 @@ class AdbInstallPage(
     }
 
     private fun onEndpointClicked(endpoint: AdbEndpoint) {
-        if (disposed) return
+        if (disposed || (isBusy && !quickMode && !isSearching)) return
         if (quickMode) {
             if (quickStage !is QuickCarInstallStage.MultipleCandidates || quickCommandPending || quickCancelling) return
             val coordinator = quickCoordinator ?: return
@@ -1416,6 +1360,7 @@ class AdbInstallPage(
         try {
             hostInput?.setText(host)
             connectionPortInput?.setText(connectionPort)
+            clearManualFieldErrors()
         } finally {
             settingSelectedCandidate = false
         }
@@ -1450,18 +1395,31 @@ class AdbInstallPage(
         }
     }
 
-    private fun connectSelectedDevice() {
-        if (selectedEndpoint == null && host.isBlank()) {
-            if (!manualInputExpanded) {
-                manualInputExpanded = true
-                prepareLayoutTransition(focusPaneRoot, emphasizeExit = false)
-                manualPanel?.visibility = View.VISIBLE
-                manualToggleBadge?.updateBadge("收起", BadgeTone.ACTIVE)
+    /** 只显示原有前置校验的首个缺项。连接允许空端口，配对需要端口。 */
+    private fun showMissingManualField(pairing: Boolean): Boolean {
+        val missing = missingManualField(host, connectionPort, pairing) ?: return false
+        manualInputExpanded = true
+        statusText = missing.prompt
+        updateControls()
+        val input = if (missing == ManualField.HOST) hostInput else connectionPortInput
+        val box = input?.parent?.parent as? TextInputLayout
+        if (input != null && box != null) {
+            box.error = statusText
+            input.requestFocus()
+            // 即使错误未变、输入框已经有焦点，也应从页尾重新滚到整框（含错误行）。
+            box.doOnPreDraw {
+                if (box.isShown && box.error != null) {
+                    box.requestRectangleOnScreen(android.graphics.Rect(0, 0, box.width, box.height), true)
+                }
             }
-            statusText = "请先从搜索列表选中设备，或在下方「手动输入地址」填写设备 IP。"
-            updateControls()
-            return
+            box.invalidate()
         }
+        logAction("adb", "manual_missing", "field=$missing pairing=$pairing", DiagnosticResult.FAILURE)
+        return true
+    }
+
+    private fun connectSelectedDevice() {
+        if (selectedEndpoint == null && showMissingManualField(pairing = false)) return
         val activeMode = if (modeCompatible) AdbMode.L06_COMPATIBLE else AdbMode.STANDARD
         scope.launch {
             runAdbAction("连接设备") {
@@ -1504,17 +1462,7 @@ class AdbInstallPage(
         }
         val currentSelected = selectedEndpoint
         if (currentSelected?.kind != AdbServiceKind.PAIRING) {
-            if (host.isBlank() || connectionPort.isBlank()) {
-                if (!manualInputExpanded) {
-                    manualInputExpanded = true
-                    prepareLayoutTransition(focusPaneRoot, emphasizeExit = false)
-                    manualPanel?.visibility = View.VISIBLE
-                    manualToggleBadge?.updateBadge("收起", BadgeTone.ACTIVE)
-                }
-                statusText = "请先从搜索列表点击配对服务，或在下方填写配对设备 IP 与配对端口。"
-                updateControls()
-                return
-            }
+            if (showMissingManualField(pairing = true)) return
             scope.launch {
                 val manualPairing = try {
                     withContext(IO) {
@@ -1528,11 +1476,28 @@ class AdbInstallPage(
                 }
                 if (disposed) return@launch
                 selectedEndpoint = manualPairing
+                clearManualFieldErrors()
                 openVerifiedPairingDialog(manualPairing)
             }
             return
         }
         openVerifiedPairingDialog(currentSelected)
+    }
+
+    private fun clearManualFieldErrors() {
+        if (host.isNotBlank()) clearManualError(ManualField.HOST)
+        if (connectionPort.isNotBlank()) clearManualError(ManualField.PORT)
+    }
+
+    private fun clearManualError(field: ManualField) {
+        when (field) {
+            ManualField.HOST -> (hostInput?.parent?.parent as? TextInputLayout)?.error = null
+            ManualField.PORT -> connectionPortLayout?.error = null
+        }
+        if (statusText == field.prompt) {
+            statusText = "请确认设备地址与端口。"
+            logAction("adb", "manual_corrected", "field=$field", DiagnosticResult.SUCCESS)
+        }
     }
 
     private fun openVerifiedPairingDialog(endpoint: AdbEndpoint) {
@@ -1650,6 +1615,7 @@ class AdbInstallPage(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (error is AdbVerificationRequiredException && modeCompatible) {
+                    if (disposed || activity.isFinishing || activity.isDestroyed || remoteVerificationDialog?.isShowing == true) return@launch
                     val prompt = MaterialAlertDialogBuilder(activity.uiContext)
                     val (boundedInput, input) = buildDialogInputView(
                         prompt.context,
@@ -1660,7 +1626,11 @@ class AdbInstallPage(
                     input.setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
                     input.setOnFocusChangeListener { targetView, hasFocus ->
                         if (hasFocus && Build.VERSION.SDK_INT >= 26) {
-                            targetView.post { activity.getSystemService(AutofillManager::class.java)?.requestAutofill(targetView) }
+                            targetView.post {
+                                if (!disposed && targetView.isAttachedToWindow && targetView.hasFocus()) {
+                                    activity.getSystemService(AutofillManager::class.java)?.requestAutofill(targetView)
+                                }
+                            }
                         }
                     }
                     prompt.setTitle("设备要求当次验证")
@@ -1669,6 +1639,12 @@ class AdbInstallPage(
                         .setNegativeButton("取消", null)
                         .setPositiveButton("继续", null)
                     val verificationDialog = prompt.create()
+                    remoteVerificationDialog = verificationDialog
+                    verificationDialog.setOnDismissListener {
+                        input.text?.clear()
+                        if (remoteVerificationDialog === verificationDialog) remoteVerificationDialog = null
+                        logAction("adb", "verification_dialog", "dismissed=true disposed=$disposed", DiagnosticResult.SUCCESS)
+                    }
                     verificationDialog.setOnShowListener {
                         verificationDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
                             input.text?.clear()
@@ -1855,6 +1831,20 @@ class AdbInstallPage(
         }
     }
 
+    // 多行 TextView 不保证中间省略。来源与文件名分别按实际行宽裁切，保留 .apk.1 等后缀。
+    private fun updateFileLabel() {
+        val label = fileInfo ?: return
+        val width = label.width - label.compoundPaddingLeft - label.compoundPaddingRight
+        val display = when {
+            label.visibility != View.VISIBLE -> ""
+            width <= 0 || quickMode -> fileText
+            else -> fileText.lines().joinToString("\n") {
+                TextUtils.ellipsize(it, label.paint, width.toFloat(), TextUtils.TruncateAt.MIDDLE)
+            }
+        }
+        if (!TextUtils.equals(label.text, display)) label.text = display
+    }
+
     private fun updateControls() {
         if (disposed) return
         val adb = AdbGateway.state(activity)
@@ -1869,26 +1859,35 @@ class AdbInstallPage(
             }
         }
 
-        val targetLocalSectionVis = if (localDestination) View.VISIBLE else View.GONE
-        val targetConnectionCardVis = if (!localDestination) View.VISIBLE else View.GONE
-        val targetPairVis = if (!localDestination && !modeCompatible) View.VISIBLE else View.GONE
-
-        val localSectionChanged = localSectionContainer != null && localSectionContainer?.visibility != targetLocalSectionVis
-        val connectionCardChanged = connectionCardHost != null && connectionCardHost?.visibility != targetConnectionCardVis
-        val connectionSubChanged = targetConnectionCardVis == View.VISIBLE &&
-            (pairButton != null && pairButton?.visibility != targetPairVis)
-        val focusVisibilityChanged = localSectionChanged || connectionCardChanged || connectionSubChanged
-        if (focusVisibilityChanged) {
-            prepareLayoutTransition(
-                focusPaneRoot,
-                emphasizeExit = localSectionChanged && targetLocalSectionVis == View.GONE
-            )
+        // 移动同一组安装控件前，分别记录两侧窗格的原布局。
+        localActions.setVisibilityAnimated(
+            localDestination && (localExpanded || selectedApk != null || isBusy), localActions.parent as? ViewGroup
+        )
+        remoteActions.setVisibilityAnimated(!localDestination && !quickMode, remoteActions.parent as? ViewGroup)
+        connectionCardHost?.let { it.setVisibilityAnimated(!localDestination, it.parent as? ViewGroup) }
+        val target = if (localDestination) localActions else remoteActions
+        supportingInstallSection?.let { section ->
+            if (section.parent !== target) {
+                (section.parent as? ViewGroup)?.removeView(section)
+                target.addView(section)
+            }
         }
-
-        localSectionContainer?.visibility = targetLocalSectionVis
+        backendRow.row.visibility = if (localDestination) View.VISIBLE else View.GONE
+        remoteDestinationsGroup?.let { group ->
+            val params = group.layoutParams as LinearLayout.LayoutParams
+            val gap = if (localDestination) activity.uiContext.toolPx(12f) else 0
+            if (params.topMargin != gap) {
+                params.topMargin = gap
+                group.layoutParams = params
+            }
+        }
+        backendRow.setAvailable(localDestination && !isBusy)
+        val backendSummary = if (localAdbProbing) "正在检测本机执行方式…" else
+            localAdbStatus?.let { "${it.backend.label} · ${if (it.ready) "已就绪" else "未就绪"}" } ?: "未检测"
+        backendRow.bindSummary(backendSummary, !localAdbProbing && localAdbStatus?.ready == false, configLocalAdbButton)
         // GONE 的子视图仍会收到 attach；远程入口不挂载状态面板，避免隐式探测本机 ADB。
         if (localDestination && backendStatusPanel == null) {
-            backendStatusPanel = PrivilegeBackendStatusPanel(activity)
+            backendStatusPanel = localBackendPanel()
             localSectionContainer?.addView(backendStatusPanel, 0)
         } else if (!localDestination && backendStatusPanel != null) {
             localSectionContainer?.removeView(backendStatusPanel)
@@ -1916,17 +1915,30 @@ class AdbInstallPage(
             configLocalAdbButton?.isEnabled = !localAdbProbing && !isBusy
         }
 
-        connectionCardHost?.visibility = targetConnectionCardVis
+        connectionModeGroup?.select(if (modeCompatible) 0 else 1)
         modeHintText?.text = modeDescriptionText(modeCompatible)
         connectionPortLayout?.hint = portHintText(modeCompatible)
 
-        choose?.text = if (selectedApk == null) "选择 APK" else "更换 APK"
-        choose?.isEnabled = !isBusy && !quickCancelling
-        fileInfo?.setTextAnimated(fileText)
-        setControlTreeEnabled(destinationGroup, !quickCancelling && (!quickMode || !isBusy))
-        setControlTreeEnabled(connectionModeGroup, !quickCancelling && (!quickMode || !isBusy))
-        hostInput?.isEnabled = !quickMode
-        connectionPortInput?.isEnabled = !quickMode
+        val canChange = !quickCancelling && !isBusy
+        val showFile = selectedApk != null || quickMode
+        chooseLabel.text = if (showFile) "更换 APK" else "选择 APK"
+        choose?.setToolAvailable(canChange)
+        fileInfo?.visibility = if (showFile) View.VISIBLE else View.GONE
+        updateFileLabel()
+        localHint.text = if (localDestination && (showFile || localExpanded)) "已选 · 未提交时可使用系统安装界面" else "未提交时可使用系统安装界面"
+        remoteHint.text = when {
+            localDestination -> "直连或配对"
+            modeCompatible -> "已选 · 直连"
+            else -> "已选 · 配对"
+        }
+        manualHint.text = if (manualInputExpanded) "收起地址 · 连接端口与配对端口分开" else "连接端口与配对端口分开"
+        localRow.setToolAvailable(canChange || isSearching)
+        remoteRow.setToolAvailable(canChange)
+        manualRow.setToolAvailable(canChange)
+        manualPanel?.let { it.setVisibilityAnimated(manualInputExpanded && !localDestination, it.parent as? ViewGroup) }
+        setControlTreeEnabled(connectionModeGroup, canChange || isSearching)
+        hostInput?.isEnabled = canChange && !quickMode
+        connectionPortInput?.isEnabled = canChange && !quickMode
         quickInstallButton?.visibility = if (allowQuickCarInstall && !localDestination && !quickMode) View.VISIBLE else View.GONE
         quickInstallButton?.isEnabled = !isBusy && !localAdbProbing
 
@@ -1984,19 +1996,18 @@ class AdbInstallPage(
         resultsTitle?.text = "发现的设备（${candidateEndpoints.size}）"
         subnetInfo?.text = "当前网络：$subnetSummaryText"
 
-        manualToggleBadge?.updateBadge(
-            if (manualInputExpanded) "收起" else "展开",
-            if (manualInputExpanded) BadgeTone.ACTIVE else BadgeTone.NEUTRAL
-        )
-        pairButton?.visibility = targetPairVis
+        pairButton?.let { it.setVisibilityAnimated(!localDestination && !modeCompatible, it.parent as? ViewGroup) }
         pairButton?.isEnabled = !isBusy && !quickMode
         connectButton?.isEnabled = !isBusy && !quickMode && (selectedEndpoint != null || host.isNotBlank() || !manualInputExpanded)
         disconnectButton?.isEnabled = !isBusy && !quickMode && connectedEndpoint != null
 
-        status?.setTextAnimated(statusText)
+        val targetAddress = if (!localDestination && connectedEndpoint != null && connectedEndpoint == selectedEndpoint)
+            "已连接：${connectedEndpoint.address}\n" else ""
+        status?.setTextAnimated(targetAddress + statusText)
         quickStatus?.setTextAnimated(statusText)
         val emphasized = quickMode && (quickStage is QuickCarInstallStage.AwaitingCarAuth || quickStage is QuickCarInstallStage.Succeeded)
         quickStatus?.setTextAppearance(if (emphasized) TextStyles.TitleMedium else TextStyles.BodyMedium)
+        quickStatus?.setTextColor(activity.uiContext.colorOf(R.color.tool_on_container))
         quickStatus?.typeface = if (emphasized) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         val quickTone = when {
             quickCancelling -> BadgeTone.ACTIVE
@@ -2007,7 +2018,7 @@ class AdbInstallPage(
         quickBadge?.updateBadge(QuickCarInstallUiPolicy.resolveQuickBadge(quickStage, quickCancelling), quickTone)
         install?.text = if (localDestination) "安装到本机" else "安装到已选设备"
         install?.visibility = if (quickMode) View.GONE else View.VISIBLE
-        install?.isEnabled = !isBusy && selectedApk != null &&
+        install?.isEnabled = !isBusy && selectedApk != null && !quickMode && !quickCancelling &&
             (localDestination || (selectedEndpoint != null && connectedEndpoint == selectedEndpoint))
 
         val targetBusyVis = if (isBusy && !quickMode) View.VISIBLE else View.GONE
@@ -2098,6 +2109,8 @@ class AdbInstallPage(
         disposed = true
         quickRunGeneration++
         dismissQuickPasswordDialog()
+        remoteVerificationDialog?.dismiss()
+        remoteVerificationDialog = null
         pairingDialog?.dismiss()
         pairingDialog = null
         localAdbPasswordDialog?.dismiss()
@@ -2182,4 +2195,12 @@ class AdbInstallPage(
         fun portHintText(directMode: Boolean): String =
             if (directMode) "连接端口（默认 5555）" else "端口（连接或配对端口）"
     }
+}
+
+internal enum class ManualField(val prompt: String) { HOST("请填写设备 IP"), PORT("请填写配对端口") }
+
+internal fun missingManualField(host: String, port: String, pairing: Boolean): ManualField? = when {
+    host.isBlank() -> ManualField.HOST
+    pairing && port.isBlank() -> ManualField.PORT
+    else -> null
 }

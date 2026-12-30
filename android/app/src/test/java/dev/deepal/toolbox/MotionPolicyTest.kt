@@ -1,13 +1,59 @@
 package dev.deepal.toolbox
 
 import dev.deepal.toolbox.ui.MotionPolicy
+import dev.deepal.toolbox.ui.MotionSpring
 import dev.deepal.toolbox.ui.PageDirection
+import dev.deepal.toolbox.ui.collectRevealCards
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MotionPolicyTest {
+    @Test
+    fun expressiveSpringsKeepSpatialAndEffectsParametersDistinct() {
+        assertEquals(.6f to 800f, MotionSpring.FAST_SPATIAL.parameters())
+        assertEquals(.8f to 380f, MotionSpring.DEFAULT_SPATIAL.parameters())
+        assertEquals(.8f to 200f, MotionSpring.SLOW_SPATIAL.parameters())
+        assertEquals(1f to 3800f, MotionSpring.FAST_EFFECTS.parameters())
+        assertEquals(1f to 1600f, MotionSpring.DEFAULT_EFFECTS.parameters())
+    }
+
+    private fun MotionSpring.parameters() = dampingRatio to stiffness
+
+    private class Node(
+        val tagged: Boolean = false, val card: Boolean = false,
+        val visible: Boolean = true, val children: List<Node> = emptyList()
+    )
+
+    private fun collect(vararg nodes: Node) = collectRevealCards(
+        Node(children = nodes.toList()), Node::visible, Node::tagged, Node::card
+    ) { it.children.asSequence() }
+
+    @Test
+    fun revealUsesVisibleTopLevelGroupsAndFillsRemainingSlotsWithLegacyCards() {
+        val oldCard = Node(card = true)
+        val section = Node(tagged = true, children = listOf(Node(tagged = true), Node(card = true)))
+        val tile = Node(tagged = true, card = true)
+        val hidden = Node(visible = false, children = listOf(Node(tagged = true)))
+        val shell = Node(children = listOf(section, hidden, tile))
+        assertEquals(listOf(section, tile, oldCard), collect(oldCard, shell))
+        assertEquals(listOf(oldCard), collect(oldCard))
+        assertTrue(collect(hidden, Node(tagged = true, visible = false)).isEmpty())
+    }
+
+    @Test
+    fun revealGivesEightSlotsToMarkedGroupsEvenWhenOldCardsAppearFirst() {
+        val marked = List(10) { Node(tagged = true) }
+        val old = List(9) { Node(card = true) }
+        assertEquals(marked.take(8), collect(*(old + marked).toTypedArray()))
+        assertEquals(old.take(8), collect(*old.toTypedArray()))
+        assertEquals(8f, MotionPolicy.REVEAL_LIFT_DP, 0f)
+        assertEquals(26L, MotionPolicy.STAGGER_STEP_MS)
+        assertEquals(182L, MotionPolicy.staggerDelayMs(7, true))
+    }
+
+
     @Test
     fun resolvePageDirectionMatchesNavigationHierarchy() {
         assertEquals(PageDirection.NONE, MotionPolicy.resolvePageDirection(null, 100, 100))

@@ -1,12 +1,10 @@
 package dev.deepal.toolbox.tools
 
 import android.content.Context
-import android.content.Intent
 import android.os.PowerManager
 import android.view.View
 import android.widget.LinearLayout
 import androidx.core.app.NotificationManagerCompat
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
@@ -15,295 +13,381 @@ import dev.deepal.toolbox.background.BackgroundProtectionService
 import dev.deepal.toolbox.background.BootRestoreService
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
 import dev.deepal.toolbox.island.SceneIslandSettings
+import dev.deepal.toolbox.landscape.LandscapeSyncPolicy
 import dev.deepal.toolbox.mediacard.MediaCardSettings
+import dev.deepal.toolbox.prefs.BootPolicy
 import dev.deepal.toolbox.prefs.ToolboxPreferences
 import dev.deepal.toolbox.privilege.PrivilegeBackend
+import dev.deepal.toolbox.privilege.PrivilegeOperationState
 import dev.deepal.toolbox.privilege.PrivilegeRuntime
-import dev.deepal.toolbox.ui.BadgeTone
-import dev.deepal.toolbox.ui.ButtonStyle
-import dev.deepal.toolbox.ui.TextStyles
-import dev.deepal.toolbox.ui.TextTone
-import dev.deepal.toolbox.ui.ToolPage
-import dev.deepal.toolbox.ui.PrivilegeBackendStatusPanel
-import dev.deepal.toolbox.ui.addCardInset
-import dev.deepal.toolbox.ui.Glyph
-import dev.deepal.toolbox.ui.addM3eRow
-import dev.deepal.toolbox.ui.addM3ePaneCard
-import dev.deepal.toolbox.ui.addSpace
-import dev.deepal.toolbox.ui.addM3eSupportingNotice
-import dev.deepal.toolbox.ui.addM3eSupportingSection
-import dev.deepal.toolbox.ui.button
-import dev.deepal.toolbox.ui.logAction
-import dev.deepal.toolbox.ui.materialSwitch
-import dev.deepal.toolbox.ui.setTextAnimated
-import dev.deepal.toolbox.ui.setVisibilityAnimated
-import dev.deepal.toolbox.ui.statusBadge
-import dev.deepal.toolbox.ui.text
-import dev.deepal.toolbox.ui.twoPanePageRoot
-import dev.deepal.toolbox.ui.updateBadge
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import dev.deepal.toolbox.ui.*
+import kotlinx.coroutines.*
+
+/** 配置意图、当前服务、上次报告分别展示。没有报告时不推断恢复结果。 */
+internal data class BootDisplay(
+    val background: Boolean,
+    val boot: Boolean,
+    val landscape: Boolean,
+    val resets: Int,
+    val scale: Boolean,
+    val scaleRequested: Boolean,
+    val hud: Boolean,
+    val card: Boolean,
+    val island: Boolean,
+    val ambient: Boolean,
+    val live: String?,
+    val report: String?,
+    val signal: String?,
+    val stage: String?
+) {
+    fun backgroundHint(running: Boolean, hidden: Boolean) = when {
+        !background && running -> "开关已关 · 服务仍在运行"
+        !background -> "同时隐藏后台卡片"
+        !running -> "已开启 · 等待系统启动"
+        hidden -> "运行中 · 后台卡片已隐藏"
+        else -> "后台运行中"
+    }
+
+    val needsBackend get() = scaleRequested || landscape || resets > 0
+    private val count get() = listOf(background, landscape || resets > 0, scaleRequested, hud, card, island, ambient).count { it }
+
+    fun restoreSummary(waiting: Boolean): String {
+        val state = when {
+            waiting -> "开机恢复进行中"
+            !boot -> "自动恢复已关闭"
+            count == 0 -> "暂无待恢复功能"
+            else -> "开机恢复 $count 项"
+        }
+        return when {
+            resets > 0 -> "$state · 横屏待还原 $resets 项"
+            landscape -> "$state · 横屏待校对"
+            scale && !scaleRequested -> "$state · 缩放未设自启"
+            else -> state
+        }
+    }
+
+    fun features(): String {
+        fun label(wanted: Boolean, action: String = "将恢复") = when {
+            !wanted -> "未开启"
+            !boot -> "已开 · 未自启"
+            else -> action
+        }
+        val wide = if (resets > 0) "待还原 $resets 项" else label(landscape, "待校对")
+        val auto = if (scale && !scaleRequested) "当前已开 · 未设自启" else label(scaleRequested, "待同步")
+        return listOf(
+            "保持后台　${label(background)}", "强制锁定横屏　$wide", "应用自动缩放　$auto",
+            "HUD 歌词桥　${label(hud)}", "主页媒体卡片　${label(card)}",
+            "桌面灵动岛　${label(island)}", "氛围灯音乐律动　${label(ambient)}"
+        ).joinToString("\n")
+    }
+
+    fun history() = listOfNotNull(
+        report?.takeIf { it.isNotBlank() }?.let { "最近开机恢复\n$it" },
+        signal?.takeIf { it.isNotBlank() }?.let { "最近启动信号\n$it" },
+        live?.takeIf { it.isNotBlank() }?.let { "最近进度\n$it" }
+    ).joinToString("\n\n").ifBlank { "尚未记录开机恢复结果。" }
+
+    fun failure(): String? = when {
+        stage == "restore_wait_timeout" -> "上次开机等待超时，请检查所选执行方式。"
+        stage?.endsWith("_failed") == true -> "上次开机恢复异常，请查看最近恢复记录。"
+        listOfNotNull(report, live).any { text -> listOf("失败", "异常", "超时").any { it in text } } ->
+            "最近恢复记录中有异常，请展开核对各项结果。"
+        else -> null
+    }
+}
 
 class BackgroundBootPage(private val activity: MainActivity) : ToolPage {
     override val isBusy: Boolean = false
     override lateinit var view: View
-
+    private val context get() = activity.uiContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val expanded = mutableSetOf<String>()
     private var disposed = false
-    private var updating = false
-    private var backgroundEnabled = ToolboxPreferences.background(activity).getBoolean("enabled", false)
-    private var bootEnabled = ToolboxPreferences.boot(activity).getBoolean("enabled", false)
-    private var backgroundStatus: MaterialTextView? = null
-    private var bgRestoreBadge: MaterialTextView? = null
-    private var landscapeRestoreBadge: MaterialTextView? = null
-    private var autoScaleRestoreBadge: MaterialTextView? = null
-    private var hudRestoreBadge: MaterialTextView? = null
-    private var mediaCardRestoreBadge: MaterialTextView? = null
-    private var islandRestoreBadge: MaterialTextView? = null
-    private var ambientRestoreBadge: MaterialTextView? = null
-    private var batteryBadge: MaterialTextView? = null
-    private var notifBadge: MaterialTextView? = null
-    private var localAdbStatusText: MaterialTextView? = null
-    private var history: MaterialTextView? = null
-    private var backgroundToggle: MaterialSwitch? = null
-    private var bootToggle: MaterialSwitch? = null
-    private var requestPermissions: com.google.android.material.button.MaterialButton? = null
-    private var notificationSettings: com.google.android.material.button.MaterialButton? = null
-    private var configLocalAdb: com.google.android.material.button.MaterialButton? = null
-    private var stopHost: com.google.android.material.button.MaterialButton? = null
+    private var current: BootDisplay? = null
+    private var lastLog: String? = null
+    private var writeError: String? = null
+    private lateinit var warning: MaterialTextView
+    private lateinit var heroCount: MaterialTextView
+    private lateinit var heroTitle: MaterialTextView
+    private lateinit var heroSub: MaterialTextView
+    private lateinit var heroPill: MaterialTextView
+    private lateinit var settings: LinearLayout
+    private lateinit var backgroundToggle: ToolStateSwitch
+    private lateinit var bootToggle: ToolStateSwitch
+    private lateinit var permissions: MaterialTextView
+    private lateinit var permissionDetails: MaterialTextView
+    private lateinit var batteryAction: View
+    private lateinit var notificationAction: View
+    private lateinit var backend: ToolStatusRow
+    private lateinit var configure: View
+    private lateinit var stop: View
+    private lateinit var waiting: MaterialTextView
+    private lateinit var waitingCard: LinearLayout
+    private lateinit var restore: MaterialTextView
+    private lateinit var featureDetails: MaterialTextView
+    private lateinit var history: MaterialTextView
 
     init {
         refreshLayout()
-        startPolling()
-    }
-
-    override fun refreshLayout() {
-        if (disposed) return
-        val context = activity.uiContext
-        updating = false
-        // 修正版 M3 两窗格：主窗格放后台与开机开关、恢复项目与权限，支持窗格固定 360dp 满高承接重连状态、记录与边界说明。
-        // 出处：https://m3.material.io/foundations/layout/canonical-examples/supporting-pane
-        view = context.twoPanePageRoot(
-            widthDp = activity.pageWidthDp,
-            focusContent = { focus -> buildSettingsPane(focus) },
-            supportingContent = { supporting -> buildStatusPane(supporting) }
-        )
-        update()
-    }
-
-    /** 主窗格：后台与开机开关、将恢复的功能清单与后台权限。 */
-    private fun buildSettingsPane(focus: LinearLayout) {
-        val context = activity.uiContext
-        val protectCard = context.addM3ePaneCard(focus, "运行与恢复", Glyph.BOOT, R.color.overview_peach)
-        backgroundToggle = context.materialSwitch("", backgroundEnabled) { value ->
-            if (updating || disposed) return@materialSwitch
-            backgroundEnabled = value
-            val saved = ToolboxPreferences.setBackgroundEnabled(activity, value)
-            if (saved) {
-                if (value) BackgroundProtectionService.start(activity) else BackgroundProtectionService.stop(activity)
-                logAction("background", "toggle", "保持后台=$value", DiagnosticResult.SUCCESS)
-                if (value) activity.requestBackgroundPermissions()
-            } else activity.showError("未能保存保持后台设置，请重试。")
-            update()
-        }.apply { contentDescription = "保持后台并隐藏后台卡片" }
-        backgroundStatus = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        context.addM3eRow(protectCard, "保持后台", backgroundToggle!!, backgroundStatus)
-        bootToggle = context.materialSwitch("", bootEnabled) { value ->
-            if (updating || disposed) return@materialSwitch
-            bootEnabled = value
-            if (!ToolboxPreferences.setBootStartEnabled(activity, value)) activity.showError("开机自启设置未能保存，请重试。")
-            logAction("boot", "toggle", "开机自动恢复=$value", DiagnosticResult.SUCCESS)
-            update()
-            if (value) activity.requestBackgroundPermissions()
-        }.apply { contentDescription = "开机后恢复已开启功能，并在所选执行方式就绪时恢复规则" }
-        context.addM3eRow(
-            protectCard, "开机自动恢复", bootToggle!!,
-            context.text("开机或唤醒后恢复已开启的功能，待执行方式就绪后同步缩放与横屏规则。", TextStyles.BodyMedium),
-            last = true
-        )
-
-        val restoreCard = context.addM3ePaneCard(focus, "将恢复的功能", Glyph.APP)
-        fun feature(title: String, glyph: Glyph, last: Boolean = false) = context.statusBadge("未开启").also {
-            context.addM3eRow(restoreCard, title, it, glyph = glyph, last = last)
-        }
-        bgRestoreBadge = feature("保持后台", Glyph.BOOT)
-        landscapeRestoreBadge = feature("强制锁定横屏", Glyph.WIDE)
-        autoScaleRestoreBadge = feature("应用自动缩放", Glyph.SCALE)
-        hudRestoreBadge = feature("HUD 歌词桥", Glyph.HUD)
-        mediaCardRestoreBadge = feature("主页媒体卡片", Glyph.CARD)
-        islandRestoreBadge = feature("桌面灵动岛", Glyph.ISLAND)
-        ambientRestoreBadge = feature("氛围灯音乐律动", Glyph.AMBIENT, last = true)
-
-        val permissionCard = context.addM3ePaneCard(focus, "后台权限", Glyph.TUNE)
-        batteryBadge = context.statusBadge("检查中")
-        context.addM3eRow(permissionCard, "电池优化白名单", batteryBadge!!)
-        notifBadge = context.statusBadge("检查中")
-        context.addM3eRow(permissionCard, "运行状态通知", notifBadge!!, last = true)
-        requestPermissions = context.button("前往关闭电池优化", style = ButtonStyle.FILLED) {
-            logAction("background", "permission", "申请后台权限")
-            activity.requestBackgroundPermissions()
-        }
-        context.addCardInset(permissionCard, requestPermissions!!)
-        notificationSettings = context.button("打开通知设置", style = ButtonStyle.TONAL) {
-            logAction("background", "notification_settings", "打开通知设置")
-            activity.openBackgroundNotificationSettings()
-        }
-        context.addCardInset(permissionCard, notificationSettings!!)
-        val appSettings = context.button("打开系统应用设置", style = ButtonStyle.OUTLINED) {
-            logAction("background", "app_settings", "打开系统应用设置")
-            activity.openAppSettings()
-        }
-        context.addCardInset(permissionCard, appSettings)
-        context.addCardInset(
-            permissionCard,
-            context.text("请允许通知和电池优化；车机另有“自启动/后台运行”开关时，也请允许深蓝L06工具箱。", TextStyles.BodyMedium)
-        )
-    }
-
-    /** 支持窗格：所选执行方式同步状态、最近恢复记录与运行边界说明（无嵌套卡片）。 */
-    private fun buildStatusPane(supporting: LinearLayout) {
-        val context = activity.uiContext
-        val backendStatus = context.addM3eSupportingSection(supporting, "系统操作状态", Glyph.TUNE)
-        context.addSpace(backendStatus, 10)
-        backendStatus.addView(PrivilegeBackendStatusPanel(activity))
-        val adbSec = context.addM3eSupportingSection(supporting, "所选执行方式开机恢复", Glyph.BOOT)
-        context.addSpace(adbSec, 12)
-        localAdbStatusText = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            setTextIsSelectable(true)
-        }
-        adbSec.addView(localAdbStatusText)
-        context.addSpace(adbSec, 12)
-        configLocalAdb = context.button("配置本机 ADB", style = ButtonStyle.TONAL) {
-            dev.deepal.toolbox.ui.LocalAdbConfigDialog.show(activity) {
-                if (!disposed) update()
+        scope.launch {
+            BackgroundProtectionService.runningState.collect {
+                if (!disposed && view.isAttachedToWindow) update()
             }
         }
-        adbSec.addView(
-            configLocalAdb,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        context.addSpace(adbSec, 8)
-        stopHost = context.button("停止本次开机等待", style = ButtonStyle.OUTLINED) {
-            BootRestoreService.stop(activity)
-            logAction("boot", "stop", "用户停止本次开机等待", DiagnosticResult.SUCCESS)
-            update()
-        }
-        adbSec.addView(
-            stopHost,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-
-        val historySec = context.addM3eSupportingSection(supporting, "最近恢复记录", Glyph.CARD)
-        context.addSpace(historySec, 8)
-        history = context.text("", TextStyles.BodyMedium, TextTone.SECONDARY).apply { setTextIsSelectable(true) }
-        historySec.addView(history)
-
-        context.addM3eSupportingNotice(
-            supporting,
-            "运行边界说明",
-            Glyph.INFO,
-            listOf(
-                "开机后工具箱会按已选方式等待服务就绪，并自动同步「应用自动缩放」与「强制锁定横屏」。",
-                "系统强制停止、厂商深度清理或车机自启动限制仍可能中断后台与恢复流程。"
-            )
-        )
-    }
-
-    private fun startPolling() {
         scope.launch {
-            while (true) {
+            while (isActive) {
                 delay(1000)
-                if (disposed) break
                 if (view.isAttachedToWindow) update()
             }
         }
     }
 
+    override fun refreshLayout() {
+        if (disposed) return
+        view = context.twoPanePageRoot(
+            widthDp = activity.pageWidthDp, groupedActions = true,
+            focusContent = ::buildSettingsPane, supportingContent = ::buildStatusPane
+        )
+        update()
+    }
+
+    private fun detail() = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+
+    private fun buildSettingsPane(focus: LinearLayout) {
+        val left = context.cardColumn().also { focus.addView(it) }
+        val pad = context.toolPx(14f)
+        warning = errorBanner(context)
+        left.addView(warning, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.toolPx(12f) })
+        waitingCard = context.cardColumn().apply {
+            background = context.face(context.colorOf(R.color.tool_container), 22f)
+            setPadding(pad, pad, pad, pad)
+        }
+        waiting = context.caption("", 14f, context.colorOf(R.color.tool_on_container)).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        waitingCard.addView(waiting)
+        stop = context.toolButton("停止本次开机等待", Glyph.DISMISS, ButtonStyle.OUTLINED) {
+            if (!disposed && BootRestoreService.isRunning) {
+                BootRestoreService.stop(activity)
+                logAction("boot", "stop", "用户停止本次开机等待", DiagnosticResult.SUCCESS)
+                update()
+            }
+        }
+        waitingCard.addView(stop, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(10f) })
+        left.addView(waitingCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.toolPx(12f) })
+        left.addView(buildProtectionHero(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.toolPx(12f) })
+        settings = context.toolGroup(left)
+        backgroundToggle = ToolStateSwitch(settings, "保持后台", "同时隐藏后台卡片", glyph = Glyph.BOOT) {
+            current?.let { save(true, !it.background) }
+        }
+        bootToggle = ToolStateSwitch(settings, "开机自动恢复", "恢复已开启的功能", glyph = Glyph.RETRY) {
+            current?.let { save(false, !it.boot) }
+        }
+        permissions = detail()
+        val group = SettingsDisclosure(settings, "后台权限", Glyph.INFO, permissions, expanded, "background.permissions", true).details
+        permissionDetails = detail()
+        group.addView(permissionDetails)
+        batteryAction = context.toolButton("前往关闭电池优化", Glyph.BOOT, ButtonStyle.FILLED) {
+            logAction("background", "permission", "申请后台权限")
+            activity.requestBackgroundPermissions()
+        }
+        notificationAction = context.toolButton("打开通知设置", Glyph.TUNE, ButtonStyle.TONAL) {
+            logAction("background", "notification_settings", "打开通知设置")
+            activity.openBackgroundNotificationSettings()
+        }
+        context.addCardInset(group, batteryAction)
+        context.addCardInset(group, notificationAction)
+        context.addCardInset(group, context.toolButton("打开系统应用设置", Glyph.APP, ButtonStyle.OUTLINED) {
+            logAction("background", "app_settings", "打开系统应用设置")
+            activity.openAppSettings()
+        })
+        context.addCardInset(group, context.text("如车机另有自启动或后台运行开关，请允许工具箱运行。系统强制停止、厂商深度清理或自启动限制仍可能中断后台与恢复。", TextStyles.BodyMedium))
+    }
+
+    private fun buildStatusPane(supporting: LinearLayout) {
+        val right = context.cardColumn().also { supporting.addView(it) }
+        backend = ToolStatusRow(activity, right, "background")
+        backend.details.addView(PrivilegeBackendStatusPanel(activity, compact = true))
+        configure = context.toolButton("配置本机 ADB", Glyph.WIFI, ButtonStyle.TONAL) {
+            LocalAdbConfigDialog.show(activity) { if (!disposed) update() }
+        }
+        context.addCardInset(backend.details, configure)
+        context.addSpace(right, 12)
+        val group = context.toolGroup(right)
+        restore = detail()
+        val items = SettingsDisclosure(group, "将恢复的功能", Glyph.RETRY, restore, expanded, "boot.restore_details").details
+        featureDetails = detail()
+        items.addView(featureDetails)
+        context.addCardInset(items, context.text("开机或唤醒后按已开启的功能恢复。缩放与横屏会等待所选执行方式就绪，再同步或校对。", TextStyles.BodyMedium))
+        history = detail().apply { setTextIsSelectable(true) }
+        SettingsDisclosure(group, "最近恢复记录", Glyph.CARD, null, expanded, "boot.history", true).details.addView(history)
+        context.addSpace(right, 12)
+        right.addView(context.toolNotice("车机冷启动后自动按顺序恢复缩放、横屏与媒体增强，无需手动重开。"))
+    }
+
+    private fun buildProtectionHero(): View {
+        val onTer = context.colorOf(R.color.home_m3e_on_tertiary_container)
+        val badgeSize = context.toolPx(52f)
+        val cookieBg = dev.deepal.toolbox.ui.home.ExpressiveScallopDrawable(
+            context.colorOf(R.color.home_m3e_tertiary_active),
+            dev.deepal.toolbox.ui.home.HomeExpressiveGeometry.COOKIE_9_LOBES,
+            dev.deepal.toolbox.ui.home.HomeExpressiveGeometry.COOKIE_9_AMPLITUDE,
+            dev.deepal.toolbox.ui.home.HomeExpressiveGeometry.COOKIE_9_PHASE
+        )
+        heroCount = context.caption("0", 19f, context.colorOf(R.color.home_m3e_on_tertiary_active), true).apply {
+            gravity = android.view.Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            background = cookieBg
+        }
+        heroTitle = context.caption("后台与开机保护", 15.5f, onTer, true)
+        heroSub = context.caption("正在读取状态…", 12.5f, onTer).apply { alpha = 0.86f }
+        heroPill = context.caption("待开启", 12f, context.colorOf(R.color.tool_muted), true).apply {
+            gravity = android.view.Gravity.CENTER
+            setPadding(context.toolPx(10f), context.toolPx(4f), context.toolPx(10f), context.toolPx(4f))
+            background = context.face(context.colorOf(R.color.tool_panel), 999f)
+        }
+        val texts = context.cardColumn().apply {
+            addView(heroTitle)
+            addView(heroSub, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(2f) })
+        }
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            background = context.face(context.colorOf(R.color.home_m3e_tertiary_container), 32f)
+            setPadding(context.toolPx(16f), context.toolPx(14f), context.toolPx(16f), context.toolPx(14f))
+            addView(heroCount, LinearLayout.LayoutParams(badgeSize, badgeSize).apply { marginEnd = context.toolPx(12f) })
+            // allow-two-column: 保护状态头卡摘要与右侧状态胶囊横排
+            addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.toolPx(8f) })
+            addView(heroPill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun save(protection: Boolean, enabled: Boolean) {
+        if (disposed) return
+        val saved = runCatching {
+            if (protection) ToolboxPreferences.setBackgroundEnabled(activity, enabled)
+            else ToolboxPreferences.setBootStartEnabled(activity, enabled)
+        }.getOrDefault(false)
+        logAction(if (protection) "background" else "boot", "toggle", "enabled=$enabled",
+            if (saved) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE)
+        writeError = if (saved) null else "设置未能完整保存，请核对开关后重试。"
+        if (saved) {
+            if (protection) {
+                if (enabled) BackgroundProtectionService.start(activity) else BackgroundProtectionService.stop(activity)
+            }
+            if (enabled) activity.requestBackgroundPermissions()
+        }
+        update()
+    }
+
+    // 独立读取本页所需的键。全局快照在读取失败时返回全关，不能据此更新可操作的开关。
+    private fun readDisplay(): BootDisplay = with(ToolboxPreferences) {
+        val boot = boot(activity)
+        val device = bootDevice(activity)
+        val wide = landscape(activity)
+        val scale = autoScale(activity).getBoolean("enabled", false)
+        BootDisplay(
+            background(activity).getBoolean("enabled", false),
+            boot.getBoolean("enabled", device.getBoolean("enabled", false)),
+            wide.getBoolean("desiredEnabled", false) && readLandscapeApps(wide).isNotEmpty(),
+            readLandscapeLedger(wide).count {
+                it.status == LandscapeSyncPolicy.LedgerStatus.PENDING_RESET || it.status == LandscapeSyncPolicy.LedgerStatus.PARTIAL
+            },
+            scale, boot.getBoolean("autoScaleDesired", scale),
+            hudLyrics(activity).getBoolean("enabled", false), MediaCardSettings.enabled(activity),
+            SceneIslandSettings.enabled(activity), AmbientRhythmSettings.enabled(activity),
+            boot.getString("liveStatus", null), boot.getString("lastReport", null),
+            BootPolicy.formatSignal(device.getString("lastSignalAction", null), device.getLong("lastSignalAt", 0)),
+            device.getString("lastStage", null)
+        )
+    }
+
+    private fun MaterialTextView.showText(value: String) {
+        if (text.toString() != value) text = value
+    }
+
     private fun update() {
         if (disposed) return
-        updating = true
-        try {
-            val snapshot = ToolboxPreferences.readSnapshot(activity)
-            backgroundEnabled = ToolboxPreferences.background(activity).getBoolean("enabled", false)
-            bootEnabled = ToolboxPreferences.boot(activity).getBoolean("enabled", false)
-            backgroundToggle?.isChecked = backgroundEnabled
-            bootToggle?.isChecked = bootEnabled
-            backgroundStatus?.setTextAnimated(when {
-                !backgroundEnabled -> "保持后台已关闭。"
-                BackgroundProtectionService.isRunning && BackgroundProtectionService.isTaskHidden == true ->
-                    "正在保持后台，后台卡片已隐藏。"
-                BackgroundProtectionService.isRunning ->
-                    "正在保持后台运行中。"
-                else ->
-                    "已开启保持后台，正在等待系统启动前台会话。"
-            })
-            updateFeatureBadge(bgRestoreBadge, bootEnabled, backgroundEnabled, "将恢复")
-            when {
-                snapshot.landscapePendingResetCount > 0 ->
-                    landscapeRestoreBadge?.updateBadge(
-                        if (bootEnabled) "将自动还原" else "待自动还原",
-                        if (bootEnabled) BadgeTone.SUCCESS else BadgeTone.WARNING
-                    )
-                snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty() ->
-                    updateFeatureBadge(landscapeRestoreBadge, bootEnabled, true, "将连 ADB 校对")
-                else ->
-                    updateFeatureBadge(landscapeRestoreBadge, bootEnabled, false, "将连 ADB 校对")
-            }
-            val landscapeNeedsAdb = (snapshot.landscapeEnabled && snapshot.landscapeApps.isNotEmpty()) ||
-                snapshot.landscapePendingResetCount > 0
-            val anyNeedsAdb = snapshot.bootAutoScaleDesired || landscapeNeedsAdb
-            updateFeatureBadge(autoScaleRestoreBadge, bootEnabled, snapshot.autoScaleEnabled || snapshot.bootAutoScaleDesired, "将连 ADB 恢复")
-            updateFeatureBadge(hudRestoreBadge, bootEnabled, snapshot.hudLyricsEnabled, "将恢复")
-            updateFeatureBadge(mediaCardRestoreBadge, bootEnabled, MediaCardSettings.enabled(activity), "将恢复")
-            updateFeatureBadge(islandRestoreBadge, bootEnabled, SceneIslandSettings.enabled(activity), "将恢复")
-            updateFeatureBadge(ambientRestoreBadge, bootEnabled, AmbientRhythmSettings.enabled(activity), "将恢复")
-            val backendState = PrivilegeRuntime.cachedState(activity.applicationContext)
-            localAdbStatusText?.text = snapshot.bootLiveStatus ?: if (anyNeedsAdb) {
-                "开机后会等待${backendState.backend.label}就绪并自动同步（自动缩放 / 强制横屏）。当前状态：${backendState.message}"
-            } else "开启自动缩放或强制横屏后，这里会显示所选执行方式的开机自动同步与校对状态。"
-            configLocalAdb?.setVisibilityAnimated(anyNeedsAdb && PrivilegeRuntime.selected(activity.applicationContext) == PrivilegeBackend.LOCAL_ADB)
-            stopHost?.setVisibilityAnimated(BootRestoreService.isRunning)
-            val batteryExempt = isIgnoringBatteryOptimizations(activity)
-            val notificationsGranted = NotificationManagerCompat.from(activity).areNotificationsEnabled()
-            batteryBadge?.updateBadge(if (batteryExempt) "不受限制" else "尚未允许", if (batteryExempt) BadgeTone.SUCCESS else BadgeTone.WARNING)
-            notifBadge?.updateBadge(if (notificationsGranted) "已允许" else "尚未允许", if (notificationsGranted) BadgeTone.SUCCESS else BadgeTone.WARNING)
-            requestPermissions?.setVisibilityAnimated(!batteryExempt)
-            notificationSettings?.setVisibilityAnimated(!notificationsGranted)
-            history?.text = buildList {
-                snapshot.bootLastReport?.takeIf { it.isNotBlank() }?.let { add("最近开机恢复：$it") }
-                snapshot.bootLastSignal?.takeIf { it.isNotBlank() }?.let { add("最近启动信号：$it") }
-            }.joinToString("\n\n").ifBlank { "尚未记录开机恢复结果。" }
-        } finally {
-            updating = false
+        val data = runCatching { readDisplay() }
+        val state = data.getOrNull()
+        current = state
+        val running = BackgroundProtectionService.isRunning
+        val restoring = BootRestoreService.isRunning
+        val power = runCatching {
+            (activity.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(activity.packageName)
+        }.getOrNull()
+        val notify = runCatching { NotificationManagerCompat.from(activity).areNotificationsEnabled() }.getOrNull()
+        val error = when {
+            state == null -> "后台设置读取失败，正在重试。"
+            writeError != null -> writeError
+            power == null || notify == null -> "后台权限读取失败，正在重试。"
+            else -> state.failure()
         }
-    }
-
-    private fun updateFeatureBadge(badge: MaterialTextView?, startOnBoot: Boolean, requested: Boolean, restoreText: String) {
-        when {
-            !requested -> badge?.updateBadge("未开启", BadgeTone.NEUTRAL)
-            startOnBoot -> badge?.updateBadge(restoreText, BadgeTone.SUCCESS)
-            else -> badge?.updateBadge("已开 · 未自启", BadgeTone.WARNING)
+        val status = "read=${state != null} background=${state?.background} service=$running boot=${state?.boot} " +
+            "restoring=$restoring battery=$power notifications=$notify pending=${state?.resets} " +
+            "error=${error != null} type=${data.exceptionOrNull()?.javaClass?.simpleName}"
+        if (lastLog != status) {
+            logAction("background", "display", status, if (error == null) DiagnosticResult.SUCCESS else DiagnosticResult.FAILURE)
+            lastLog = status
         }
+        warning.visibility = if (error == null) View.GONE else View.VISIBLE
+        if (warning.text.toString() != error.orEmpty()) warning.text = error
+        stop.visibility = if (restoring) View.VISIBLE else View.GONE
+        waitingCard.visibility = stop.visibility
+        waiting.showText(if (restoring) state?.live?.takeIf { it.isNotBlank() } ?: "正在执行开机恢复" else "")
+        settings.visibility = if (state == null) View.GONE else View.VISIBLE
+        val selected = PrivilegeRuntime.cachedState(activity.applicationContext)
+        val available = when {
+            selected.recoveryPending -> "待恢复"
+            selected.ready -> "已就绪"
+            else -> "未就绪"
+        }
+        backend.bindSummary("${selected.backend.label} · $available", !selected.ready || selected.recoveryPending, configure)
+        configure.visibility = if (selected.backend == PrivilegeBackend.LOCAL_ADB) View.VISIBLE else View.GONE
+        configure.isEnabled = PrivilegeRuntime.operationState == PrivilegeOperationState.IDLE
+        if (state == null) {
+            heroCount.showText("0")
+            heroTitle.showText("保护状态待读取")
+            heroSub.showText("后台设置读取失败，正在重试")
+            heroPill.showText("异常")
+            restore.showText("读取失败")
+            featureDetails.showText("无法读取恢复清单")
+            history.showText("无法读取恢复记录")
+            return
+        }
+        val activeSwitches = (if (state.background) 1 else 0) + (if (state.boot) 1 else 0)
+        heroCount.showText(activeSwitches.toString())
+        heroTitle.showText(if (activeSwitches > 0) "后台与开机保护运行中" else "后台与开机保护未启动")
+        heroSub.showText("保持后台 ${if (state.background) "开" else "关"} · 开机自动恢复 ${if (state.boot) "开" else "关"}")
+        heroPill.showText(if (activeSwitches > 0) "已就绪" else "待开启")
+        heroPill.setTextColor(context.colorOf(if (activeSwitches > 0) R.color.home_m3e_on_live_container else R.color.tool_muted))
+        heroPill.background = context.face(
+            context.colorOf(if (activeSwitches > 0) R.color.home_m3e_live_container else R.color.tool_panel),
+            999f
+        )
+        backgroundToggle.render(state.background, true)
+        bootToggle.render(state.boot, true)
+        backgroundToggle.setHint(state.backgroundHint(running, BackgroundProtectionService.isTaskHidden == true))
+        fun statusOf(value: Boolean?, yes: String, no: String) = when (value) {
+            null -> "读取失败"
+            true -> yes
+            false -> no
+        }
+        val battery = statusOf(power, "不受限制", "受限")
+        val notification = statusOf(notify, "已允许", "未允许")
+        permissions.showText("电池$battery · 通知$notification")
+        permissionDetails.showText("电池优化白名单　$battery\n运行状态通知　$notification")
+        batteryAction.visibility = if (power == false) View.VISIBLE else View.GONE
+        notificationAction.visibility = if (notify == false) View.VISIBLE else View.GONE
+        restore.showText(state.restoreSummary(restoring))
+        featureDetails.showText(state.features())
+        history.showText(state.history())
     }
-
-    private fun isIgnoringBatteryOptimizations(context: Context): Boolean = runCatching {
-        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        power.isIgnoringBatteryOptimizations(context.packageName)
-    }.getOrDefault(false)
 
     override fun cancel() = dispose()
-
     override fun dispose() {
-        if (disposed) return
         disposed = true
-        scope.cancel(CancellationException("页面已关闭"))
+        scope.cancel()
     }
 }

@@ -235,7 +235,63 @@ class QuickCarInstallUiPolicyTest {
         assertTrue(controls.contains("quickCardHost?.visibility = if (quickMode) View.VISIBLE else View.GONE"))
         assertTrue(controls.contains("supportingInstallSection?.visibility = if (quickMode) View.GONE else View.VISIBLE"))
         assertTrue("隐藏顶部快捷卡不能改变手动页的首卡间距", controls.contains("val gap = if (quickMode) activity.uiContext.dp(PanePolicy.GAP_DP) else 0"))
-        assertTrue("候选设备列表必须保留", settings.contains("candidateRows = context.cardColumn()"))
+        assertTrue("候选设备列表必须在远端窗格保留", supporting.contains("candidateRows = context.cardColumn()"))
+        assertTrue(supporting.contains("connectionCard = context.addPaneCard(supporting, null)"))
+        assertTrue(settings.contains("val destinationCard = context.toolGroup(focus)"))
+    }
+
+    @Test fun connectionAndQuickActionsUseTheSameControlsAndOnlyReflectAcceptedModes() {
+        val page = source("tools/AdbInstallPage.kt")
+        val quick = page.substringAfter("quickCardHost = quickCard.paneCardHost()").substringBefore("quickBadge =")
+        val connection = page.substringAfter("connectionCardHost = connectionCard.paneCardHost()").substringBefore("connectionBadge =")
+        assertTrue(quick.contains("toolPx(32f)") && quick.contains("R.color.tool_container"))
+        assertTrue(connection.contains("toolPx(32f)") && connection.contains("R.color.tool_panel"))
+        assertTrue(page.contains("val modeGroup = SectionTabBar("))
+        assertTrue(page.contains("embedded = true"))
+        assertTrue(page.contains("connectionModeGroup?.select(if (modeCompatible) 0 else 1)"))
+        assertTrue(page.contains("setControlTreeEnabled(connectionModeGroup, canChange || isSearching)"))
+        for (action in listOf("searchButton", "connectButton", "disconnectButton", "pairButton")) {
+            assertTrue(action, page.contains("$action = context.toolButton("))
+        }
+        assertTrue(page.substringAfter("searchButton = context.toolButton(").substringBefore("}.apply").contains("onSearchButtonClick()"))
+        assertTrue(page.contains("AdbPairingEntryPolicy.BUTTON_LABEL, Glyph.WIFI, ButtonStyle.OUTLINED) { showPairingDialog() }"))
+        assertTrue(page.contains("localActions.setVisibilityAnimated("))
+        assertTrue(page.contains("remoteActions.setVisibilityAnimated("))
+        assertTrue(page.contains("manualPanel?.let { it.setVisibilityAnimated("))
+    }
+
+    @Test fun selectedDeviceKeepsAnIconAndIndependentAddressProtocolAndFileSuffixes() {
+        val page = source("tools/AdbInstallPage.kt")
+        val rows = page.substringAfter("private fun renderCandidates(").substringBefore("private fun onEndpointClicked(")
+        val title = rows.substringAfter("val titleView =").substringBefore("val subtitleView =")
+        val address = rows.substringAfter("val subtitleView =").substringBefore("texts.addView(titleView)")
+        assertFalse(rows.contains('\u2713'))
+        assertTrue(title.contains("if (selected)") && title.contains("Glyph.OK.drawable("))
+        assertTrue(title.contains("maxLines = 1") && title.contains("TextUtils.TruncateAt.END"))
+        assertTrue(address.contains("endpoint.address") && !address.contains("protocolBadgeHint"))
+        assertTrue(address.contains("maxLines = 1") && address.contains("TextUtils.TruncateAt.MIDDLE"))
+        assertTrue(rows.contains("texts.addView(context.caption(protocolBadgeHint(endpoint)"))
+        val file = page.substringAfter("fileInfo = context.caption(").substringBefore("choose = context.addToolRow(")
+        assertTrue(file.contains("maxLines = 2") && file.contains("TextUtils.TruncateAt.MIDDLE"))
+        assertTrue(file.contains("updateFileLabel()"))
+        assertTrue(page.contains("TextUtils.ellipsize(it, label.paint, width.toFloat(), TextUtils.TruncateAt.MIDDLE)"))
+    }
+
+    @Test fun remoteVerificationIsOwnedByThePageAndClearedOnEveryDismissal() {
+        val page = source("tools/AdbInstallPage.kt")
+        val prompt = page.substringAfter("if (error is AdbVerificationRequiredException && modeCompatible)")
+            .substringBefore("private suspend fun retryRemoteInstall(")
+        val guard = prompt.indexOf("disposed || activity.isFinishing || activity.isDestroyed")
+        val owner = prompt.indexOf("remoteVerificationDialog = verificationDialog")
+        val listener = prompt.indexOf("verificationDialog.setOnDismissListener")
+        val show = prompt.indexOf("verificationDialog.show()")
+        assertTrue(guard >= 0 && guard < owner && owner < listener && listener < show)
+        val dismissal = prompt.substringAfter("verificationDialog.setOnDismissListener").substringBefore("verificationDialog.setOnShowListener")
+        assertTrue(dismissal.contains("input.text?.clear()"))
+        assertTrue(dismissal.contains("if (remoteVerificationDialog === verificationDialog) remoteVerificationDialog = null"))
+        val dispose = page.substringAfter("override fun dispose()").substringBefore("private fun buildDialogInputView(")
+        assertTrue(dispose.contains("remoteVerificationDialog?.dismiss()"))
+        assertTrue(dispose.contains("remoteVerificationDialog = null"))
     }
 
     @Test fun completedQuickSessionsExitBeforePublishingCancellationText() {
@@ -254,12 +310,39 @@ class QuickCarInstallUiPolicyTest {
         val page = source("tools/AdbInstallPage.kt")
         val settings = page.substringAfter("private fun buildSettingsPane(").substringBefore("private fun buildStatusPane(")
         val controls = page.substringAfter("private fun updateControls(").substringBefore("private fun setControlTreeEnabled(")
-        assertTrue(settings.contains("backendStatusPanel = if (localDestination) PrivilegeBackendStatusPanel(activity) else null"))
+        val supporting = page.substringAfter("private fun buildStatusPane(").substringBefore("private fun rebuildNotices(")
+        assertFalse(settings.contains("PrivilegeBackendStatusPanel("))
+        assertTrue(supporting.contains("backendStatusPanel = if (localDestination) localBackendPanel() else null"))
+        assertTrue(supporting.contains("fun localBackendPanel() = PrivilegeBackendStatusPanel(activity, compact = true)"))
+        assertTrue(controls.contains("localSectionContainer?.removeView(backendStatusPanel)"))
         assertTrue(controls.contains("if (localDestination && backendStatusPanel == null)"))
         assertTrue(controls.contains("localSectionContainer?.addView(backendStatusPanel, 0)"))
         val init = page.substringAfter("    init {").substringBefore("override fun refreshLayout()")
         assertTrue(init.contains("if (quickCarInstallSource != null) {\n            localDestination = false"))
         assertTrue(init.contains("if (localDestination) {\n            probeLocalAdb(autoTriggered = true)"))
+    }
+
+    @Test fun targetRowsCannotStartSearchPairingOrInstallAndActionsMoveTogether() {
+        val page = source("tools/AdbInstallPage.kt")
+        for (method in listOf("selectDestination", "toggleManualPanel", "selectConnectionMode")) {
+            val body = page.substringAfter("private fun $method(").substringBefore("\n    }")
+            assertTrue(body.contains("isBusy"))
+            for (unsafe in listOf("installApk(", "discoverWireless(", "connectSelectedDevice(", "showPairingDialog(",
+                "startQuickCarInstall(")) assertFalse("$method 意外触发 $unsafe", body.contains(unsafe))
+        }
+        assertTrue(page.contains("val target = if (localDestination) localActions else remoteActions"))
+        assertTrue(page.contains("target.addView(section)"))
+        assertTrue(page.contains("listOf(status, install, progress, cancel)"))
+        assertTrue(page.contains("connectedEndpoint == selectedEndpoint"))
+        assertTrue(page.contains("if (disposed || isBusy || quickMode || quickCancelling) return"))
+        assertTrue(page.contains("val canChange = !quickCancelling && !isBusy"))
+        assertTrue(page.contains("localRow.setToolAvailable(canChange || isSearching)"))
+        assertTrue(page.contains("remoteRow.setToolAvailable(canChange)"))
+        assertTrue(page.contains("manualRow.setToolAvailable(canChange)"))
+        assertTrue(page.contains("choose?.setToolAvailable(canChange)"))
+        assertTrue(page.contains("initialSourceLabel.startsWith(\"来自应用更新\")"))
+        assertTrue(page.contains("initialSourceLabel.startsWith(\"来自外部\")"))
+        assertTrue(page.contains("allowSystemFallback = true"))
     }
 
     private fun source(name: String): String = File("src/main/java/dev/deepal/toolbox", name).readText().replace("\r\n", "\n")

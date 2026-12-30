@@ -6,18 +6,16 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
-import com.google.android.material.textview.MaterialTextView
 import dev.deepal.toolbox.MainActivity
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.adb.LocalAdbPolicy
 import dev.deepal.toolbox.adb.LocalAdbRuntime
 import dev.deepal.toolbox.adb.LocalAdbSettings
@@ -30,7 +28,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.min
 
 /**
  * 全局共用的「本机 ADB 与无线调试」配置弹窗：
@@ -63,16 +60,9 @@ object LocalAdbConfigDialog {
 
         val app = activity.applicationContext
         val context = uiContext
-        val dm = context.resources.displayMetrics
-        val density = if (dm.density > 0f) dm.density else 1f
-        val maxScrollHeightPx = ((dm.heightPixels / density) * 0.62f * density).toInt().coerceAtLeast(context.dp(220f))
-
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = context.dp(24f)
-            setPadding(pad, pad, pad, pad)
-            markMotionRoot()
-        }
+        val root = CappedDialogRoot(context, MODULE)
+        val compactWidth = context.resources.displayMetrics.widthPixels < context.toolPx(480f) ||
+            context.resources.configuration.fontScale >= 1.3f
 
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -118,18 +108,20 @@ object LocalAdbConfigDialog {
             }
         )
 
-        val bodyColumn = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+        val bodyColumn = context.cardColumn().apply {
+            setPadding(0, 0, context.toolPx(4f), 0)
+        }
+        fun sectionCard(): LinearLayout = context.cardColumn().apply {
+            background = context.face(context.colorOf(R.color.tool_dialog_card), 16f)
+            val pad = context.toolPx(14f)
+            setPadding(pad, pad, pad, pad)
         }
 
         // 区块 1：直连端口（默认 L06 5555）
-        val directInner = context.cardColumn().apply {
-            val p = context.dp(14f)
-            setPadding(p, context.dp(12f), p, context.dp(12f))
-        }
-        directInner.addView(context.text("直连模式（默认 5555，L06 车机推荐）", TextStyles.TitleSmall, TextTone.PRIMARY))
-        context.addSpace(directInner, 4)
-        directInner.addView(
+        val directCard = sectionCard()
+        directCard.addView(context.caption("直连模式（默认 5555，L06 车机推荐）", 15f, context.colorOf(R.color.tool_primary), true))
+        context.addSpace(directCard, 4)
+        directCard.addView(
             context.text(
                 "所有需要高权限的工具都会优先连接这个本机端口；留空则恢复默认 5555。",
                 TextStyles.BodySmall,
@@ -138,117 +130,111 @@ object LocalAdbConfigDialog {
         )
         val initialPort = LocalAdbSettings.getPort(app).toString()
         val directPortInput = context.input(
-            directInner,
+            directCard,
             "本机直连端口（默认 5555）",
             initialPort,
             InputType.TYPE_CLASS_NUMBER
         ) {}
-        val directSaveButton = context.button("保存端口并检测", style = ButtonStyle.TONAL) {}
-        directInner.addView(
+        val directSaveButton = context.toolButton("保存端口并检测", Glyph.OK, ButtonStyle.TONAL) {}
+        directCard.addView(
             directSaveButton,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(4f)
             }
         )
         bodyColumn.addView(
-            context.card(directInner, CardStyle.OUTLINED),
+            directCard,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
-        context.addSpace(bodyColumn, 12)
 
         // 区块 2：本机无线调试备选（可选）
-        val wirelessInner = context.cardColumn().apply {
-            val p = context.dp(14f)
-            setPadding(p, context.dp(12f), p, context.dp(12f))
-        }
-        wirelessInner.addView(context.text("无线调试备选（5555 不可用时使用）", TextStyles.TitleSmall, TextTone.PRIMARY))
-        context.addSpace(wirelessInner, 4)
-        wirelessInner.addView(
+        val wirelessCard = sectionCard()
+        wirelessCard.addView(context.caption("无线调试备选（5555 不可用时使用）", 15f, context.colorOf(R.color.tool_primary), true))
+        context.addSpace(wirelessCard, 4)
+        wirelessCard.addView(
             context.text(
                 "若设备未开放 5555，可在系统「开发者选项 → 无线调试」开启开关；配对成功后即可作为备选通道。",
                 TextStyles.BodySmall,
                 TextTone.SECONDARY
             )
         )
-        context.addSpace(wirelessInner, 8)
+        context.addSpace(wirelessCard, 8)
 
-        val quickRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val devSettingsButton = context.button("开发者选项", style = ButtonStyle.OUTLINED) {
+        val quickRow = LinearLayout(context).apply {
+            orientation = if (compactWidth) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        }
+        val devSettingsButton = context.toolButton("开发者选项", Glyph.TUNE, ButtonStyle.OUTLINED) {
             openDeveloperOptions(activity)
         }
-        val scanWirelessButton = context.button("扫描本机端口", style = ButtonStyle.TONAL) {}
-        quickRow.addView(
-            devSettingsButton,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = context.dp(8f)
-            }
-        )
-        quickRow.addView(
-            scanWirelessButton,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        wirelessInner.addView(
+        val scanWirelessButton = context.toolButton("扫描本机端口", Glyph.SEARCH, ButtonStyle.TONAL) {}
+        if (compactWidth) {
+            quickRow.addView(devSettingsButton)
+            context.addSpace(quickRow, 8)
+            quickRow.addView(scanWirelessButton)
+        } else {
+            quickRow.addView(devSettingsButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.toolPx(8f)
+            })
+            quickRow.addView(scanWirelessButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        wirelessCard.addView(
             quickRow,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
-        context.addSpace(wirelessInner, 8)
+        context.addSpace(wirelessCard, 8)
         val scanResultHint = context.text(
             "首次使用先点「扫描本机端口」或手动填入设备「使用配对码配对设备」中的端口与配对码。",
             TextStyles.BodySmall,
             TextTone.SECONDARY
         )
-        wirelessInner.addView(scanResultHint)
+        wirelessCard.addView(scanResultHint)
 
         val pairPortInput = context.input(
-            wirelessInner,
+            wirelessCard,
             "无线配对端口（如 37123）",
             "",
             InputType.TYPE_CLASS_NUMBER
         ) {}
         val pairCodeInput = context.input(
-            wirelessInner,
+            wirelessCard,
             "6 位数字配对码",
             "",
             InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         ) {}.apply {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
-        val pairButton = context.button("配对本机无线调试", style = ButtonStyle.TONAL) {}
-        wirelessInner.addView(
+        val pairButton = context.toolButton("配对本机无线调试", Glyph.LINK, ButtonStyle.TONAL) {}
+        wirelessCard.addView(
             pairButton,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(2f)
             }
         )
 
-        context.addDivider(wirelessInner, verticalMarginDp = 10)
+        context.addSpace(wirelessCard, 12)
         val savedConnectPort = LocalAdbSettings.getWirelessConnectPort(app).takeIf { it > 0 }?.toString().orEmpty()
         val connectPortInput = context.input(
-            wirelessInner,
+            wirelessCard,
             "无线连接端口（无线调试主页面显示的端口）",
             savedConnectPort,
             InputType.TYPE_CLASS_NUMBER
         ) {}
-        val connectWirelessButton = context.button("连接无线调试", style = ButtonStyle.FILLED) {}
-        wirelessInner.addView(
+        val connectWirelessButton = context.toolButton("连接无线调试", Glyph.WIFI, ButtonStyle.FILLED) {}
+        wirelessCard.addView(
             connectWirelessButton,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(2f)
             }
         )
-
         bodyColumn.addView(
-            context.card(wirelessInner, CardStyle.OUTLINED),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            wirelessCard,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(10f)
+            }
         )
 
-        val bodyScroll = object : ScrollView(context) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val cappedSpec = MeasureSpec.makeMeasureSpec(maxScrollHeightPx, MeasureSpec.AT_MOST)
-                super.onMeasure(widthMeasureSpec, cappedSpec)
-            }
-        }.apply {
+        val bodyScroll = ScrollView(context).apply {
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             isVerticalScrollBarEnabled = true
             addView(
@@ -256,11 +242,13 @@ object LocalAdbConfigDialog {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
             )
         }
+        root.scrollContent = bodyScroll
+        root.secondaryInfo = listOf(headerRow)
         root.addView(
             bodyScroll,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(14f)
-                bottomMargin = context.dp(14f)
+                topMargin = context.dp(10f)
+                bottomMargin = context.dp(10f)
             }
         )
 
@@ -268,8 +256,12 @@ object LocalAdbConfigDialog {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        val recheckButton = context.button("重新检测", style = ButtonStyle.OUTLINED) {}
-        val closeButton = context.button("关闭", style = ButtonStyle.TEXT) {}
+        val recheckButton = context.toolButton("重新检测", Glyph.RETRY, ButtonStyle.OUTLINED) {}
+        val closeButton = context.toolButton("关闭", Glyph.DISMISS, ButtonStyle.TEXT) {}
+        listOf(recheckButton, closeButton).forEach {
+            if (compactWidth) it.icon = null
+            it.setPaddingRelative(context.toolPx(10f), it.paddingTop, context.toolPx(10f), it.paddingBottom)
+        }
         footerRow.addView(recheckButton)
         footerRow.addView(
             closeButton,
@@ -281,6 +273,7 @@ object LocalAdbConfigDialog {
             footerRow,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
+        root.fixedActionRows = listOf(footerRow)
 
         var dialogRef: AlertDialog? = null
         var busy = false
@@ -483,6 +476,8 @@ object LocalAdbConfigDialog {
             .create()
         dialogRef = built
         activeDialog = built
+        @Suppress("DEPRECATION")
+        built.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         built.show()
         activity.fitDialogWindow(built, maxWidthDp = DIALOG_MAX_WIDTH_DP)
 

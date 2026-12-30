@@ -5,7 +5,10 @@ import android.widget.LinearLayout
 import dev.deepal.toolbox.MainActivity
 import dev.deepal.toolbox.R
 import dev.deepal.toolbox.diagnostics.DiagnosticResult
+import dev.deepal.toolbox.privilege.PrivilegeOperationState
+import dev.deepal.toolbox.privilege.PrivilegeRuntime
 import dev.deepal.toolbox.ui.*
+import dev.deepal.toolbox.ui.home.CarHomeLayoutPicker
 
 class AboutPage(private val activity: MainActivity) : ToolPage {
     override val isBusy: Boolean = false
@@ -13,13 +16,12 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         private set
 
     private val updateSettingsState = UpdateSettingsPanel.State()
+    private val expanded = mutableSetOf<String>()
     private var updates: UpdateSettingsPanel? = null
     private var info: AboutInfoSections? = null
     private var disposed = false
 
-    init {
-        refreshLayout()
-    }
+    init { refreshLayout() }
 
     override fun refreshLayout() {
         if (disposed) return
@@ -30,36 +32,43 @@ class AboutPage(private val activity: MainActivity) : ToolPage {
         updates = panel
         info = sections
         view = context.twoPanePageRoot(
-            widthDp = activity.pageWidthDp,
-            focusContent = { focus ->
-                sections.addBrandTo(focus)
-                val backendCard = context.addPaneCard(focus, "执行方式")
-                context.styleM3ePaneCard(backendCard, Glyph.TUNE, R.color.overview_ice)
-                context.addSpace(backendCard, 8)
-                backendCard.addView(PrivilegeBackendChoicePanel(activity))
-                panel.addTo(focus)
-            },
-            supportingContent = { supporting -> sections.addTo(supporting, ::addGuide) }
+            widthDp = activity.pageWidthDp, groupedActions = true,
+            focusContent = ::buildSettings,
+            supportingContent = { supporting ->
+                val column = context.cardColumn().also { supporting.addView(it) }
+                panel.addTo(column)
+                context.addSpace(column, 12)
+                sections.addCarRows(column, expanded)
+            }
         )
     }
 
-    private fun addGuide(supporting: LinearLayout) {
+    private fun buildSettings(focus: LinearLayout) {
         val context = activity.uiContext
-        val guideSection = context.addM3eSupportingSection(supporting, "新手引导", Glyph.INFO)
-        context.addSpace(guideSection, 6)
-        guideSection.addView(
-            context.text("快速回顾 6 大工具说明与系统操作执行方式等常用环境状态。", TextStyles.BodyMedium)
-        )
-        context.addSpace(guideSection, 12)
-        val replayOnboardingButton = context.button("重新查看新手引导", style = ButtonStyle.TONAL) {
+        val column = context.cardColumn().also { focus.addView(it) }
+        val group = context.toolGroup(column)
+        val selected = context.caption("正在读取…", 14f, context.colorOf(R.color.tool_muted))
+        val backend = SettingsDisclosure(group, "执行方式", Glyph.TUNE, selected, expanded, "about.backend_details")
+        val choice = PrivilegeBackendChoicePanel(activity)
+        backend.details.addView(choice)
+        val configure = group.mediaRow("本机 ADB 与无线调试", Glyph.WIFI) {
+            if (!disposed && PrivilegeRuntime.operationState == PrivilegeOperationState.IDLE) {
+                logAction("about", "local_adb", "打开配置", DiagnosticResult.START)
+                LocalAdbConfigDialog.show(activity) { choice.refreshAfterConfig() }
+            }
+        }
+        choice.bindSummary { label, available ->
+            if (selected.text.toString() != label) selected.text = label
+            if (configure.isEnabled != available) configure.setToolAvailable(available)
+        }
+        group.mediaRow("重新查看新手引导", Glyph.INFO, last = true) {
             logAction("about", "replay_onboarding", "用户在关于页手动重新查看新手引导", DiagnosticResult.START)
             activity.showOnboarding(manual = true)
         }
-        guideSection.addView(
-            replayOnboardingButton,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-
+        context.addSpace(column, 12)
+        column.addView(CarHomeLayoutPicker(activity))
+        context.addSpace(column, 12)
+        column.addView(context.toolNotice("请在车辆静止并挂入 P 档后配置。"))
     }
 
     private fun releaseSections() {

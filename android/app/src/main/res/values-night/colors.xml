@@ -1,33 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- MD3 Dark Tonal Palette (Seed: Deepal Blue #315DA8) -->
-    <color name="deepal_primary">#AAC7FF</color>
-    <color name="deepal_on_primary">#003064</color>
-    <color name="deepal_primary_container">#0E458E</color>
-    <color name="deepal_on_primary_container">#D8E2FF</color>
+    <!-- 旧控件与主题共用工具页色阶。 -->
+    <color name="deepal_primary">@color/tool_primary</color>
+    <color name="deepal_on_primary">@color/tool_on_primary</color>
+    <color name="deepal_primary_container">@color/tool_container</color>
+    <color name="deepal_on_primary_container">@color/tool_on_container</color>
 
-    <color name="deepal_secondary">#BEC6DC</color>
-    <color name="deepal_on_secondary">#283041</color>
-    <color name="deepal_secondary_container">#3E4759</color>
-    <color name="deepal_on_secondary_container">#DAE2F9</color>
+    <color name="deepal_secondary">#B7C4E0</color>
+    <color name="deepal_on_secondary">#1E2A42</color>
+    <color name="deepal_secondary_container">#2B3650</color>
+    <color name="deepal_on_secondary_container">#DCE5FB</color>
 
-    <color name="deepal_tertiary">#DDBCE0</color>
-    <color name="deepal_on_tertiary">#3F2844</color>
-    <color name="deepal_tertiary_container">#573E5C</color>
-    <color name="deepal_on_tertiary_container">#FAD8FD</color>
+    <color name="deepal_tertiary">#D8B8FA</color>
+    <color name="deepal_on_tertiary">#3A1F57</color>
+    <color name="deepal_tertiary_container">#38274F</color>
+    <color name="deepal_on_tertiary_container">#F1E3FF</color>
 
-    <color name="deepal_surface">#111318</color>
-    <color name="deepal_on_surface">#E2E2E9</color>
-    <color name="deepal_surface_variant">#44474F</color>
-    <color name="deepal_on_surface_variant">#C4C6D0</color>
-    <color name="deepal_surface_container_lowest">#0C0E13</color>
-    <color name="deepal_surface_container_low">#191C22</color>
-    <color name="deepal_surface_container">#1D2026</color>
-    <color name="deepal_surface_container_high">#282A30</color>
-    <color name="deepal_surface_container_highest">#32353B</color>
+    <color name="deepal_surface">@color/tool_surface</color>
+    <color name="deepal_on_surface">@color/tool_ink</color>
+    <color name="deepal_surface_variant">#343F5A</color>
+    <color name="deepal_on_surface_variant">@color/tool_muted</color>
+    <color name="deepal_surface_container_lowest">@color/tool_lowest</color>
+    <color name="deepal_surface_container_low">@color/tool_low</color>
+    <color name="deepal_surface_container">@color/tool_panel</color>
+    <color name="deepal_surface_container_high">@color/tool_high</color>
+    <color name="deepal_surface_container_highest">#343F5A</color>
 
-    <color name="deepal_outline">#8E9099</color>
-    <color name="deepal_outline_variant">#44474F</color>
+    <color name="deepal_outline">@color/tool_control_outline</color>
+    <color name="deepal_outline_variant">@color/tool_outline</color>
 
     <color name="deepal_error">#FFB4AB</color>
     <color name="deepal_on_error">#690005</color>
@@ -35,8 +35,8 @@
     <color name="deepal_on_error_container">#FFDAD6</color>
 
     <!-- Harmonized Semantic Status Tokens -->
-    <color name="deepal_success_container">#183D28</color>
-    <color name="deepal_on_success_container">#B8F0CB</color>
+    <color name="deepal_success_container">#18493E</color>
+    <color name="deepal_on_success_container">#B2F5DF</color>
     <color name="deepal_warning_container">#4D3500</color>
     <color name="deepal_on_warning_container">#FFDEA0</color>
 
@@ -76,4 +76,106 @@
     <color name="overview_violet">#C6BEFF</color>
     <color name="overview_track">#202940</color>
     <color name="overview_line">#515778</color>
+    <!-- 车机工具页、手机伴侣与 Material 组件共用（与主页纯平 HCT 体系 100% 对齐，保留亮蓝前景保证对比度）。 -->
+    <color name="tool_surface">#10141E</color>
+    <color name="tool_lowest">#191F2E</color>
+    <color name="tool_low">#1D2435</color>
+    <color name="tool_panel">#191F2E</color>
+    <color name="tool_container_surface">#21293C</color>
+    <color name="tool_high">#293248</color>
+    <color name="tool_dialog_surface">#191F2E</color>
+    <color name="tool_dialog_card">#293248</color>
+    <color name="tool_ink">#E7ECF9</color>
+    <color name="tool_muted">#A7B3CC</color>
+    <color name="tool_primary">#AFC7FF</color>
+    <color name="tool_on_primary">#062D69</color>
+    <color name="tool_container">#223D77</color>
+    <color name="tool_on_container">#D9E6FF</color>
+    <color name="tool_control_outline">#9EAAC4</color>
+    <color name="tool_outline">#3D4761</color>
+
+    <!-- 总览与品牌 -->
+    <color name="overview_on_blue">#FFFFFF</color>
+    <color name="overview_media_off_pill">#71423A</color>
+    <color name="overview_on_lime">#142755</color>
+
+    <!-- 手机伴侣 -->
+    <color name="companion_shortcut_surface">@color/home_m3e_tertiary_container</color>
+    <color name="companion_shortcut_on_surface">@color/home_m3e_on_tertiary_container</color>
+    <color name="companion_capsule_outline">@color/tool_outline</color>
+    <color name="companion_hero_surface">@color/overview_blue</color>
+    <color name="companion_hero_on_surface">@color/overview_on_blue</color>
+    <color name="companion_hero_detail">#DCE5FF</color>
+    <color name="companion_hero_accent">@color/overview_lime</color>
+    <color name="companion_hero_on_accent">#11254E</color>
+
+    <!-- 连接插图与状态 -->
+    <color name="link_art_base">#10276A</color>
+    <color name="link_art_light">#294CB0</color>
+    <color name="link_art_car_shadow">#99091E63</color>
+    <color name="link_art_phone_shadow">#8A091E63</color>
+    <color name="link_tone_idle_pill">#C7D6FF</color>
+    <color name="link_tone_idle_ink">#0D286A</color>
+    <color name="link_tone_idle_beam">#B6CBFF</color>
+    <color name="link_tone_connected_pill">#B7F5DC</color>
+    <color name="link_tone_connected_ink">#0C4A3D</color>
+    <color name="link_tone_connected_beam">#ACFFD4</color>
+    <color name="link_tone_warning_pill">#FFDACB</color>
+    <color name="link_tone_warning_ink">#682F19</color>
+    <color name="link_tone_warning_beam">#FFC4A7</color>
+    <color name="link_tone_busy_pill">#E6E2FF</color>
+    <color name="link_tone_busy_ink">#45388F</color>
+    <color name="link_tone_busy_beam">#D9FF73</color>
+
+    <!-- 氛围灯暗槽在日夜模式下均使用深色背景。 -->
+    <color name="ambient_chamber_start">#1E2E50</color>
+    <color name="ambient_chamber_mid">#111B32</color>
+    <color name="ambient_chamber_end">#0B1427</color>
+    <color name="ambient_chamber_title">#FFFFFF</color>
+    <color name="ambient_chamber_on_surface">#DEEBFF</color>
+    <color name="ambient_chamber_detail">#C4D6FA</color>
+    <color name="ambient_chamber_switch_active">#B8D0FF</color>
+    <color name="ambient_chamber_switch_on_active">#113574</color>
+    <color name="ambient_chamber_switch_track">#283654</color>
+    <color name="ambient_chamber_switch_outline">#B6C4D8</color>
+    <color name="ambient_chamber_switch_thumb">#C4D1E8</color>
+
+    <!-- 关于页品牌块 -->
+    <color name="about_brand_detail">#E8ECFF</color>
+    <color name="about_brand_on_lime">#183672</color>
+
+    <!-- 车机主页正统 M3E 色板（独立于 overview_blue / overview_on_blue / overview_lime 与工具页） -->
+    <color name="home_m3e_surface">#10141E</color>
+    <color name="home_m3e_rail">#161B28</color>
+    <color name="home_m3e_rail_active">#2B3650</color>
+    <color name="home_m3e_rail_on_active">#DCE5FB</color>
+    <color name="home_m3e_surface_lowest">#191F2E</color>
+    <color name="home_m3e_surface_low">#1D2435</color>
+    <color name="home_m3e_surface_container">#21293C</color>
+    <color name="home_m3e_surface_high">#293248</color>
+    <color name="home_m3e_on_surface">#E7ECF9</color>
+    <color name="home_m3e_on_surface_variant">#A7B3CC</color>
+    <color name="home_m3e_outline_variant">#3D4761</color>
+    <color name="home_m3e_primary">#274EA8</color>
+    <color name="home_m3e_primary_tone">#3660BF</color>
+    <color name="home_m3e_on_primary">#F2F6FF</color>
+    <color name="home_m3e_primary_container">#223D77</color>
+    <color name="home_m3e_on_primary_container">#D9E6FF</color>
+    <color name="home_m3e_primary_fixed_dim">#DDE8FF</color>
+    <color name="home_m3e_secondary">#B7C4E0</color>
+    <color name="home_m3e_on_secondary">#1E2A42</color>
+    <color name="home_m3e_secondary_container">#2B3650</color>
+    <color name="home_m3e_on_secondary_container">#DCE5FB</color>
+    <color name="home_m3e_tertiary">#D8B8FA</color>
+    <color name="home_m3e_on_tertiary">#3A1F57</color>
+    <color name="home_m3e_tertiary_active">#614386</color>
+    <color name="home_m3e_on_tertiary_active">#F7EEFF</color>
+    <color name="home_m3e_tertiary_container">#38274F</color>
+    <color name="home_m3e_on_tertiary_container">#F1E3FF</color>
+    <color name="home_m3e_cookie_bg">#142B66</color>
+    <color name="home_m3e_cookie_fg">#E6F0FF</color>
+    <color name="home_m3e_clover_bg">#3660BF</color>
+    <color name="home_m3e_tile_dot_on">#AFC7FF</color>
+    <color name="home_m3e_live_container">#18493E</color>
+    <color name="home_m3e_on_live_container">#B2F5DF</color>
 </resources>

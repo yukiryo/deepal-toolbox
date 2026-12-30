@@ -8,7 +8,6 @@ import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -26,26 +25,56 @@ class ExpandableOptionView @JvmOverloads constructor(
     private val rootLayout: LinearLayout
     private val headerView: LinearLayout
     private val titleView: MaterialTextView
-    private val chevron: ImageView
-    private val divider: View
-    private val optionsContainer: LinearLayout
+    private val optionsContainer: DisclosureDetails
+    private var mediaHeader: View? = null
+
+    private var mediaSummary: MaterialTextView? = null
+    internal var onDisclosure: ((Boolean) -> Unit)? = null
+
+    // 媒体页用分组行作为唯一标题，沿用原来的选项、选中反馈和收起逻辑。
+    internal fun attachTo(group: LinearLayout, title: String, glyph: Glyph, event: String, last: Boolean = false) {
+        val summary = context.caption("", 14f, context.colorOf(R.color.tool_muted))
+        mediaSummary = summary
+        val row = group.mediaRow(title, glyph, summary, last = last) { toggleExpand() } as LinearLayout
+        mediaHeader = row
+        headerView.visibility = View.GONE
+        radius = context.toolPx(8f).toFloat()
+        strokeWidth = 0
+        setCardBackgroundColor(context.colorOf(R.color.tool_panel))
+        group.addView(this, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.toolPx(4f)
+        })
+        optionsContainer.bind(row, isExpanded, this)
+        onDisclosure = { expanded ->
+            logAction("media_ui", event, "expanded=$expanded", dev.deepal.toolbox.diagnostics.DiagnosticResult.SUCCESS)
+        }
+    }
 
     private var items: List<String> = emptyList()
     private var selectedIndex: Int = -1
     private var onSelectListener: ((Int) -> Unit)? = null
+    private var alwaysExpanded: Boolean = false
 
     var onExpandListener: (() -> Unit)? = null
 
-    var isExpanded: Boolean = false
-        private set
+    val isExpanded: Boolean get() = alwaysExpanded || optionsContainer.expanded
+
+    /** 直接以单选列表形式呈现，去除嵌套二次折叠壳。 */
+    fun setAlwaysExpanded(always: Boolean) {
+        alwaysExpanded = always
+        if (always) {
+            headerView.visibility = View.GONE
+            optionsContainer.setExpanded(true, animate = false)
+        }
+    }
 
     init {
         cardElevation = 0f
         maxCardElevation = 0f
         radius = context.dp(16f).toFloat()
-        strokeWidth = context.dp(1f)
-        setStrokeColor(ColorStateList.valueOf(ContextCompat.getColor(context, R.color.deepal_outline_variant)))
-        setCardBackgroundColor(ContextCompat.getColor(context, R.color.deepal_surface_container_lowest))
+        strokeWidth = 0
+        setCardBackgroundColor(ContextCompat.getColor(context, R.color.tool_low))
 
         rootLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -75,9 +104,9 @@ class ExpandableOptionView @JvmOverloads constructor(
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
 
-        chevron = ImageView(context).apply {
-            setImageResource(R.drawable.ic_expand_more)
-            imageTintList = ContextCompat.getColorStateList(context, R.color.deepal_on_surface_variant)
+        val chevron = ImageView(context).apply {
+            setImageDrawable(Glyph.NEXT.drawable(context, context.colorOf(R.color.tool_muted)))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         headerView.addView(
             chevron,
@@ -90,20 +119,9 @@ class ExpandableOptionView @JvmOverloads constructor(
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
-        divider = View(context).apply {
-            setBackgroundColor(ContextCompat.getColor(context, R.color.deepal_outline_variant))
-            alpha = 0.55f
-            visibility = View.GONE
-        }
-        rootLayout.addView(
-            divider,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dp(1f))
-        )
-
-        optionsContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+        optionsContainer = DisclosureDetails(context).apply {
             setPadding(context.dp(8f), context.dp(6f), context.dp(8f), context.dp(8f))
-            visibility = View.GONE
+            bind(headerView)
         }
         rootLayout.addView(
             optionsContainer,
@@ -112,7 +130,9 @@ class ExpandableOptionView @JvmOverloads constructor(
     }
 
     fun setHeaderText(text: String) {
-        titleView.setTextAnimated(text, slideDp = 3f)
+        val summary = mediaSummary
+        if (summary == null) titleView.setTextAnimated(text, slideDp = 3f)
+        else if (summary.text.toString() != text) summary.text = text
     }
 
     fun setItems(newItems: List<String>, selected: Int, onSelect: (Int) -> Unit) {
@@ -123,6 +143,7 @@ class ExpandableOptionView @JvmOverloads constructor(
     }
 
     fun setSelectedIndex(newIndex: Int) {
+        if (selectedIndex == newIndex) return
         selectedIndex = newIndex
         updateItemSelectionVisuals()
     }
@@ -140,6 +161,16 @@ class ExpandableOptionView @JvmOverloads constructor(
                 setPadding(context.dp(12f), context.dp(10f), context.dp(12f), context.dp(10f))
                 isClickable = true
                 isFocusable = true
+                contentDescription = label
+                accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    @Suppress("DEPRECATION")
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = "android.widget.RadioButton"
+                        info.isCheckable = true
+                        info.isChecked = host.isSelected
+                    }
+                }
                 attachPressFeedback(0.985f)
                 setOnClickListener {
                     selectIndex(index)
@@ -150,6 +181,7 @@ class ExpandableOptionView @JvmOverloads constructor(
             applyRowBackground(row, isSelected)
             val labelView = MaterialTextView(context).apply {
                 text = label
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 setTextAppearance(TextStyles.BodyLarge)
                 setTextColor(if (isSelected) selectedFgColor else onSurfaceColor)
                 typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
@@ -196,6 +228,7 @@ class ExpandableOptionView @JvmOverloads constructor(
     }
 
     private fun applyRowBackground(row: View, selected: Boolean) {
+        row.isSelected = selected
         val bgColor = if (selected) {
             ContextCompat.getColor(context, R.color.deepal_secondary_container)
         } else {
@@ -205,90 +238,99 @@ class ExpandableOptionView @JvmOverloads constructor(
     }
 
     private fun selectIndex(index: Int) {
+        if (!isExpanded || !isEnabled) return
         selectedIndex = index
         updateItemSelectionVisuals()
-        collapse()
+        if (!alwaysExpanded) collapse()
         onSelectListener?.invoke(index)
     }
 
     fun expand() {
-        if (isExpanded) return
-        isExpanded = true
+        if (alwaysExpanded || isExpanded) return
+        optionsContainer.setExpanded(true)
+        onDisclosure?.invoke(true)
         onExpandListener?.invoke()
-        beginLayoutTransition(expanding = true)
-        val motionEnabled = ToolboxMotion.isMotionEnabled(context)
-        chevron.animate().cancel()
-        if (motionEnabled) {
-            chevron.animate()
-                .rotation(180f)
-                .setDuration(260L)
-                .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
-                .start()
-        } else {
-            chevron.rotation = 180f
-        }
-        divider.visibility = View.VISIBLE
-        optionsContainer.visibility = View.VISIBLE
-        if (motionEnabled) {
-            val dropPx = -context.dp(6f).toFloat()
-            for (index in 0 until optionsContainer.childCount) {
-                val child = optionsContainer.getChildAt(index)
-                child.animate().cancel()
-                child.alpha = 0f
-                child.translationY = dropPx
-                child.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setStartDelay((index.coerceAtMost(8) * 18L) + 16L)
-                    .setDuration(200L)
-                    .setInterpolator(ToolboxMotion.EMPHASIZED_DECELERATE)
-                    .start()
-            }
-        }
     }
 
     fun collapse() {
-        if (!isExpanded) return
-        isExpanded = false
-        beginLayoutTransition(expanding = false)
-        for (index in 0 until optionsContainer.childCount) {
-            val child = optionsContainer.getChildAt(index)
-            child.animate().cancel()
-            child.alpha = 1f
-            child.translationY = 0f
-        }
-        chevron.animate().cancel()
-        if (ToolboxMotion.isMotionEnabled(context)) {
-            chevron.animate()
-                .rotation(0f)
-                .setDuration(220L)
-                .setInterpolator(ToolboxMotion.EMPHASIZED_ACCELERATE)
-                .start()
-        } else {
-            chevron.rotation = 0f
-        }
-        divider.visibility = View.GONE
-        optionsContainer.visibility = View.GONE
+        if (alwaysExpanded || !isExpanded) return
+        optionsContainer.setExpanded(false)
+        onDisclosure?.invoke(false)
     }
 
     fun toggleExpand() {
         if (isExpanded) collapse() else expand()
     }
 
-    private fun beginLayoutTransition(expanding: Boolean) {
-        val targetRoot = findMotionRoot() ?: (parent as? ViewGroup) ?: this
-        targetRoot.beginSmoothLayoutChange(
-            durationMs = if (expanding) 260L else 210L,
-            emphasizeExit = !expanding
-        )
-    }
-
     override fun setEnabled(enabled: Boolean) {
         super.setEnabled(enabled)
         headerView.isEnabled = enabled
+        mediaHeader?.setToolAvailable(enabled)
         fadeAlphaTo(if (enabled) 1.0f else 0.45f)
         if (!enabled && isExpanded) {
             collapse()
         }
+    }
+}
+
+internal fun LinearLayout.mediaRow(
+    title: String, icon: Glyph, summary: MaterialTextView? = null, last: Boolean = false, action: () -> Unit
+): View = context.addToolRow(this, context.caption(title, 16f, context.colorOf(R.color.tool_ink), true),
+    summary, icon, last = last, action = action).apply {
+    if (summary != null) minimumHeight = context.toolPx(68f)
+}
+
+/** 三个媒体视图共享同一读取权限的展示。请求仍走各自宿主。 */
+internal class MediaReadRow(group: LinearLayout, open: () -> Unit) {
+    private val summary = group.context.caption("", 14f, group.context.colorOf(R.color.tool_muted))
+    private val row = group.mediaRow("媒体读取权限", Glyph.INFO, summary, last = true, action = open)
+
+    fun render(granted: Boolean, available: Boolean = true) {
+        val label = if (granted) "已允许" else "未允许 · 通知使用权"
+        if (summary.text.toString() != label) summary.text = label
+        row.setToolAvailable(available)
+    }
+}
+
+/** 让状态摘要和提示共用一行。详情内保留播放、诊断、避让原因等完整信息。 */
+internal class MediaNotice(pane: LinearLayout, private val hint: String, module: String) {
+    private val context = pane.context
+    private val line = context.caption("", 14f, context.colorOf(R.color.tool_on_container))
+    val details = DisclosureDetails(context, last = true)
+    private val row = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = context.toolPx(48f)
+        setPadding(context.toolPx(14f), context.toolPx(10f), context.toolPx(14f), context.toolPx(10f))
+        background = context.face(context.colorOf(R.color.tool_container), 22f)
+        val ink = context.colorOf(R.color.tool_on_container)
+        fun icon(glyph: Glyph, size: Int) = ImageView(context).apply {
+            setImageDrawable(glyph.drawable(context, ink, size))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        addView(icon(Glyph.INFO, 20))
+        line.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        addView(line, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = context.toolPx(10f)
+            marginEnd = context.toolPx(4f)
+        })
+        addView(icon(Glyph.NEXT, 18))
+        tap {
+            val show = !details.expanded
+            details.setExpanded(show)
+            logAction(module, "media_details", "expanded=$show", dev.deepal.toolbox.diagnostics.DiagnosticResult.SUCCESS)
+        }
+    }
+
+    init {
+        pane.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(8f) })
+        pane.addView(details, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.toolPx(4f) })
+        details.bind(row, topRadiusDp = 22f, collapsedBottomRadiusDp = 22f)
+    }
+
+    fun render(status: String) {
+        val text = "$status · $hint"
+        if (line.text.toString() == text) return
+        line.text = text
+        row.contentDescription = "${text.trimEnd('。')}，查看详情"
     }
 }

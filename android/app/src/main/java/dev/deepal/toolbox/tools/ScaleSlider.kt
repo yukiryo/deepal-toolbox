@@ -1,17 +1,17 @@
 package dev.deepal.toolbox.tools
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import androidx.core.content.ContextCompat
+import androidx.dynamicanimation.animation.FloatValueHolder
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import com.google.android.material.slider.Slider
 import dev.deepal.toolbox.R
-import dev.deepal.toolbox.ui.MotionPolicy
 import dev.deepal.toolbox.ui.ToolboxMotion
 import kotlin.math.abs
 import kotlin.math.max
@@ -93,11 +93,17 @@ class ScaleSlider(context: Context) : Slider(context) {
     private val markerCoreRadius = 2.4f * resources.displayMetrics.density
     private val touchRadius = 20f * resources.displayMetrics.density
     private var markerGesture = false
-    private var valueAnimator: ValueAnimator? = null
+    private var valueSpring: SpringAnimation? = null
+    val isSnapping: Boolean get() = valueSpring != null
 
     init {
-        markerPaint.color = ContextCompat.getColor(context, R.color.deepal_primary)
-        outlinePaint.color = ContextCompat.getColor(context, R.color.deepal_surface_container_lowest)
+        markerPaint.color = ContextCompat.getColor(context, R.color.tool_primary)
+        outlinePaint.color = ContextCompat.getColor(context, R.color.tool_panel)
+        val primary = ColorStateList.valueOf(markerPaint.color)
+        trackActiveTintList = primary
+        thumbTintList = primary
+        haloTintList = primary.withAlpha(32)
+        trackInactiveTintList = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.tool_high))
         markerPaint.style = Paint.Style.FILL
         outlinePaint.style = Paint.Style.FILL
     }
@@ -114,63 +120,59 @@ class ScaleSlider(context: Context) : Slider(context) {
         val normalizedTarget = AutoScaleDetent.normalize(targetPercent.toFloat())
         val startValue = value
         val endValue = normalizedTarget.toFloat().coerceIn(valueFrom, valueTo)
-        valueAnimator?.cancel()
-        valueAnimator = null
+        cancelSnap()
         if (!isAttachedToWindow || !isLaidOut || !ToolboxMotion.isMotionEnabled(context) || abs(startValue - endValue) < 0.5f) {
             value = endValue
             onStep?.invoke(normalizedTarget)
             onComplete?.invoke()
             return
         }
-        var cancelled = false
-        valueAnimator = ValueAnimator.ofFloat(startValue, endValue).apply {
-            duration = MotionPolicy.DURATION_SHORT_MS
-            interpolator = ToolboxMotion.EMPHASIZED_DECELERATE
-            addUpdateListener { anim ->
-                if (!isAttachedToWindow) {
-                    anim.cancel()
-                    return@addUpdateListener
-                }
-                val animated = anim.animatedValue as Float
-                val snapped = AutoScaleDetent.normalize(animated)
-                value = snapped.toFloat().coerceIn(valueFrom, valueTo)
+        val animation = SpringAnimation(FloatValueHolder(startValue))
+        animation.spring = SpringForce(endValue).apply {
+            dampingRatio = 0.72f
+            stiffness = 600f
+        }
+        animation.setMinimumVisibleChange(0.5f)
+        animation.addUpdateListener { _, position, _ ->
+            // 弹簧可以越过目标，离散滑块只能接受范围内的整数。
+            val snapped = AutoScaleDetent.normalize(position)
+            if (value != snapped.toFloat()) {
+                value = snapped.toFloat()
                 onStep?.invoke(snapped)
             }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationCancel(animation: Animator) {
-                    cancelled = true
-                }
-
-                override fun onAnimationEnd(animation: Animator) {
-                    if (valueAnimator === animation) {
-                        valueAnimator = null
-                    }
-                    if (!cancelled && isAttachedToWindow) {
-                        value = endValue
-                        onStep?.invoke(normalizedTarget)
-                        onComplete?.invoke()
-                    }
-                }
-            })
-            start()
         }
+        animation.addEndListener { _, canceled, _, _ ->
+            if (valueSpring !== animation) return@addEndListener
+            valueSpring = null
+            if (!canceled && isAttachedToWindow && isEnabled) {
+                value = endValue
+                onStep?.invoke(normalizedTarget)
+                onComplete?.invoke()
+            }
+        }
+        valueSpring = animation
+        animation.start()
+    }
+
+    fun cancelSnap() {
+        valueSpring?.cancel()
+        valueSpring = null
     }
 
     override fun onDetachedFromWindow() {
-        valueAnimator?.cancel()
-        valueAnimator = null
+        cancelSnap()
+        markerGesture = false
         super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!isEnabled) return
         val trackStart = trackSidePadding.toFloat()
         val trackWidth = max(0f, width - trackStart * 2f)
         if (trackWidth <= 0f) return
         val centerY = height / 2f
-        markerPaint.alpha = 215
-        outlinePaint.alpha = 235
+        markerPaint.alpha = if (isEnabled) 215 else 97
+        outlinePaint.alpha = if (isEnabled) 235 else 140
         for (percent in AutoScaleDetent.COMMON_PERCENTAGES) {
             val centerX = AutoScaleDetent.markerX(percent, trackStart, trackWidth)
             canvas.drawCircle(centerX, centerY, markerRadius, outlinePaint)
@@ -179,11 +181,12 @@ class ScaleSlider(context: Context) : Slider(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) {
-            valueAnimator?.cancel()
-            valueAnimator = null
+        if (!isEnabled) {
+            markerGesture = false
+            return false
         }
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) cancelSnap()
         if (markerGesture) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 markerGesture = false

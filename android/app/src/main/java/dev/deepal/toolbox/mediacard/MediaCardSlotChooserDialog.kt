@@ -2,16 +2,19 @@ package dev.deepal.toolbox.mediacard
 
 import android.content.Context
 import android.graphics.Color
+import android.text.TextUtils.TruncateAt
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import dev.deepal.toolbox.R
 import dev.deepal.toolbox.ui.BadgeTone
 import dev.deepal.toolbox.ui.TextStyles
 import dev.deepal.toolbox.ui.TextTone
 import dev.deepal.toolbox.ui.attachPressFeedback
 import dev.deepal.toolbox.ui.cappedScroll
+import dev.deepal.toolbox.ui.colorOf
 import dev.deepal.toolbox.ui.dp
 import dev.deepal.toolbox.ui.roundedRipple
 import dev.deepal.toolbox.ui.statusBadge
@@ -29,7 +32,7 @@ object MediaCardSlotChooserDialog {
     ): AlertDialog {
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(context.dp(20f), context.dp(12f), context.dp(20f), 0)
+            setPadding(context.dp(18f), context.dp(12f), context.dp(18f), 0)
         }
         val summary = context.text(
             MediaCardSlotPicker.summaryLine(choices),
@@ -90,7 +93,9 @@ object MediaCardSlotChooserDialog {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = context.dp(56f)
             setPadding(context.dp(10f), context.dp(8f), context.dp(10f), context.dp(8f))
-            background = context.roundedRipple(Color.TRANSPARENT, cornerDp = 12f)
+            isSelected = choice.selected
+            background = if (choice.selected) context.roundedRipple(context.colorOf(R.color.tool_container), 14f)
+                else context.roundedRipple(Color.TRANSPARENT, 14f)
             isClickable = choice.selectable
             isFocusable = choice.selectable
             alpha = if (choice.selectable) 1f else 0.45f
@@ -105,9 +110,15 @@ object MediaCardSlotChooserDialog {
         val textColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
-        textColumn.addView(context.text(choice.slot.label, TextStyles.TitleMedium, TextTone.PRIMARY))
+        textColumn.addView(context.text(choice.slot.label, TextStyles.TitleMedium, TextTone.PRIMARY).apply {
+            maxLines = 1
+            ellipsize = TruncateAt.END
+        })
         if (choice.slot.label != choice.slot.packageName) {
-            textColumn.addView(context.text(choice.slot.packageName, TextStyles.BodySmall, TextTone.SECONDARY))
+            textColumn.addView(context.text(choice.slot.packageName, TextStyles.BodySmall, TextTone.SECONDARY).apply {
+                maxLines = 1
+                ellipsize = TruncateAt.MIDDLE
+            })
         }
         row.addView(
             textColumn,
